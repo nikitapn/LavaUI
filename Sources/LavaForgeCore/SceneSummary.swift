@@ -44,6 +44,8 @@ public struct SceneSummary: Equatable, Sendable {
     /// Whether the engine's renderer asked for hardware ray tracing.
     public var rayTracing: Bool
     public var waterAging: Bool
+    /// Somebody walks about in the scene.
+    public var walking: Bool
     /// `selected`'s script parameters; empty for none.
     public var selectedScriptParameters: String
     /// Why `selected`'s binding did not take; empty when it did.
@@ -78,7 +80,7 @@ public struct SceneSummary: Equatable, Sendable {
         selectedVoxel: VoxelConfig = VoxelConfig(),
         selectedSpring: Int32 = -1,
         studioLight: Bool = true,
-        rayTracing: Bool = true, waterAging: Bool = true,
+        rayTracing: Bool = true, waterAging: Bool = true, walking: Bool = false,
         selectedScriptParameters: String = "",
         selectedScriptProblem: String = "",
         scriptProblems: [String] = [],
@@ -106,6 +108,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.studioLight = studioLight
         self.rayTracing = rayTracing
         self.waterAging = waterAging
+        self.walking = walking
         self.selectedScriptParameters = selectedScriptParameters
         self.selectedScriptProblem = selectedScriptProblem
         self.scriptProblems = scriptProblems
@@ -121,7 +124,7 @@ public struct SceneSummary: Equatable, Sendable {
     public init(
         _ scene: Scene, selected: Int32, paused: Bool,
         gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
-        studioLight: Bool = true, rayTracing: Bool = true, waterAging: Bool = true,
+        studioLight: Bool = true, rayTracing: Bool = true, waterAging: Bool = true, walking: Bool = false,
         scriptProblems: [String] = [], selectedScriptProblem: String = "", selectedSpring: Int32 = -1,
         undoLabel: String = "", redoLabel: String = ""
     ) {
@@ -142,7 +145,7 @@ public struct SceneSummary: Equatable, Sendable {
             selectedVoxel: sel?.voxel ?? VoxelConfig(),
             selectedSpring: selectedSpring,
             studioLight: studioLight,
-            rayTracing: rayTracing, waterAging: waterAging,
+            rayTracing: rayTracing, waterAging: waterAging, walking: walking,
             selectedScriptParameters: sel?.script?.parameters ?? "",
             selectedScriptProblem: selectedScriptProblem,
             scriptProblems: scriptProblems,

@@ -95,6 +95,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_mpm_splash.cpp',
       'tests/test_hybrid_water.cpp',
       'tests/test_pipe_network.cpp',
+      'tests/test_collision_mesh.cpp',
     ] + cms_sources,
     cpp_args: cms_third_party_args + ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,

@@ -122,6 +122,12 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `working`, so callbacks can reach nodes the engine's `inout` holds.
   Writes are visible at once and are not authored: Reset puts them back.
 
+- Physics is Box3D behind `Sources/CLavaForgePhysics`. Never include a Box3D
+  header anywhere else: it is built for large worlds and its structs change
+  size with that define. Walking and what is solid are in `WalkController.swift`
+  ([Walking](../forge-build-system.md#9-walking)). The engine's agent command
+  `walk` starts it, holds keys and says where the walker is.
+
 ## Wax and lamp authoring
 
 - `extras.volume` selects a volume. The surface uses surface nets in three

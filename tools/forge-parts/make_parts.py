@@ -367,22 +367,32 @@ def person():
             tube(bm, a, b, ra, rb)
         for a, ra in points:
             ball(bm, a, (ra, ra, ra))
-    skin, shirt, trousers, shoes = (bmesh.new() for _ in range(4))
+    skin, shirt, hips = bmesh.new(), bmesh.new(), bmesh.new()
     ball(skin, (0, -0.01, 1.675), (0.078, 0.098, 0.125))
     tube(skin, (0, 0.01, 1.44), (0, 0, 1.60), 0.055, 0.05)
     ball(shirt, (0, 0, 1.25), (0.185, 0.118, 0.24))
     ball(shirt, (0, 0, 1.06), (0.155, 0.108, 0.17))
-    ball(trousers, (0, 0, 0.94), (0.165, 0.112, 0.12))
-    for s in (-1, 1):
-        limb(shirt, [((s * 0.175, 0, 1.40), 0.062), ((s * 0.225, 0.01, 1.14), 0.045)])
-        limb(skin, [((s * 0.225, 0.01, 1.14), 0.040), ((s * 0.235, -0.04, 0.89), 0.028)])
-        ball(skin, (s * 0.237, -0.05, 0.81), (0.022, 0.042, 0.085))
-        limb(trousers, [((s * 0.09, 0, 0.92), 0.085), ((s * 0.10, -0.01, 0.50), 0.058), ((s * 0.105, 0.015, 0.09), 0.042)])
-        ball(shoes, (s * 0.105, -0.045, 0.04), (0.046, 0.135, 0.045))
+    ball(hips, (0, 0, 0.94), (0.165, 0.112, 0.12))
     p.add("skin", skin, SKIN)
     p.add("shirt", shirt, SHIRT)
-    p.add("trousers", trousers, DENIM)
-    p.add("shoes", shoes, DARK)
+    p.add("hips", hips, DENIM)
+    # Limbs hang from their joints: the engine turns leg*, shin*, arm* and
+    # fore* about their own X to make it walk.
+    for s, side in ((-1, "l"), (1, "r")):
+        def part(name, at, mat, build, parent=None):
+            bm = bmesh.new()
+            build(bm)
+            o = p.add(name + side, bm, mat, at)
+            o.parent = parent
+            return o
+        leg = part("leg", (s * 0.09, 0, 0.92), DENIM, lambda bm: limb(bm, [((0, 0, 0), 0.085), ((s * 0.01, -0.01, -0.42), 0.058)]))
+        shin = part("shin", (s * 0.01, -0.01, -0.42), DENIM, lambda bm: limb(bm, [((0, 0, 0), 0.058), ((s * 0.005, 0.025, -0.41), 0.042)]), leg)
+        part("shoe", (s * 0.005, 0.025, -0.41), DARK, lambda bm: ball(bm, (0, -0.06, -0.05), (0.046, 0.135, 0.045)), shin)
+        arm = part("arm", (s * 0.175, 0, 1.40), SHIRT, lambda bm: limb(bm, [((0, 0, 0), 0.062), ((s * 0.05, 0.01, -0.26), 0.045)]))
+        def forearm(bm):
+            limb(bm, [((0, 0, 0), 0.040), ((s * 0.01, -0.05, -0.25), 0.028)])
+            ball(bm, (s * 0.012, -0.06, -0.33), (0.022, 0.042, 0.085))
+        part("fore", (s * 0.05, 0.01, -0.26), SKIN, forearm, arm)
     p.export("person.glb")
 
 

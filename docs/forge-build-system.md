@@ -167,7 +167,19 @@ A turbine in a dam makes electricity, cables carry it, and lamps use it. `power.
 
 ---
 
-## 9. Phased Implementation Plan
+## 9. Walking
+
+**Walk** in the toolbar stands a 1.8 m figure on what the camera looks at and puts the camera behind it, which is also how to judge the size of what is built. WASD walks (1.8 m/s), Shift runs (5.5), Space jumps, dragging looks about, the wheel brings the camera nearer until it looks from the head, and Escape stops. Building and digging work meanwhile.
+
+- **Physics engine**: [Box3D](https://github.com/erincatto/box3d), the submodule `third-party/box3d`, pinned to a commit because it is still version 0.1 and calls its character mover experimental. It is built with `BOX3D_DOUBLE_PRECISION`: positions in the world are doubles and everything within a body is float, so nothing shakes 10 km from the origin and no origin has to be shifted. The define changes the sizes of its structs. Only `CLavaForgePhysics` includes its headers; everybody else sees `lava_forge_physics.h`.
+- **Gravity**: Box3D has one gravity vector for a world, which no planet has. Its own is zero. The walker falls towards the planet's middle, and bodies that move by themselves will each need that force.
+- **What is solid** exists only near the walker (`WalkController.swift`): build parts and the scene's meshes within 40 m, as they are drawn, gate panels where they stand, but no cables or turbine rotors; and the terrain at least 8 m round.
+- **Terrain** is triangles made from the field's finest cells (`collision_mesh.hpp`), 16 cells to a block, not the drawn chunks: those change with the view. Two blocks a frame are made, and all of them again after an edit. The walker stands still when the block under it is not there yet.
+- **The walker** (`lf_walker_step`) is a capsule moved by Box3D's cast and plane solver, held 0.4 m over the ground by a spring, which is what climbs steps. Steeper than 50° does not hold it. Triangles are solid from outside only, so a walker who gets buried is put on top of the ground.
+
+It does not swim, water does not push it, and nothing else moves by itself yet.
+
+## 10. Phased Implementation Plan
 
 | Phase | Scope | Key Deliverables & Verification |
 |---|---|---|

@@ -747,6 +747,27 @@ var targets: [Target] = [
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan"), .linkedLibrary("zstd"), .linkedLibrary("xxhash")]
     ),
+    // Rigid bodies and collision for LavaForge (submodule). Large worlds: world
+    // positions are doubles, which changes its structs, so only
+    // CLavaForgePhysics, built with the same define, includes its headers.
+    .target(
+        name: "CBox3D",
+        path: "third-party/box3d",
+        sources: ["src"],
+        publicHeadersPath: "include",
+        cSettings: [
+            .define("BOX3D_DOUBLE_PRECISION"),
+            .unsafeFlags(["-O2"], .when(configuration: .debug)),
+        ]
+    ),
+    .target(
+        name: "CLavaForgePhysics",
+        dependencies: ["CBox3D"],
+        cxxSettings: [
+            .define("BOX3D_DOUBLE_PRECISION"),
+            .unsafeFlags(["-O2"], .when(configuration: .debug)),
+        ]
+    ),
     // Scene, picking and the buffer-set book (math and Transform live in
     // ForgeSDK's LavaForgeMath so scripts share them). No engine, no GPU and
     // no RPC: what the two processes agree on is a test.
@@ -1200,6 +1221,7 @@ var targets: [Target] = [
     .testTarget(name: "LavaPDFCoreTests", dependencies: ["LavaPDFCore"]),
     .testTarget(name: "LavaPlayerCoreTests", dependencies: ["LavaPlayerCore"]),
     .testTarget(name: "LavaForgeCoreTests", dependencies: ["LavaForgeCore"]),
+    .testTarget(name: "LavaForgePhysicsTests", dependencies: ["CLavaForgePhysics"], swiftSettings: interopCxx),
     .testTarget(name: "LavaFindCoreTests", dependencies: ["LavaFindCore"]),
     .testTarget(name: "LavaShotCoreTests", dependencies: ["LavaShotCore"]),
     .testTarget(name: "LavaExplorerCoreTests", dependencies: ["LavaExplorerCore"]),
@@ -1255,7 +1277,7 @@ if haveNprpc {
         // UI dependency, and the C shim is all a zone needs (see EngineTrace).
         Target.executableTarget(name: "LavaForgeEngine",
                                 dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
-                                               "CLavaForgeCMS",
+                                               "CLavaForgeCMS", "CLavaForgePhysics",
                                                .target(name: "CTracy",
                                                        condition: .when(platforms: [.linux])),
                                                .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),

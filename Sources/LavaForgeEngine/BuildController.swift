@@ -341,6 +341,13 @@ extension Engine {
 
     // MARK: - Instanced Rendering & Ghost Preview Overlay
 
+    /// Where a part is in the world, from `eye`.
+    func partMatrix(_ part: PlacedPart, in construct: Construct, relativeTo eye: SIMD3<Double>) -> Mat4 {
+        let host = construct.hostNodeId >= 0 ? (worldMatrix(of: construct.hostNodeId) ?? .identity) : .identity
+        if host == .identity { return construct.partMatrixRelative(to: eye, part: part) }
+        return (host * construct.partMatrixRelative(to: .zero, part: part)).relative(to: eye)
+    }
+
     /// Append instanced `LFInstance` entries for every placed part across `scene.constructs`
     /// plus the live ghost preview when Build mode is active.
     func appendConstructInstances(
@@ -350,10 +357,7 @@ extension Engine {
     ) {
         let eye = relative ? origin : .zero
         func placed(_ part: PlacedPart, in construct: Construct) -> Mat4 {
-            let hostMat = construct.hostNodeId >= 0 ? (worldMatrix(of: construct.hostNodeId) ?? .identity) : .identity
-            if construct.hostNodeId < 0 || hostMat == .identity { return construct.partMatrixRelative(to: eye, part: part) }
-            let full = hostMat * construct.partMatrixRelative(to: .zero, part: part)
-            return relative ? full.relative(to: eye) : full
+            partMatrix(part, in: construct, relativeTo: eye)
         }
         func add(_ piece: PartPiece, _ model: Mat4, _ change: (inout LFInstance) -> Void) {
             guard let handle = meshHandles[piece.mesh] else { return }

@@ -537,6 +537,24 @@ int32_t lf_cms_raycast(const LFCmsVolume *vol,
                        float dx, float dy, float dz,
                        float tmax, float out_hit[3]);
 
+/// The terrain as triangles to stand on, in blocks of its finest cells that
+/// do not depend on the view. Neighbouring blocks fit without a gap.
+typedef struct LFCmsCollisionMesh LFCmsCollisionMesh;
+/// The side of a block, in the volume's units.
+float lf_cms_collision_block_size(const LFCmsVolume *vol);
+/// The block a point is in, and a block's least corner.
+void lf_cms_collision_block_at(const LFCmsVolume *vol, const float point[3], int32_t out_block[3]);
+void lf_cms_collision_block_corner(const LFCmsVolume *vol, const int32_t block[3], float out_corner[3]);
+/// Makes a block's mesh, NULL for one with no surface in it. Returns 0 when
+/// the volume's worker has the field and `wait` is 0, or there is no terrain.
+int32_t lf_cms_collision_block(LFCmsVolume *vol, const int32_t block[3], int32_t wait, LFCmsCollisionMesh **out);
+/// Whether a point is in the ground; 0 while the volume's worker has it.
+int32_t lf_cms_solid_at(const LFCmsVolume *vol, const float point[3]);
+/// Positions are from the block's corner, triangles counter-clockwise.
+void lf_cms_collision_mesh_data(const LFCmsCollisionMesh *mesh, const float **xyz, uint32_t *vertex_count,
+                                const uint32_t **indices, uint32_t *index_count);
+void lf_cms_collision_mesh_destroy(LFCmsCollisionMesh *mesh);
+
 /// Sets uniform LOD level (-1 = full detail, 0..brick_depth = coarser).
 void lf_cms_set_uniform_level(LFCmsVolume *vol, int32_t level);
 

@@ -1,0 +1,136 @@
+import CLavaForgePhysics
+import XCTest
+
+/// A walker on box floors and steps, at the origin and on the side of a
+/// planet, where up is a slant and floats alone are a millimetre coarse.
+final class WalkerTests: XCTestCase {
+    private typealias V = SIMD3<Double>
+
+    private final class Place {
+        let physics = lf_physics_create()!
+        var meshes: [OpaquePointer] = []
+        let origin: V, up: V, along: V, side: V
+        let rotation: [Float]
+        var walker = LFWalker()
+
+        init(planet: Bool) {
+            if planet {
+                // Turned about X by 0.7: up is (0, cos, sin).
+                let a = 0.7
+                up = V(0, cos(a), sin(a))
+                along = V(0, -sin(a), cos(a))
+                origin = up * 10_131.7 + V(3000, 0, 0)
+                rotation = [Float(sin(a / 2)), 0, 0, Float(cos(a / 2))]
+            } else {
+                (up, along, origin, rotation) = (V(0, 1, 0), V(0, 0, 1), .zero, [0, 0, 0, 1])
+            }
+            side = V(1, 0, 0)
+        }
+
+        deinit {
+            lf_physics_destroy(physics)
+            for m in meshes { lf_physics_mesh_destroy(m) }
+        }
+
+        func world(_ x: Double, _ y: Double, _ z: Double) -> V { origin + side * x + up * y + along * z }
+
+        /// A box between two corners, in the place's own axes.
+        func box(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>) {
+            var xyz: [Float] = []
+            for i in 0..<8 { xyz += [i & 1 == 0 ? lo.x : hi.x, i & 2 == 0 ? lo.y : hi.y, i & 4 == 0 ? lo.z : hi.z] }
+            let quads: [[UInt32]] = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+            let indices = quads.flatMap { [$0[0], $0[1], $0[2], $0[0], $0[2], $0[3]] }
+            let mesh = lf_physics_mesh_create(xyz, 12, 8, indices, UInt32(indices.count))!
+            meshes.append(mesh)
+            _ = lf_physics_add(physics, mesh, [origin.x, origin.y, origin.z], rotation)
+        }
+
+        func stand(_ x: Double, _ y: Double, _ z: Double) {
+            let p = world(x, y, z)
+            walker = LFWalker()
+            walker.position = (p.x, p.y, p.z)
+        }
+
+        func walk(_ x: Double, _ z: Double, seconds: Double, jump: Bool = false) {
+            let wish = side * x + along * z
+            for k in 0..<Int(seconds * 60) {
+                var input = LFWalkerInput(up: f(up), wish: f(wish), jump: jump && k == 0 ? 1 : 0)
+                lf_walker_step(physics, &walker, &input, 1 / 60)
+            }
+        }
+
+        private func f(_ v: V) -> (Float, Float, Float) { (Float(v.x), Float(v.y), Float(v.z)) }
+
+        /// Where it is, in the place's own axes.
+        var at: V {
+            let d = V(walker.position.0, walker.position.1, walker.position.2) - origin
+            return V((d * side).sum(), (d * up).sum(), (d * along).sum())
+        }
+    }
+
+    func testWalksStandsAndStopsAtWalls() {
+        for planet in [false, true] {
+            let p = Place(planet: planet)
+            p.box([-20, -1, -20], [20, 0, 20])
+            p.box([-20, 0, 6], [20, 3, 7])
+            p.stand(0, 1, 0)
+            p.walk(0, 0, seconds: 1.5)
+            XCTAssertEqual(p.walker.on_ground, 1)
+            XCTAssertEqual(p.at.y, 0, accuracy: 0.01)
+            let still = p.at
+            p.walk(0, 0, seconds: 2)
+            XCTAssertEqual(p.at.y, still.y, accuracy: 1e-3, "it does not tremble")
+            XCTAssertEqual(p.at.x, still.x, accuracy: 1e-3)
+
+            p.walk(0, 2.5, seconds: 1)
+            XCTAssertEqual(p.at.z, 2.5, accuracy: 0.15)
+            // Into the wall at a slant: along it, not through it.
+            p.walk(2, 4, seconds: 3)
+            XCTAssertEqual(p.at.z, 6 - Double(LF_WALKER_RADIUS), accuracy: 0.03)
+            XCTAssertGreaterThan(p.at.x, 4)
+            XCTAssertEqual(p.at.y, 0, accuracy: 0.02)
+        }
+    }
+
+    func testClimbsStepsButNotAWall() {
+        for planet in [false, true] {
+            let p = Place(planet: planet)
+            p.box([-20, -1, -20], [20, 0, 20])
+            // A cell of the build grid each, 0.25 m.
+            for k in 1...8 { p.box([-2, 0, Float(k)], [2, Float(k) * 0.25, 20]) }
+            p.box([4, 0, 2], [8, 0.75, 20])
+            p.stand(0, 0.2, 0)
+            p.walk(0, 3, seconds: 4)
+            XCTAssertEqual(p.at.y, 2, accuracy: 0.03)
+            // Down again, on its feet.
+            p.walk(0, -3, seconds: 4)
+            XCTAssertEqual(p.at.y, 0, accuracy: 0.03)
+            XCTAssertEqual(p.walker.on_ground, 1)
+
+            p.stand(6, 0.2, 0)
+            p.walk(0, 3, seconds: 3)
+            XCTAssertEqual(p.at.y, 0, accuracy: 0.05, "too tall to step on")
+            // Not to jump on.
+            p.walk(0, 3, seconds: 2, jump: true)
+            XCTAssertEqual(p.at.y, 0.75, accuracy: 0.05)
+        }
+    }
+
+    func testJumpsAMetreAndSlidesOffTheSteep() {
+        let p = Place(planet: true)
+        p.box([-20, -1, -20], [20, 0, 20])
+        p.stand(0, 0.1, 0)
+        p.walk(0, 0, seconds: 1)
+        var top = 0.0
+        p.walk(0, 0, seconds: 1 / 60, jump: true)
+        for _ in 0..<90 {
+            p.walk(0, 0, seconds: 1 / 60)
+            top = max(top, p.at.y)
+        }
+        XCTAssertEqual(top, 0.95, accuracy: 0.1)
+        XCTAssertEqual(p.at.y, 0, accuracy: 0.01)
+        // The camera's ray sees the floor.
+        let from = p.world(0, 2, 0), down = p.up * -4
+        XCTAssertEqual(lf_physics_ray(p.physics, [from.x, from.y, from.z], [Float(down.x), Float(down.y), Float(down.z)]), 0.5, accuracy: 1e-3)
+    }
+}

@@ -475,6 +475,7 @@ final class Engine: @unchecked Sendable {
     /// it then pages out again: an edit anywhere in the world froze the
     /// editor for that. A flood woken later samples the terrain afresh.
     func wakeFloodForEdit(_ id: Int32) {
+        terrainEdits += 1
         guard let flood = floods[id] else { return }
         if lf_cms_flood_edits_reach_water(flood.handle) != 0 { wakeFlood(id) }
     }
@@ -973,6 +974,11 @@ final class Engine: @unchecked Sendable {
     var buildGateHover: ConstructPartHit?
     var gateDrag: (hit: ConstructPartHit, opening: Float, height: Double, before: Authoring)?
     var buildPartPieces: [String: [PartPiece]] = [:]
+    /// Somebody on foot (WalkController), and what they look like.
+    var walk: Walk?
+    var walkFigure: WalkFigure?
+    /// Counts edits of any terrain, for what is made from it.
+    var terrainEdits = 0
     var pipesTold: (volumes: [Int32: OpaquePointer], constructs: [Construct]) = ([:], [])
     /// The electricity (PowerController), and the turbines' rotors: how far
     /// round each is, and how fast it turns, in radians.
@@ -1027,7 +1033,7 @@ final class Engine: @unchecked Sendable {
     private var pendingSimDt: Float = 0
     /// Reinitializes fluid volumes on the next draw (after Reset Scene).
     private var pendingVolumeReset = false
-    private var flyKeys: FlyKeys = []
+    var flyKeys: FlyKeys = []
     /// Base fly speed, world units per second; the app picks it from a ladder.
     private var flySpeed: Float = 5.0
 
@@ -1265,22 +1271,27 @@ final class Engine: @unchecked Sendable {
     }
 
     func orbit(dx: Float, dy: Float) {
+        if walk != nil { return turnWalk(dx: dx, dy: dy) }
         camera.orbit(dx: dx, dy: dy)
         dirty = true
     }
 
     func pan(dx: Float, dy: Float) {
+        guard walk == nil else { return }
         camera.pan(dx: dx, dy: dy)
         dirty = true
     }
 
     func look(dx: Float, dy: Float) {
+        if walk != nil { return turnWalk(dx: dx, dy: dy) }
         camera.look(dx: dx, dy: dy)
         dirty = true
     }
 
     func setFlyKeys(_ mask: UInt16) {
-        flyKeys = FlyKeys(rawValue: mask)
+        let next = FlyKeys(rawValue: mask)
+        if next.contains(.up), !flyKeys.contains(.up) { walk?.jump = true }
+        flyKeys = next
     }
 
     func setFlySpeed(_ speed: Float) {
@@ -1299,6 +1310,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func frameSelected() {
+        stopWalking()
         if selected >= 0, let world = worldMatrix(of: selected) {
             camera.target = world.transformPoint(.zero)
             framePlanet(selected)
@@ -1311,6 +1323,7 @@ final class Engine: @unchecked Sendable {
     /// Looks at a world point from far enough to see `radius` around it:
     /// the editor's water island list.
     func focusPoint(_ point: Vec3, radius: Float) {
+        stopWalking()
         camera.target = point
         camera.distance = max(4, 2.5 * radius)
         dirty = true
@@ -1348,6 +1361,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func zoom(_ notches: Float) {
+        if walk != nil { return zoomWalk(notches) }
         camera.zoom(notches, maximum: hasPlanet ? 131_072 : 2500)
         dirty = true
     }
@@ -1687,6 +1701,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func newScene() {
+        walk = nil
         var fresh = Scene()
         fresh.add(
             "Ground",
@@ -1884,6 +1899,7 @@ final class Engine: @unchecked Sendable {
         planets = newPlanets
         recipes = newRecipes
         authored = loaded
+        walk = nil
         scene = loaded
         history.clear()
         pruneVolumes()
@@ -2030,8 +2046,7 @@ final class Engine: @unchecked Sendable {
             dirty = true
             sendTransform(drag.nodeID, updated)
         } else {
-            camera.orbit(dx: dx, dy: dy)
-            dirty = true
+            orbit(dx: dx, dy: dy)
         }
     }
 
@@ -2071,7 +2086,7 @@ final class Engine: @unchecked Sendable {
     }
 
     private func selectedGizmoFrame() -> GizmoFrame? {
-        guard selected >= 0, let world = worldMatrix(of: selected) else { return nil }
+        guard walk == nil, selected >= 0, let world = worldMatrix(of: selected) else { return nil }
         return GizmoFrame.forNode(world: world, cameraEye: camera.eye, mode: gizmoMode)
     }
 
@@ -3262,6 +3277,7 @@ final class Engine: @unchecked Sendable {
             scene, selected: selected, paused: paused,
             gizmoMode: gizmoMode, previewCamera: previewCamera,
             studioLight: studioLight, rayTracing: rayTracingEnabled, waterAging: waterAging,
+            walking: walk != nil,
             scriptProblems: scripts.report.problems,
             selectedScriptProblem: scripts.problem(for: selected) ?? "",
             selectedSpring: Int32(currentSpring ?? -1),
@@ -3340,12 +3356,13 @@ final class Engine: @unchecked Sendable {
         if let renderer, lf_renderer_poll_shaders(renderer) > 0 {
             dirty = true
         }
-        if !flyKeys.isEmpty {
+        if walk == nil, !flyKeys.isEmpty {
             camera.fly(keys: flyKeys, speed: flySpeed, delta: Float(delta))
             dirty = true
         }
         syncSprings()
         moveGates(paused ? 0 : delta)
+        advanceWalk(delta)
         followStructures()
         followRivers()
         if !paused { advanceRivers(delta) }
@@ -3682,6 +3699,7 @@ final class Engine: @unchecked Sendable {
             instances.append(instance)
         }
         appendConstructInstances(relative: relative, origin: origin, into: &instances)
+        appendWalker(eye: origin, into: &instances)
         var depthLines: [LFOverlayVertex] = []
         var topLines: [LFOverlayVertex] = []
         var overlayTris: [LFOverlayVertex] = []

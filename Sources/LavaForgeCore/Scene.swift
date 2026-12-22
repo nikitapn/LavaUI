@@ -766,6 +766,17 @@ public struct OrbitCamera: Equatable, Sendable {
         preciseTarget += SIMD3<Double>((dir / len) * (speed * delta))
     }
 
+    /// Looks along `forward` past `target`, from `distance` behind it, with
+    /// the horizon level for somebody whose up is `up`.
+    public mutating func follow(_ target: SIMD3<Double>, forward: Vec3, up: Vec3, distance: Float) {
+        let right = forward.cross(up).normalized, top = right.cross(forward).normalized
+        guard right.length > 0 else { return }
+        orientation = Quat(rotationMatrix: Mat4(Vec4(right.x, right.y, right.z, 0), Vec4(top.x, top.y, top.z, 0),
+                                                Vec4(-forward.x, -forward.y, -forward.z, 0), Vec4(0, 0, 0, 1))).normalized
+        preciseTarget = target
+        self.distance = distance
+    }
+
     public mutating func zoom(_ notches: Float, maximum: Float = 2500) {
         distance = min(max(distance * powf(0.88, notches), 1.5), maximum)
     }

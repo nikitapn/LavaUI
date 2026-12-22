@@ -219,6 +219,19 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertEqual(point.y, -0.7, accuracy: 1e-4)
     }
 
+    func testFollowKeepsTheHorizonLevelForAnyUp() {
+        // On the side of a planet: up is not the Y axis.
+        let up = Vec3(0, 0.6, 0.8), along = Vec3(1, 0, 0)
+        let head = SIMD3<Double>(0, 6000.25, 8000.5)
+        var camera = OrbitCamera()
+        let forward = (along * cosf(-0.4) + up * sinf(-0.4)).normalized
+        camera.follow(head, forward: forward, up: up, distance: 4)
+        assertClose(camera.forward, forward)
+        XCTAssertEqual(camera.right.dot(up), 0, accuracy: 1e-5)
+        XCTAssertGreaterThan(camera.up.dot(up), 0.9)
+        assertClose(Vec3(camera.preciseEye - head), forward * -4)
+    }
+
     func testInverseUndoesATransform() throws {
         let m = Transform(position: Vec3(1, 2, 3), rotation: .eulerZXY(Vec3(0.3, 1.1, -0.4)), scale: Vec3(2, 2, 2)).matrix
         let inverse = try XCTUnwrap(m.inverse)

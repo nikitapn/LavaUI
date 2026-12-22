@@ -4,6 +4,7 @@
 #include <atomic>
 #include <mutex>
 #include "lava_forge_cms.h"
+#include "voxel/cms/collision_mesh.hpp"
 #include "voxel/cms/biome.hpp"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/erosion_noise.hpp"
@@ -2771,6 +2772,62 @@ int32_t lf_cms_raycast(const LFCmsVolume *vol,
   vol->failTerrain(error);
   return 0;
 }
+
+struct LFCmsCollisionMesh {
+  cms::CollisionMesh mesh;
+};
+
+float lf_cms_collision_block_size(const LFCmsVolume* vol) {
+  return vol ? vol->field.cellSize() * cms::CollisionMesh::kCells : 0;
+}
+
+void lf_cms_collision_block_at(const LFCmsVolume* vol, const float point[3], int32_t out[3]) {
+  const float size = lf_cms_collision_block_size(vol);
+  for (int k = 0; k < 3; ++k) out[k] = size > 0 ? int32_t(std::floor((point[k] + vol->field.extent()) / size)) : 0;
+}
+
+void lf_cms_collision_block_corner(const LFCmsVolume* vol, const int32_t block[3], float out[3]) {
+  const float size = lf_cms_collision_block_size(vol);
+  for (int k = 0; k < 3; ++k) out[k] = vol ? float(block[k]) * size - vol->field.extent() : 0;
+}
+
+int32_t lf_cms_collision_block(LFCmsVolume* vol, const int32_t block[3], int32_t wait, LFCmsCollisionMesh** out) try {
+  *out = nullptr;
+  if (!vol) return 0;
+  if (vol->pending.valid()) {
+    if (!wait && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return 0;
+    vol->pending.wait();
+  }
+  if (!vol->terrainError.empty() || vol->field.empty()) return 0;
+  float corner[3];
+  lf_cms_collision_block_corner(vol, block, corner);
+  auto mesh = cms::collisionMesh([&](const vec3& p) { return vol->field.sample(p); },
+                                 vec3(corner[0], corner[1], corner[2]), vol->field.cellSize());
+  if (!mesh.indices.empty()) *out = new LFCmsCollisionMesh{std::move(mesh)};
+  return 1;
+} catch (const cms::PlanetAsset::ReadError& error) {
+  vol->failTerrain(error);
+  return 0;
+}
+
+int32_t lf_cms_solid_at(const LFCmsVolume* vol, const float point[3]) try {
+  if (!vol || (vol->pending.valid() && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return 0;
+  if (!vol->terrainError.empty() || vol->field.empty()) return 0;
+  return vol->field.sample(vec3(point[0], point[1], point[2])) < 0;
+} catch (const cms::PlanetAsset::ReadError& error) {
+  vol->failTerrain(error);
+  return 0;
+}
+
+void lf_cms_collision_mesh_data(const LFCmsCollisionMesh* mesh, const float** xyz, uint32_t* vertex_count,
+                                const uint32_t** indices, uint32_t* index_count) {
+  *xyz = mesh->mesh.xyz.data();
+  *vertex_count = uint32_t(mesh->mesh.xyz.size() / 3);
+  *indices = mesh->mesh.indices.data();
+  *index_count = uint32_t(mesh->mesh.indices.size());
+}
+
+void lf_cms_collision_mesh_destroy(LFCmsCollisionMesh* mesh) { delete mesh; }
 
 int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
                                void *physical_device,

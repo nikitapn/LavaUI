@@ -88,7 +88,11 @@ struct ForgeView: View {
 
     private func handleKey(_ event: KeyEvent, session: ForgeSession) -> Bool {
         let plain = !event.control && !event.alt && !event.superKey
-        if session.isFlying, plain, let bit = flyBit(for: event.key) {
+        if session.isWalking, event.key == KeyCode.escape {
+            session.setWalking(false)
+            return true
+        }
+        if session.isFlying || session.isWalking, plain, let bit = flyBit(for: event.key) {
             session.setFlyKeyBit(bit, down: true)
             if event.shift { session.setFlyKeyBit(.boost, down: true) }
             return true
@@ -508,7 +512,8 @@ private struct Viewport: View {
                     FocusManager.clear()
                     drag = (gesture.localX, gesture.localY, 0, gesture.button, gesture.mods)
                     if gesture.button == 1 {
-                        session.setFlyMode(true)
+                        // On foot the keys walk with no button held.
+                        if !session.isWalking { session.setFlyMode(true) }
                     } else if gesture.button == 0 && !isShift {
                         session.pointerDown(x: nx, y: ny)
                     }
@@ -528,7 +533,7 @@ private struct Viewport: View {
                     if let last = drag {
                         let panMod = KeyMods.contains(last.mods, KeyMods.shift)
                         if last.button == 1 {
-                            session.setFlyMode(false)
+                            if session.isFlying { session.setFlyMode(false) }
                         } else if last.button == 0 && !panMod {
                             session.pointerUp(x: nx, y: ny, moved: last.moved)
                         }
@@ -591,6 +596,10 @@ private struct Viewport: View {
                             session.setBuild(active: !session.buildActive)
                         }
                         .agentId("mode-build")
+                        Button("Walk", style: session.isWalking ? gizmoActive : gizmoBtn) {
+                            session.setWalking(!session.isWalking)
+                        }
+                        .agentId("mode-walk")
                     }
                     .background(Theme.current.panel.opacity(0.88))
                     .cornerRadius(7)
@@ -722,7 +731,14 @@ private struct Viewport: View {
             }
         }
         .overlay(alignment: .bottomLeading, inset: 10) {
-            if session.isFlying {
+            if session.isWalking {
+                Text("WASD walk   Shift run   Space jump   Drag to look   Wheel nearer or farther   Esc stop",
+                     color: Theme.current.textSecondary, lineLimit: 1)
+                    .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .background(Theme.current.panel.opacity(0.88))
+                    .cornerRadius(6)
+                    .agentId("walk-keys")
+            } else if session.isFlying {
                 let speed = session.flySpeed
                 Text("Fly \(speed < 1 ? String(format: "%.1f", speed) : String(Int(speed))) u/s   Wheel or +/− speed   Z/X down/up   Q/E roll",
                      color: Theme.current.textSecondary, lineLimit: 1)

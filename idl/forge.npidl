@@ -157,6 +157,8 @@ message ForgeScene {
   /// (`set_ray_tracing`), so the app adopts what this says.
   rayTracing: boolean;
   waterAging: boolean;
+  /// Somebody is walking about in the scene (`SetWalking`).
+  walking: boolean;
   /// `selected`'s script parameters (`name = value; …`); empty for none.
   selectedScriptParameters: string;
   /// Why `selected`'s script binding did not take; empty when it did.
@@ -368,6 +370,10 @@ interface ForgeEngine {
   /// Base fly speed in world units per second (Shift multiplies it). Reliable:
   /// a lost one would leave the engine at a speed the app no longer shows.
   void SetFlySpeed(speed: in f32);
+  /// Puts somebody on the ground where the camera looks, and the camera
+  /// behind them: SetFlyKeys walks (up jumps, boost runs), Look looks about,
+  /// Zoom brings the camera nearer. SceneChanged says whether they are there.
+  void SetWalking(active: in boolean) raises(EngineFailure);
   void FrameSelected();
   /// Moves the camera to look at a world point from a distance that fits
   /// `radius` (a water island from WaterIslands).

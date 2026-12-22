@@ -317,6 +317,22 @@ extension Engine {
             if cmd == "undo" { undo() } else { redo() }
             return ["ok": true, "label": label]
 
+        case "walk":
+            // {active}, {keys: FlyKeys' mask}, {look: [dx, dy]}, all optional;
+            // answers where the walker is.
+            if let active = params["active"] as? Bool {
+                do { try setWalking(active) } catch { return ["ok": false, "error": "\(error)"] }
+            }
+            if let keys = params["keys"] as? Int { setFlyKeys(UInt16(truncatingIfNeeded: keys)) }
+            if let look = params["look"] as? [Double], look.count == 2 { turnWalk(dx: Float(look[0]), dy: Float(look[1])) }
+            guard let walk else { return ["ok": true, "walking": false] }
+            let p = walk.position, v = walk.velocity
+            return ["ok": true, "walking": true, "position": [p.x, p.y, p.z], "speed": Double(v.length),
+                    "up": [Double(walk.up.x), Double(walk.up.y), Double(walk.up.z)],
+                    "heading": [Double(walk.heading.x), Double(walk.heading.y), Double(walk.heading.z)],
+                    "on_ground": walk.walker.on_ground != 0, "camera_distance": Double(walk.room),
+                    "blocks": walk.blocks.count, "pieces": walk.pieces.count, "nodes": walk.nodes.count]
+
         case "frame_selected":
             guard scene[selected] != nil else { return ["ok": false, "error": "nothing selected"] }
             frameSelected()

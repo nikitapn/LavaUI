@@ -521,6 +521,14 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
+    var isWalking: Bool { scene.walking }
+
+    func setWalking(_ active: Bool) {
+        // Whatever was held to fly or walk is not held in the other.
+        setFlyKeyBit(flyMask, down: false)
+        link.send("SetWalking") { try await $0.setWalking(active: active) }
+    }
+
     func setFlyMode(_ active: Bool) {
         isFlying = active
         if active {
