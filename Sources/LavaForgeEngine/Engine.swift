@@ -981,8 +981,8 @@ final class Engine: @unchecked Sendable {
     var turbines: [PartRef: (flow: Double, head: Double)] = [:]
     var rotorAt: [PartRef: (angle: Double, speed: Double)] = [:]
     /// The Cable mode: the part a cable starts at, and the one it would go to.
-    var cableFrom: PartRef?
-    var cableHover: PartRef?
+    var cableFrom: TerminalRef?
+    var cableHover: TerminalRef?
     var cableMesh: Int32?
     var buildActive = false
     /// 0 = Place, 1 = Route, 2 = Delete, 3 = Operate, 4 = Cable.

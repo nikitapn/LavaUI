@@ -53,7 +53,7 @@ public struct PartCatalog: Sendable {
     ]
     static let sluicePanel = CellBox(Cell3(2, 4, 1), Cell3(9, 11, 2))
 
-    /// The 20 built-in starter parts calibrated to the 0.25 m build grid.
+    /// The 23 built-in starter parts calibrated to the 0.25 m build grid.
     public static let builtInParts: [PartDef] = [
         // MARK: Pipes (Ø0.20 m inner, fits cleanly inside 1×1 = 0.25 m cross-section)
         PartDef(
@@ -315,7 +315,7 @@ public struct PartCatalog: Sendable {
             blocksWater: true,
             solids: [CellBox(.zero, Cell3(11, 11, 3)), CellBox(Cell3(4, 12, 0), Cell3(7, 15, 3))],
             footing: 4,
-            power: PowerSpec(.turbine(volts: 400, maxWatts: 50_000, efficiency: 0.85), terminal: Vec3(0.6, 2.88, 0))
+            power: PowerSpec(.turbine(volts: 400, maxWatts: 50_000, efficiency: 0.85), terminals: [[Vec3(0.6, 2.88, 0)]])
         ),
         PartDef(
             id: "power.pole",
@@ -326,7 +326,7 @@ public struct PartCatalog: Sendable {
             mesh: .model("pole.glb"),
             allowsTerrainOverlap: true,
             footing: 2,
-            power: PowerSpec(.pole, terminal: Vec3(0, 5.17, 0))
+            power: PowerSpec(.pole, terminals: [[Vec3(-0.45, 4.87, 0), Vec3(0, 5.17, 0), Vec3(0.45, 4.87, 0)]])
         ),
         PartDef(
             id: "power.lamp",
@@ -337,7 +337,44 @@ public struct PartCatalog: Sendable {
             mesh: .model("lamp.glb"),
             allowsTerrainOverlap: true,
             footing: 1,
-            power: PowerSpec(.load(volts: 400, watts: 1000), terminal: Vec3(0, 3.15, 0))
+            power: PowerSpec(.load(volts: 400, watts: 1000), terminals: [[Vec3(0, 3.15, 0)]])
+        ),
+        PartDef(
+            id: "power.transformer",
+            displayName: "Transformer",
+            category: .power,
+            footprint: PartDef.boxFootprint(8, 9, 6),
+            ports: [],
+            mesh: .model("transformer.glb"),
+            allowsTerrainOverlap: true,
+            footing: 1,
+            // As one for 63 kW: 1.5% lost in the windings at full load.
+            power: PowerSpec(.transformer(low: 400, high: 10_000, ohms: 0.038, ironWatts: 150), terminals: [
+                [Vec3(-0.5, 1.60, 0.12)],
+                [Vec3(0.42, 1.92, 0.25), Vec3(0.42, 1.92, 0), Vec3(0.42, 1.92, -0.25)],
+            ])
+        ),
+        PartDef(
+            id: "power.pylon",
+            displayName: "Pylon",
+            category: .power,
+            footprint: PartDef.towerFootprint(base: 10, top: 2, taper: 44, height: 68),
+            ports: [],
+            mesh: .model("pylon.glb"),
+            allowsTerrainOverlap: true,
+            solids: [CellBox(.zero, Cell3(9, 9, 9)), CellBox(Cell3(2, 10, 2), Cell3(7, 43, 7)), CellBox(Cell3(4, 44, 4), Cell3(5, 67, 5))],
+            footing: 2,
+            power: PowerSpec(.pole, terminals: [[Vec3(-2.4, 12.8, 0), Vec3(0, 16.6, 0), Vec3(2.4, 12.8, 0)]], reach: 160)
+        ),
+        PartDef(
+            id: "prop.person",
+            displayName: "Person (1.8 m)",
+            category: .prop,
+            footprint: PartDef.boxFootprint(2, 8, 1),
+            ports: [],
+            mesh: .model("person.glb"),
+            allowsTerrainOverlap: true,
+            footing: 0
         ),
         PartDef(
             id: "prop.gauge",

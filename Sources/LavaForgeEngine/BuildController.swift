@@ -376,7 +376,7 @@ extension Engine {
                     buildActive && buildMode == mode && hit?.constructId == construct.id && hit?.partInstanceId == part.id
                 }
                 let isDeleteTarget = isAt(buildDeleteHover, 2)
-                let isHeld = isAt(buildGateHover, 3) || (buildActive && buildMode == 4 && (cableFrom == ref || cableHover == ref))
+                let isHeld = isAt(buildGateHover, 3) || (buildActive && buildMode == 4 && (cableFrom?.part == ref || cableHover?.part == ref))
                 for piece in partPieces(def) {
                     var model = base * piece.local
                     var shine: Float = 0

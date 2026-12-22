@@ -12,18 +12,35 @@ public struct PowerSpec: Equatable, Codable, Sendable {
         /// Draws `watts` at `volts`, as a resistance: half the volts, a
         /// quarter of the power.
         case load(volts: Float, watts: Float)
-        /// Only holds cables up.
+        /// Only holds cables up, whatever their volts.
         case pole
+        /// Two sides, 0 at `low` volts and 1 at `high`, and power either way.
+        /// `ohms` is of the windings, seen from the low side; `ironWatts`
+        /// goes into the core for as long as there are volts on it.
+        case transformer(low: Float, high: Float, ohms: Float, ironWatts: Float)
     }
 
     public var role: Role
-    /// Where cables are tied, in metres from the middle of the footprint at
-    /// ground level: the model's empty named "terminal".
-    public var terminal: [Float]
+    /// Where cables are tied: for each side, the wires of the line in order
+    /// along the part's X, as x, y, z in metres from the middle of the
+    /// footprint at ground level. The model's empties `terminal_<side>_<wire>`.
+    public var terminals: [[[Float]]]
+    /// The longest cable it holds, m. Between two parts, the shorter counts.
+    public var reach: Float
 
-    public init(_ role: Role, terminal: Vec3) {
+    public init(_ role: Role, terminals: [[Vec3]], reach: Float = 40) {
         self.role = role
-        self.terminal = [terminal.x, terminal.y, terminal.z]
+        self.terminals = terminals.map { $0.map { [$0.x, $0.y, $0.z] } }
+        self.reach = reach
+    }
+
+    /// What a side is made for; nil for one that takes any.
+    public func volts(side: Int) -> Float? {
+        switch role {
+        case .turbine(let volts, _, _), .load(let volts, _): volts
+        case .pole: nil
+        case .transformer(let low, let high, _, _): side == 0 ? low : high
+        }
     }
 
     /// Resistance inside a generator, which its volts sag over.
@@ -41,20 +58,37 @@ public struct PartRef: Hashable, Codable, Sendable {
     }
 }
 
-/// A two-wire cable between two parts' terminals.
+/// One side of a part, where a cable can end. All but transformers have one.
+public struct TerminalRef: Hashable, Sendable {
+    public var part: PartRef
+    public var side: Int
+
+    public init(_ part: PartRef, side: Int = 0) {
+        self.part = part
+        self.side = side
+    }
+}
+
+/// A cable between two parts' terminals.
 public struct PowerCable: Equatable, Codable, Sendable {
     public var a: PartRef
     public var b: PartRef
+    /// The sides it is tied to, when not the first.
+    private var aSide: Int?
+    private var bSide: Int?
 
-    public init(_ a: PartRef, _ b: PartRef) {
-        self.a = a
-        self.b = b
+    public init(_ a: TerminalRef, _ b: TerminalRef) {
+        self.a = a.part
+        self.b = b.part
+        aSide = a.side == 0 ? nil : a.side
+        bSide = b.side == 0 ? nil : b.side
     }
 
-    public func joins(_ x: PartRef, _ y: PartRef) -> Bool { (a == x && b == y) || (a == y && b == x) }
+    public var from: TerminalRef { TerminalRef(a, side: aSide ?? 0) }
+    public var to: TerminalRef { TerminalRef(b, side: bSide ?? 0) }
 
-    /// The furthest apart two terminals can be; poles go further.
-    public static let maxSpan = 40.0
+    public func joins(_ x: TerminalRef, _ y: TerminalRef) -> Bool { (from == x && to == y) || (from == y && to == x) }
+
     /// Copper of 50 mm², there and back.
     public static let ohmsPerMetre = 2 * 1.72e-8 / 50e-6
     /// Sag at the middle, of the span: 3%.
@@ -62,6 +96,18 @@ public struct PowerCable: Equatable, Codable, Sendable {
 }
 
 extension PartDef {
+    /// The outline of a square tower that narrows from `base` cells wide to
+    /// `top` over its first `taper` rows. Hollow: every cell is looked at
+    /// under the cursor and when something is placed.
+    static func towerFootprint(base: Int32, top: Int32, taper: Int32, height: Int32) -> [Cell3] {
+        (0..<height).flatMap { y -> [Cell3] in
+            let inset = min(y, taper) * (base - top) / (2 * taper), lo = inset, hi = base - 1 - inset
+            return (lo...hi).flatMap { x in
+                (lo...hi).compactMap { z in x == lo || x == hi || z == lo || z == hi ? Cell3(x, y, z) : nil }
+            }
+        }
+    }
+
     /// The middle of the footprint at ground level, from the middle of the
     /// anchor cell, in cells: where a model's origin goes.
     public var modelOrigin: SIMD3<Float> {
@@ -82,10 +128,11 @@ extension Construct {
         return cellCenterInHost(part.cell) + rotateToHost(part.rot.rotate(SIMD3(Double(o.x), Double(o.y), Double(o.z)) * cs + p))
     }
 
-    /// Where cables are tied to a placed part, in host space.
-    public func terminal(of part: PlacedPart, catalog: PartCatalog) -> SIMD3<Double>? {
-        guard let def = catalog[part.partId], let t = def.power?.terminal, t.count == 3 else { return nil }
-        return hostPoint(of: part, def, SIMD3(Double(t[0]), Double(t[1]), Double(t[2])))
+    /// Where the wires of a line are tied to a side of a placed part, in host
+    /// space; empty when it has no such side.
+    public func terminal(of part: PlacedPart, side: Int = 0, catalog: PartCatalog) -> [SIMD3<Double>] {
+        guard let def = catalog[part.partId], let sides = def.power?.terminals, sides.indices.contains(side) else { return [] }
+        return sides[side].map { hostPoint(of: part, def, SIMD3(Double($0[0]), Double($0[1]), Double($0[2]))) }
     }
 }
 
@@ -110,14 +157,49 @@ extension Scene {
         cables = cables.filter { part($0.a) != nil && part($0.b) != nil }
     }
 
-    /// Ties two parts together, or unties them if they were.
-    public mutating func toggleCable(_ a: PartRef, _ b: PartRef) {
+    /// Ties two terminals together, or unties them if they were.
+    public mutating func toggleCable(_ a: TerminalRef, _ b: TerminalRef) {
         if let i = cables.firstIndex(where: { $0.joins(a, b) }) {
             cables.remove(at: i)
-        } else if a != b {
+        } else if a.part != b.part {
             cables.append(PowerCable(a, b))
         }
     }
+
+    /// The volts of the line a terminal is on, from any part on it made for
+    /// some; nil when it is only poles.
+    public func lineVolts(at start: TerminalRef, catalog: PartCatalog) -> Float? {
+        var near: [TerminalRef: [TerminalRef]] = [:]
+        for c in cables {
+            near[c.from, default: []].append(c.to)
+            near[c.to, default: []].append(c.from)
+        }
+        var seen: Set<TerminalRef> = [start], next = [start]
+        while let t = next.popLast() {
+            if let (_, placed) = part(t.part), let volts = catalog[placed.partId]?.power?.volts(side: t.side) { return volts }
+            for n in near[t] ?? [] where seen.insert(n).inserted { next.append(n) }
+        }
+        return nil
+    }
+
+    /// Why a cable cannot go between two terminals `metres` apart, or nil.
+    public func cableProblem(_ a: TerminalRef, _ b: TerminalRef, metres: Double, catalog: PartCatalog) -> String? {
+        guard a.part != b.part, let x = part(a.part).flatMap({ catalog[$0.1.partId]?.power }),
+              let y = part(b.part).flatMap({ catalog[$0.1.partId]?.power }),
+              x.terminals.indices.contains(a.side), y.terminals.indices.contains(b.side) else {
+            return "a cable goes between two power parts"
+        }
+        if let v = lineVolts(at: a, catalog: catalog), let w = lineVolts(at: b, catalog: catalog), v != w {
+            return "\(Self.voltsText(min(v, w))) and \(Self.voltsText(max(v, w))) need a transformer between them"
+        }
+        let reach = min(x.reach, y.reach)
+        if metres > Double(reach) {
+            return "\(Int(metres.rounded(.up))) m is too far for this cable (\(Int(reach)) m at most)"
+        }
+        return nil
+    }
+
+    public static func voltsText(_ v: Float) -> String { v < 1000 ? "\(Int(v)) V" : "\(Int(v / 1000)) kV" }
 }
 
 // MARK: - The circuit
@@ -129,6 +211,14 @@ public struct PowerGrid: Sendable {
     public struct Line: Sendable {
         public var a: Int, b: Int
         public var siemens: Double
+    }
+
+    /// An ideal transformer behind its windings' resistance: `b` at `ratio`
+    /// times the volts of `a`, and as much less current.
+    public struct Winding: Sendable {
+        public var a: Int, b: Int
+        public var ratio: Double
+        public var siemens: Double // seen from `a`
     }
 
     public struct Source: Sendable {
@@ -144,6 +234,7 @@ public struct PowerGrid: Sendable {
     public private(set) var lines: [Line] = []
     public private(set) var loads: [(node: Int, siemens: Double)] = []
     public private(set) var sources: [Source] = []
+    public private(set) var windings: [Winding] = []
 
     public init() {}
 
@@ -154,6 +245,10 @@ public struct PowerGrid: Sendable {
 
     public mutating func addLine(_ a: Int, _ b: Int, ohms: Double) {
         lines.append(Line(a: a, b: b, siemens: 1 / max(ohms, 1e-6)))
+    }
+
+    public mutating func addTransformer(_ a: Int, _ b: Int, ratio: Double, ohms: Double) {
+        windings.append(Winding(a: a, b: b, ratio: ratio, siemens: 1 / max(ohms, 1e-6)))
     }
 
     public mutating func addLoad(_ node: Int, ohms: Double) { loads.append((node, 1 / max(ohms, 1e-6))) }
@@ -226,6 +321,14 @@ public struct PowerGrid: Sendable {
                 near[l.a][l.b, default: 0] += l.siemens
                 near[l.b][l.a, default: 0] += l.siemens
             }
+            // Current siemens·(Va − Vb/ratio) into `a`, a ratio'th of it out
+            // of `b`: still symmetric, so it eliminates like a line.
+            for w in grid.windings {
+                own[w.a] += w.siemens
+                own[w.b] += w.siemens / (w.ratio * w.ratio)
+                near[w.a][w.b, default: 0] += w.siemens / w.ratio
+                near[w.b][w.a, default: 0] += w.siemens / w.ratio
+            }
             for l in grid.loads { own[l.node] += l.siemens }
             for (k, s) in grid.sources.enumerated() where on?[k] ?? true { own[s.node] += 1 / s.ohms }
 
@@ -286,27 +389,30 @@ public struct PowerGrid: Sendable {
 
 /// What the electricity does in a scene at the moment.
 public struct PowerState: Equatable, Sendable {
-    /// Volts at every part with a terminal, over what it is made for.
+    /// Volts at every power part, over what it is made for; of a
+    /// transformer its low side, and of a pole the volts themselves.
     public var level: [PartRef: Float] = [:]
     public var madeWatts: Float = 0
     public var usedWatts: Float = 0
+    /// What is made and not used: warm cables and transformers.
+    public var lostWatts: Float { max(0, madeWatts - usedWatts) }
 
     public init() {}
 
     /// Solves the scene's cables. `water` is what the water gives each
     /// turbine, in W; `apart` how far two parts' terminals are, in metres.
     public static func solve(
-        scene: Scene, catalog: PartCatalog, water: [PartRef: Double], apart: (PartRef, PartRef) -> Double?
+        scene: Scene, catalog: PartCatalog, water: [PartRef: Double], apart: (TerminalRef, TerminalRef) -> Double?
     ) -> PowerState {
         var out = PowerState()
         var grid = PowerGrid()
-        var node: [PartRef: Int] = [:]
+        var node: [TerminalRef: Int] = [:]
         var used: [(node: Int, siemens: Double)] = []
         for construct in scene.constructs {
             for part in construct.parts {
                 guard let power = catalog[part.partId]?.power else { continue }
                 let ref = PartRef(construct: construct.id, part: part.id), n = grid.addNode()
-                node[ref] = n
+                node[TerminalRef(ref)] = n
                 switch power.role {
                 case .turbine(let volts, let maxWatts, let efficiency):
                     let watts = min(Double(maxWatts), (water[ref] ?? 0) * Double(efficiency))
@@ -316,11 +422,16 @@ public struct PowerState: Equatable, Sendable {
                     grid.addLoad(n, ohms: ohms)
                     used.append((n, 1 / ohms))
                 case .pole: break
+                case .transformer(let low, let high, let ohms, let ironWatts):
+                    let far = grid.addNode()
+                    node[TerminalRef(ref, side: 1)] = far
+                    grid.addTransformer(n, far, ratio: Double(high / low), ohms: Double(ohms))
+                    grid.addLoad(n, ohms: Double(low * low / ironWatts))
                 }
             }
         }
         for cable in scene.cables {
-            guard let a = node[cable.a], let b = node[cable.b], let metres = apart(cable.a, cable.b) else { continue }
+            guard let a = node[cable.from], let b = node[cable.to], let metres = apart(cable.from, cable.to) else { continue }
             grid.addLine(a, b, ohms: metres * PowerCable.ohmsPerMetre)
         }
         let solution = grid.solve()
@@ -329,11 +440,8 @@ public struct PowerState: Equatable, Sendable {
         for construct in scene.constructs {
             for part in construct.parts {
                 let ref = PartRef(construct: construct.id, part: part.id)
-                guard let n = node[ref], let role = catalog[part.partId]?.power?.role else { continue }
-                switch role {
-                case .turbine(let volts, _, _), .load(let volts, _): out.level[ref] = Float(solution.volts[n]) / volts
-                case .pole: out.level[ref] = Float(solution.volts[n])
-                }
+                guard let n = node[TerminalRef(ref)], let power = catalog[part.partId]?.power else { continue }
+                out.level[ref] = Float(solution.volts[n]) / (power.volts(side: 0) ?? 1)
             }
         }
         return out

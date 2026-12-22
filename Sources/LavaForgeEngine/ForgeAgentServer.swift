@@ -260,7 +260,11 @@ extension Engine {
                   let bc = params["constructB"] as? Int, let bp = params["partB"] as? Int else {
                 return ["ok": false, "error": "missing constructA, partA, constructB or partB"]
             }
-            if let error = tieCable(PartRef(construct: UInt32(ac), part: UInt32(ap)), PartRef(construct: UInt32(bc), part: UInt32(bp))) {
+            // sideA/sideB: 0 (the default) or 1, a transformer's high side.
+            if let error = tieCable(
+                TerminalRef(PartRef(construct: UInt32(ac), part: UInt32(ap)), side: params["sideA"] as? Int ?? 0),
+                TerminalRef(PartRef(construct: UInt32(bc), part: UInt32(bp)), side: params["sideB"] as? Int ?? 0)
+            ) {
                 return ["ok": false, "error": error]
             }
             return ["ok": true, "cables": authored.cables.count]

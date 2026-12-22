@@ -160,7 +160,7 @@ struct PerfOverlay: View {
                     separator()
                     HStack(alignment: .center, spacing: 6) {
                         Text("POWER", color: dim, font: font, lineLimit: 1)
-                        Text(String(format: "%.2f kW used", st.powerUsedKw), color: fg, font: font, lineLimit: 1)
+                        Text(String(format: "%.2f kW used, %.2f lost", st.powerUsedKw, max(0, st.powerMadeKw - st.powerUsedKw)), color: fg, font: font, lineLimit: 1)
                         Spacer()
                         Text(String(format: "%.2f m³/s", st.turbineFlow), color: muted, font: font, lineLimit: 1)
                     }
