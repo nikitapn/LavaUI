@@ -342,6 +342,40 @@ public enum PartMeshSource: Equatable, Codable, Sendable {
     case gltf(path: String, index: Int)
 }
 
+/// A box of cells, both corners included, in part-local coordinates.
+public struct CellBox: Equatable, Codable, Sendable {
+    public var lo: Cell3
+    public var hi: Cell3
+
+    public init(_ lo: Cell3, _ hi: Cell3) {
+        self.lo = lo
+        self.hi = hi
+    }
+}
+
+/// The piece of a gate that slides up the part's own +Y to open it, as far as
+/// `PartState.openFraction` says (shut when unset).
+public struct SlidingPanel: Equatable, Codable, Sendable {
+    /// Its mesh in the part's frame, shut.
+    public var mesh: PartMeshSource
+    /// The cells it fills when shut.
+    public var cells: CellBox
+    /// How many cells it rises to be fully open.
+    public var travel: Int32
+    public var color: [Float]
+    public var metallic: Float
+    public var roughness: Float
+
+    public init(mesh: PartMeshSource, cells: CellBox, travel: Int32, color: [Float], metallic: Float, roughness: Float) {
+        self.mesh = mesh
+        self.cells = cells
+        self.travel = travel
+        self.color = color
+        self.metallic = metallic
+        self.roughness = roughness
+    }
+}
+
 /// Immutable catalog definition of a buildable 3D part.
 public struct PartDef: Equatable, Codable, Sendable {
     public var id: String
@@ -364,6 +398,14 @@ public struct PartDef: Equatable, Codable, Sendable {
     /// Optional so that catalogs written before it still decode.
     public var blocksWater: Bool?
 
+    /// What of the part is solid, where that is not its whole footprint: a
+    /// gate keeps the room its panel moves in to itself.
+    public var solids: [CellBox]?
+    public var panel: SlidingPanel?
+    /// How many of its lowest cells go into the ground it is put on. Water
+    /// finds every dip under a wall that only stands on it.
+    public var footing: Int32?
+
     public var stopsWater: Bool { blocksWater ?? (category == .structural) }
 
     public init(
@@ -378,7 +420,10 @@ public struct PartDef: Equatable, Codable, Sendable {
         metallic: Float = 0.35,
         roughness: Float = 0.42,
         allowsTerrainOverlap: Bool = false,
-        blocksWater: Bool? = nil
+        blocksWater: Bool? = nil,
+        solids: [CellBox]? = nil,
+        panel: SlidingPanel? = nil,
+        footing: Int32? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -392,6 +437,9 @@ public struct PartDef: Equatable, Codable, Sendable {
         self.roughness = roughness
         self.allowsTerrainOverlap = allowsTerrainOverlap
         self.blocksWater = blocksWater
+        self.solids = solids
+        self.panel = panel
+        self.footing = footing
     }
 
     /// Helper to build a solid box footprint `0..<sx, 0..<sy, 0..<sz`.
@@ -417,7 +465,7 @@ public struct PartState: Equatable, Codable, Sendable {
     public var enabled: Bool?
     /// Pump target head in meters (overrides catalog default when set).
     public var headMeters: Float?
-    /// Valve open fraction in `0...1` (`0` = closed, `1` = fully open).
+    /// How open a valve (open when unset) or a gate (shut when unset) is, `0...1`.
     public var openFraction: Float?
     /// Whether a valve acts as a one-way check valve.
     public var checkValve: Bool?
@@ -598,18 +646,40 @@ public struct Construct: Equatable, Codable, Sendable {
         public var half: SIMD3<Double>
     }
 
+    /// A placed part's gate opening, `0...1`; nil for a part without a panel.
+    public func gateOpening(of part: PlacedPart, catalog: PartCatalog) -> Float? {
+        guard catalog[part.partId]?.panel != nil else { return nil }
+        return min(max(part.state?.openFraction ?? 0, 0), 1)
+    }
+
     /// The boxes of every part that stops water: one for a part that fills
-    /// its bounds, else one for each of its cells.
-    public func solidBoxes(catalog: PartCatalog) -> [SolidBox] {
+    /// its bounds, those it names as solid, or one for each of its cells.
+    /// `openings` says where gates' panels are when that is not where they
+    /// are set to be, by part id.
+    public func solidBoxes(catalog: PartCatalog, openings: [UInt32: Float] = [:]) -> [SolidBox] {
         let axes = [SIMD3<Double>(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)].map(rotateToHost)
         let cs = Double(cellSize)
-        func box(_ lo: Cell3, _ hi: Cell3) -> SolidBox {
-            let a = SIMD3(Double(lo.x), Double(lo.y), Double(lo.z))
-            let b = SIMD3(Double(hi.x + 1), Double(hi.y + 1), Double(hi.z + 1))
+        func box(_ lo: Cell3, _ hi: Cell3, moved: SIMD3<Double> = .zero) -> SolidBox {
+            let a = SIMD3(Double(lo.x), Double(lo.y), Double(lo.z)) + moved
+            let b = SIMD3(Double(hi.x + 1), Double(hi.y + 1), Double(hi.z + 1)) + moved
             return SolidBox(centre: originVec + rotateToHost((a + b) * (0.5 * cs)), axes: axes, half: (b - a) * (0.5 * cs))
         }
         return parts.flatMap { part -> [SolidBox] in
-            guard catalog[part.partId]?.stopsWater == true else { return [] }
+            guard let def = catalog[part.partId], def.stopsWater else { return [] }
+            if let solids = def.solids {
+                func placed(_ cells: CellBox, moved: SIMD3<Double> = .zero) -> SolidBox {
+                    let a = part.cell + part.rot.rotate(cells.lo), b = part.cell + part.rot.rotate(cells.hi)
+                    return box(Cell3(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)),
+                               Cell3(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)), moved: moved)
+                }
+                var boxes = solids.map { placed($0) }
+                if let panel = def.panel, let set = gateOpening(of: part, catalog: catalog) {
+                    let up = part.rot.rotate(CardinalDir.posY).vector
+                    let rise = Double(openings[part.id] ?? set) * Double(panel.travel)
+                    boxes.append(placed(panel.cells, moved: SIMD3(Double(up.x), Double(up.y), Double(up.z)) * rise))
+                }
+                return boxes
+            }
             let cells = occupiedCells(of: part, catalog: catalog)
             guard var lo = cells.first else { return [] }
             var hi = lo

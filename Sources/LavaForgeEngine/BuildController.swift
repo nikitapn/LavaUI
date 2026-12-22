@@ -9,11 +9,15 @@ import LavaForgeMath
 extension Engine {
     /// Lazily upload and cache the GPU mesh handle for a catalog part.
     func ensureBuildPartMeshHandle(_ partId: String) -> UInt32? {
+        guard let def = buildCatalog[partId] else { return nil }
+        return ensureBuildMeshHandle(partId, def.mesh)
+    }
+
+    private func ensureBuildMeshHandle(_ partId: String, _ mesh: PartMeshSource) -> UInt32? {
         if let meshId = buildPartMeshIDs[partId], let handle = meshHandles[meshId] {
             return handle
         }
-        guard let def = buildCatalog[partId] else { return nil }
-        switch def.mesh {
+        switch mesh {
         case .procedural(let key):
             guard let data = ProceduralPartMeshes.generate(key) else { return nil }
             guard let meshId = try? addMesh("build:\(partId)", data) else { return nil }
@@ -37,7 +41,8 @@ extension Engine {
     func setBuildTool(active: Bool, mode: UInt8, partId: String,
                       snapCells: UInt8, rot: UInt8, portIndex: UInt8) {
         buildActive = active
-        buildMode = min(mode, 2)
+        buildMode = min(mode, 3)
+        buildGateHover = nil
         if !partId.isEmpty, buildCatalog[partId] != nil {
             buildPartId = partId
         }
@@ -57,10 +62,19 @@ extension Engine {
         } else {
             buildPreview = nil
             buildDeleteHover = nil
+            buildGateHover = nil
             buildRouteStart = nil
             buildRoutePlan = nil
         }
         dirty = true
+    }
+
+    /// The closest placed part under the cursor, across all constructs.
+    private func buildPartHit(_ worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>)) -> ConstructPartHit? {
+        Dictionary(grouping: scene.constructs, by: \.hostNodeId).compactMap { hostId, group in
+            let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
+            return BuildSnapper.raycastParts(rayOrigin: r.origin, rayDir: r.dir, constructs: group, catalog: buildCatalog)
+        }.min { $0.distance < $1.distance }
     }
 
     /// Resolve the world-space ray from normalized viewport coordinates `(x, y)` in `0...1`.
@@ -149,19 +163,7 @@ extension Engine {
         if buildMode == 2 {
             // Delete mode: raycast placed parts across all constructs.
             buildPreview = nil
-            var bestHit: ConstructPartHit?
-            let hostGroups = Dictionary(grouping: scene.constructs, by: \.hostNodeId)
-            for (hostId, group) in hostGroups {
-                let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
-                if let hit = BuildSnapper.raycastParts(
-                    rayOrigin: r.origin, rayDir: r.dir,
-                    constructs: group, catalog: buildCatalog
-                ) {
-                    if bestHit == nil || hit.distance < bestHit!.distance {
-                        bestHit = hit
-                    }
-                }
-            }
+            let bestHit = buildPartHit(worldRay)
             if bestHit != buildDeleteHover {
                 buildDeleteHover = bestHit
                 dirty = true
@@ -170,6 +172,15 @@ extension Engine {
         }
 
         buildDeleteHover = nil
+        if buildMode == 3 {
+            buildPreview = nil
+            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil ? nil : $0 }
+            if hit != buildGateHover {
+                buildGateHover = hit
+                dirty = true
+            }
+            return
+        }
         let terrain = buildTerrainHit(x: x, y: y)
         let hostId = terrain?.hostNodeId ?? -1
         let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
@@ -196,6 +207,13 @@ extension Engine {
 
         if buildMode == 1 {
             handleRouteClick(x: x, y: y)
+            return
+        }
+
+        if buildMode == 3 {
+            guard let hit = buildGateHover, let (construct, part, _) = gate(hit) else { return }
+            gateDrag = (hit, construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
+                        heightAtGate(hit, x: x, y: y) ?? 0, Authoring(scene: authored, selected: selected))
             return
         }
 
@@ -302,6 +320,25 @@ extension Engine {
                 inst.metallic = def.metallic
                 inst.roughness = def.roughness
                 instances.append(inst)
+
+                if let panel = def.panel, let mesh = ensureBuildMeshHandle(part.partId + "#panel", panel.mesh) {
+                    let at = gatesAt[construct.id]?[part.id] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0
+                    let raised = (model * Mat4.translation(Vec3(0, at * Float(panel.travel) * construct.cellSize, 0))).floats
+                    withUnsafeMutableBytes(of: &inst.model) { dst in
+                        raised.withUnsafeBytes { src in dst.copyMemory(from: src) }
+                    }
+                    if !isDeleteTarget {
+                        let c = panel.color
+                        inst.color = (c[0], c[1], c[2], c[3])
+                    }
+                    let isHeld = buildActive && buildMode == 3
+                        && buildGateHover?.constructId == construct.id && buildGateHover?.partInstanceId == part.id
+                    if isHeld { inst.emissive = 0.35 }
+                    inst.mesh = mesh
+                    inst.metallic = panel.metallic
+                    inst.roughness = panel.roughness
+                    instances.append(inst)
+                }
             }
         }
 
@@ -413,14 +450,17 @@ extension Engine {
             let half = cs * 0.5
             let q = preview.hostConstructOrientation
             let temp = Construct(id: 0, origin: preview.hostPreviewCenter, orientation: q, cellSize: preview.cellSize)
-            for local in def.footprint {
-                let offset = preview.rot.rotate(local)
+            // Of a wall its solid boxes: its hundreds of cells hide it.
+            var boxes = def.solids ?? def.footprint.map { CellBox($0, $0) }
+            if let panel = def.panel { boxes.append(panel.cells) }
+            for cells in boxes {
+                let a = preview.rot.rotate(cells.lo), b = preview.rot.rotate(cells.hi)
                 let center = preview.hostPreviewCenter + temp.rotateToHost(
-                    SIMD3<Double>(Double(offset.x) * cs, Double(offset.y) * cs, Double(offset.z) * cs)
+                    SIMD3<Double>(Double(a.x + b.x), Double(a.y + b.y), Double(a.z + b.z)) * half
                 )
-                let ax = temp.rotateToHost(SIMD3(half, 0, 0))
-                let ay = temp.rotateToHost(SIMD3(0, half, 0))
-                let az = temp.rotateToHost(SIMD3(0, 0, half))
+                let ax = temp.rotateToHost(SIMD3(half * Double(abs(a.x - b.x) + 1), 0, 0))
+                let ay = temp.rotateToHost(SIMD3(0, half * Double(abs(a.y - b.y) + 1), 0))
+                let az = temp.rotateToHost(SIMD3(0, 0, half * Double(abs(a.z - b.z) + 1)))
                 let corners: [SIMD3<Double>] = [
                     center - ax - ay - az, center + ax - ay - az,
                     center + ax + ay - az, center - ax + ay - az,
@@ -602,6 +642,104 @@ extension Engine {
         )
     }
 
+    // MARK: - Gates
+
+    private func gate(_ hit: ConstructPartHit) -> (Construct, PlacedPart, SlidingPanel)? {
+        guard let construct = scene.constructs.first(where: { $0.id == hit.constructId }),
+              let part = construct.parts.first(where: { $0.id == hit.partInstanceId }),
+              let panel = buildCatalog[part.partId]?.panel else { return nil }
+        return (construct, part, panel)
+    }
+
+    /// How far up the gate's own axis the cursor points, in metres.
+    private func heightAtGate(_ hit: ConstructPartHit, x: Float, y: Float) -> Double? {
+        guard let worldRay = buildWorldRay(x: x, y: y), let (construct, part, _) = gate(hit) else { return nil }
+        let r = rayInHostSpace(worldRay: worldRay, hostNodeId: construct.hostNodeId)
+        let v = part.rot.rotate(CardinalDir.posY).vector
+        let up = construct.rotateToHost(SIMD3(Double(v.x), Double(v.y), Double(v.z)))
+        // Where the axis through the point first touched passes the ray closest.
+        let w = hit.hostPoint - r.origin
+        let along = (r.dir * up).sum(), across = 1 - along * along
+        guard across > 1e-3 else { return nil } // looking down the axis
+        return ((w * r.dir).sum() * along - (w * up).sum()) / across
+    }
+
+    func dragGate(x: Float, y: Float) {
+        guard let drag = gateDrag, let (_, _, panel) = gate(drag.hit),
+              let height = heightAtGate(drag.hit, x: x, y: y) else { return }
+        let travel = Double(panel.travel) * Double(kDefaultBuildCellSize)
+        let opening = Double(drag.opening) + (height - drag.height) / travel
+        setGate(drag.hit.constructId, drag.hit.partInstanceId, Float((opening * 20).rounded() / 20))
+    }
+
+    /// A click without a drag opens a shut gate, and shuts one open at all.
+    func releaseGate(clicked: Bool) {
+        guard let drag = gateDrag else { return }
+        gateDrag = nil
+        if clicked { setGate(drag.hit.constructId, drag.hit.partInstanceId, drag.opening > 0 ? 0 : 1) }
+        let after = Authoring(scene: authored, selected: selected)
+        guard after != drag.before else { return }
+        history.record(before: drag.before, after: after, label: "Move Gate", now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Sets where a gate goes; moveGates takes it there.
+    @discardableResult
+    func setGate(_ constructId: UInt32, _ partId: UInt32, _ opening: Float) -> Bool {
+        var found = false
+        authored.updateConstruct(constructId) { c in
+            guard let k = c.parts.firstIndex(where: { $0.id == partId }), buildCatalog[c.parts[k].partId]?.panel != nil
+            else { return }
+            found = true
+            var state = c.parts[k].state ?? PartState()
+            state.openFraction = min(max(opening, 0), 1)
+            c.parts[k].state = state
+        }
+        if found {
+            scene.constructs = authored.constructs
+            dirty = true
+        }
+        return found
+    }
+
+    /// Moves the panels towards where the scene sets them. One not seen
+    /// before, on opening a scene or placing a gate, is there already.
+    func moveGates(_ delta: Double) {
+        guard gatesMoving || gatesOf != scene.constructs else { return }
+        gatesOf = scene.constructs
+        gatesMoving = false
+        var at: GateOpenings = [:]
+        for construct in scene.constructs {
+            for part in construct.parts {
+                guard let panel = buildCatalog[part.partId]?.panel,
+                      let set = construct.gateOpening(of: part, catalog: buildCatalog) else { continue }
+                let was = gatesAt[construct.id]?[part.id] ?? set
+                // 0.5 m/s, as heavy as it looks and slow enough to watch.
+                let step = Float(0.5 * delta) / (Float(panel.travel) * construct.cellSize)
+                let now = abs(set - was) <= step ? set : was + (set > was ? step : -step)
+                at[construct.id, default: [:]][part.id] = now
+                if now != set { gatesMoving = true }
+                if now != was { dirty = true }
+            }
+        }
+        gatesAt = at
+    }
+
+    /// Where the water takes the panels to be: in steps of an eighth of a
+    /// metre while they move, as each is an edit it has to work through.
+    private var gatesInWater: GateOpenings {
+        guard gatesMoving else { return gatesAt }
+        var out = gatesAt
+        for construct in scene.constructs where out[construct.id] != nil {
+            for part in construct.parts {
+                guard let at = out[construct.id]?[part.id], let panel = buildCatalog[part.partId]?.panel,
+                      at != construct.gateOpening(of: part, catalog: buildCatalog) else { continue }
+                let steps = Float(panel.travel) * construct.cellSize * 8
+                out[construct.id]?[part.id] = (at * steps).rounded() / steps
+            }
+        }
+        return out
+    }
+
     // MARK: - Structures in the Water
 
     /// Tell each volume's water which structures stand on it, whenever they
@@ -610,16 +748,21 @@ extension Engine {
     /// constructs keep their storage until something changes them.
     func followStructures() {
         guard Self.hybridWater else { return }
+        let gates = gatesInWater
         for (id, entry) in cmsVolumes where !entry.loadFailed {
-            guard structuresTold[id]?.vol != entry.vol || structuresTold[id]?.constructs != scene.constructs else { continue }
+            guard structuresTold[id]?.vol != entry.vol || structuresTold[id]?.constructs != scene.constructs
+                || structuresTold[id]?.gates != gates else { continue }
             tellStructures(id, entry.vol)
         }
     }
 
     func tellStructures(_ id: Int32, _ vol: OpaquePointer) {
         guard Self.hybridWater else { return }
-        structuresTold[id] = (vol, scene.constructs)
-        let solids = scene.constructs.filter { $0.hostNodeId == id }.flatMap { $0.solidBoxes(catalog: buildCatalog) }.map { box in
+        let gates = gatesInWater
+        structuresTold[id] = (vol, scene.constructs, gates)
+        let solids = scene.constructs.filter { $0.hostNodeId == id }.flatMap {
+            $0.solidBoxes(catalog: buildCatalog, openings: gates[$0.id] ?? [:])
+        }.map { box in
             func f(_ v: SIMD3<Double>) -> (Float, Float, Float) { (Float(v.x), Float(v.y), Float(v.z)) }
             return LFCmsSolid(centre: (box.centre.x, box.centre.y, box.centre.z),
                               axes: (f(box.axes[0]), f(box.axes[1]), f(box.axes[2])), half: f(box.half))

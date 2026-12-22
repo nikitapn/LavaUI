@@ -44,7 +44,16 @@ public struct PartCatalog: Sendable {
         }
     }
 
-    /// The 14 built-in starter parts calibrated to the 0.25 m build grid.
+    /// The sluice gate's sill, two piers and the beam across their tops.
+    static let sluiceFrame = [
+        CellBox(.zero, Cell3(11, 3, 3)),
+        CellBox(Cell3(0, 4, 0), Cell3(1, 20, 3)),
+        CellBox(Cell3(10, 4, 0), Cell3(11, 20, 3)),
+        CellBox(Cell3(2, 20, 0), Cell3(9, 20, 3)),
+    ]
+    static let sluicePanel = CellBox(Cell3(2, 4, 1), Cell3(9, 11, 2))
+
+    /// The 17 built-in starter parts calibrated to the 0.25 m build grid.
     public static let builtInParts: [PartDef] = [
         // MARK: Pipes (Ø0.20 m inner, fits cleanly inside 1×1 = 0.25 m cross-section)
         PartDef(
@@ -241,6 +250,57 @@ public struct PartCatalog: Sendable {
             metallic: 0.10,
             roughness: 0.78,
             allowsTerrainOverlap: true
+        ),
+        // Cement for dams: a metre thick, with the lowest metre a footing in
+        // the ground, and all of them level when put side by side.
+        PartDef(
+            id: "struct.cement.2",
+            displayName: "Cement Wall 2m",
+            category: .structural,
+            footprint: PartDef.boxFootprint(8, 12, 4),
+            ports: [],
+            mesh: .procedural("struct.cement.2"),
+            defaultColor: [0.66, 0.65, 0.62, 1.0],
+            metallic: 0.0,
+            roughness: 0.90,
+            allowsTerrainOverlap: true,
+            solids: [CellBox(.zero, Cell3(7, 11, 3))],
+            footing: 4
+        ),
+        PartDef(
+            id: "struct.cement.4",
+            displayName: "Cement Wall 4m",
+            category: .structural,
+            footprint: PartDef.boxFootprint(16, 20, 4),
+            ports: [],
+            mesh: .procedural("struct.cement.4"),
+            defaultColor: [0.66, 0.65, 0.62, 1.0],
+            metallic: 0.0,
+            roughness: 0.90,
+            allowsTerrainOverlap: true,
+            solids: [CellBox(.zero, Cell3(15, 19, 3))],
+            footing: 4
+        ),
+        // An opening 2 m wide and high at ground level. Shut, the panel is
+        // level with a 2 m wall's crest; open, it is up between the piers.
+        PartDef(
+            id: "struct.gate.sluice",
+            displayName: "Sluice Gate 2m",
+            category: .structural,
+            footprint: PartDef.boxFootprint(12, 21, 4),
+            ports: [],
+            mesh: .procedural("struct.gate.sluice"),
+            defaultColor: [0.66, 0.65, 0.62, 1.0],
+            metallic: 0.0,
+            roughness: 0.90,
+            allowsTerrainOverlap: true,
+            solids: sluiceFrame,
+            panel: SlidingPanel(
+                mesh: .procedural("struct.gate.sluice.panel"),
+                cells: sluicePanel, travel: 8,
+                color: [0.62, 0.30, 0.13, 1.0], metallic: 0.45, roughness: 0.55
+            ),
+            footing: 4
         ),
         PartDef(
             id: "prop.gauge",

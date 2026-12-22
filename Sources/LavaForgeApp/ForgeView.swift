@@ -596,47 +596,52 @@ private struct Viewport: View {
                     .cornerRadius(7)
                     if session.buildActive {
                         HStack(padding: 3, alignment: .center, spacing: 2) {
-                            let modeLabels = ["Place", "Route", "Delete"]
-                            let modeLabel = modeLabels[Int(session.buildMode) % 3]
+                            let modeLabels = ["Place", "Route", "Delete", "Operate"]
+                            let modeLabel = modeLabels[Int(session.buildMode) % 4]
                             Button(modeLabel, style: gizmoActive) {
-                                session.setBuild(mode: (session.buildMode + 1) % 3)
+                                session.setBuild(mode: (session.buildMode + 1) % 4)
                             }
                             .agentId("build-mode")
-                            let cats = PartCategory.allCases
-                            let catIdx = cats.firstIndex(of: session.buildCategory) ?? 0
-                            Button(session.buildCategory.rawValue.capitalized, style: gizmoBtn) {
-                                let nextCat = cats[(catIdx + 1) % cats.count]
-                                session.setBuild(category: nextCat)
+                            if session.buildMode == 3 {
+                                Text("Click a gate to open or shut it, drag to set it", color: Theme.current.textSecondary)
+                                    .padding(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
+                            } else {
+                                let cats = PartCategory.allCases
+                                let catIdx = cats.firstIndex(of: session.buildCategory) ?? 0
+                                Button(session.buildCategory.rawValue.capitalized, style: gizmoBtn) {
+                                    let nextCat = cats[(catIdx + 1) % cats.count]
+                                    session.setBuild(category: nextCat)
+                                }
+                                .agentId("build-category")
+                                let catParts = PartCatalog.default.parts(in: session.buildCategory)
+                                let partIdx = catParts.firstIndex(where: { $0.id == session.buildPartId }) ?? 0
+                                let partTitle = catParts.isEmpty ? session.buildPartId : catParts[partIdx].displayName
+                                Button(partTitle, style: gizmoBtn) {
+                                    guard !catParts.isEmpty else { return }
+                                    let next = catParts[(partIdx + 1) % catParts.count]
+                                    session.setBuild(partId: next.id)
+                                }
+                                .agentId("build-part")
+                                let snapOptions: [UInt8] = [1, 2, 4]
+                                let snapIdx = snapOptions.firstIndex(of: session.buildSnapCells) ?? 0
+                                let snapText = String(format: "%.2fm", Float(session.buildSnapCells) * kDefaultBuildCellSize)
+                                Button(snapText, style: gizmoBtn) {
+                                    session.setBuild(snapCells: snapOptions[(snapIdx + 1) % snapOptions.count])
+                                }
+                                .agentId("build-snap")
+                                Button("↻ Yaw", style: gizmoBtn) {
+                                    session.setBuild(rot: session.buildRot.rotatedYaw90())
+                                }
+                                .agentId("build-yaw")
+                                Button("↻ Pitch", style: gizmoBtn) {
+                                    session.setBuild(rot: session.buildRot.rotatedPitch90())
+                                }
+                                .agentId("build-pitch")
+                                Button("Port", style: gizmoBtn) {
+                                    session.setBuild(portIndex: session.buildPortIndex &+ 1)
+                                }
+                                .agentId("build-port")
                             }
-                            .agentId("build-category")
-                            let catParts = PartCatalog.default.parts(in: session.buildCategory)
-                            let partIdx = catParts.firstIndex(where: { $0.id == session.buildPartId }) ?? 0
-                            let partTitle = catParts.isEmpty ? session.buildPartId : catParts[partIdx].displayName
-                            Button(partTitle, style: gizmoBtn) {
-                                guard !catParts.isEmpty else { return }
-                                let next = catParts[(partIdx + 1) % catParts.count]
-                                session.setBuild(partId: next.id)
-                            }
-                            .agentId("build-part")
-                            let snapOptions: [UInt8] = [1, 2, 4]
-                            let snapIdx = snapOptions.firstIndex(of: session.buildSnapCells) ?? 0
-                            let snapText = String(format: "%.2fm", Float(session.buildSnapCells) * kDefaultBuildCellSize)
-                            Button(snapText, style: gizmoBtn) {
-                                session.setBuild(snapCells: snapOptions[(snapIdx + 1) % snapOptions.count])
-                            }
-                            .agentId("build-snap")
-                            Button("↻ Yaw", style: gizmoBtn) {
-                                session.setBuild(rot: session.buildRot.rotatedYaw90())
-                            }
-                            .agentId("build-yaw")
-                            Button("↻ Pitch", style: gizmoBtn) {
-                                session.setBuild(rot: session.buildRot.rotatedPitch90())
-                            }
-                            .agentId("build-pitch")
-                            Button("Port", style: gizmoBtn) {
-                                session.setBuild(portIndex: session.buildPortIndex &+ 1)
-                            }
-                            .agentId("build-port")
                             Button("Undo", style: gizmoBtn) {
                                 session.undo()
                             }

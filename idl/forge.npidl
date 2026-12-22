@@ -545,7 +545,7 @@ interface ForgeEngine {
   [unreliable] void SetWaterAging(enabled: in boolean);
 
   /// Configures the modular 3D Build mode (`0.25 m` construct grids).
-  /// `mode`: 0 = Place, 1 = Route, 2 = Delete.
+  /// `mode`: 0 = Place, 1 = Route, 2 = Delete, 3 = Operate gates.
   /// `partId`: catalog part id (e.g. "pipe.straight.4", "pipe.pump").
   /// `snapCells`: grid snap step in 0.25 m cells (1, 2, or 4).
   /// `rot`: Orientation24 index (0...23).

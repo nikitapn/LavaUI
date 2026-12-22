@@ -85,7 +85,7 @@ final class ForgeSession: @unchecked Sendable {
     var sculptActive = false
     /// Modular 3D Build mode state (`0.25 m` construct grids).
     var buildActive = false
-    /// 0 = Place, 1 = Route (Phase B3), 2 = Delete.
+    /// 0 = Place, 1 = Route (Phase B3), 2 = Delete, 3 = Operate gates.
     var buildMode: UInt8 = 0
     var buildCategory: PartCategory = .pipe
     var buildPartId: String = "pipe.straight.4"
@@ -720,7 +720,7 @@ final class ForgeSession: @unchecked Sendable {
                 setSculpt(active: false)
             }
         }
-        if let mode { buildMode = min(mode, 2) }
+        if let mode { buildMode = min(mode, 3) }
         if let category {
             buildCategory = category
             let inCat = PartCatalog.default.parts(in: category)

@@ -138,15 +138,23 @@ public enum BuildSnapper {
             rayDir: rayDir,
             constructs: constructs,
             catalog: catalog
-        ), let construct = constructs.first(where: { $0.id == hit.constructId }) {
+        ), let construct = constructs.first(where: { $0.id == hit.constructId }),
+           let hitPart = construct.parts.first(where: { $0.id == hit.partInstanceId }),
+           !isBuried(hit, footing: catalog[hitPart.partId]?.footing, rayOrigin: rayOrigin, terrain: terrainHit?.hostPoint) {
             let rawCell = hit.cell + hit.faceNormal.delta
             // Shift anchor so the ghost's rotated footprint doesn't protrude back into the hit face.
-            let anchorCell = offsetOutwardFromFace(
+            var anchorCell = offsetOutwardFromFace(
                 targetCell: rawCell,
                 faceNormal: hit.faceNormal,
                 footprint: def.footprint,
                 rot: requestedRot
             )
+            if def.footing != nil, catalog[hitPart.partId]?.footing != nil {
+                anchorCell = alignToWall(
+                    anchorCell, face: hit.faceNormal, cursor: hit.cell, footprint: def.footprint, rot: requestedRot,
+                    wall: construct.occupiedCells(of: hitPart, catalog: catalog)
+                )
+            }
             let valid = construct.canPlace(partId: partId, at: anchorCell, rot: requestedRot, catalog: catalog)
             return BuildCandidate(
                 anchor: .existingConstruct(construct.id),
@@ -173,7 +181,7 @@ public enum BuildSnapper {
                 raw.y,
                 quantize(raw.z, step: step)
             )
-            let anchorCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot)
+            let anchorCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot, footing: def.footing)
             let valid = existing.canPlace(partId: partId, at: anchorCell, rot: requestedRot, catalog: catalog)
             return BuildCandidate(
                 anchor: .existingConstruct(existing.id),
@@ -205,7 +213,7 @@ public enum BuildSnapper {
                     raw.y,
                     quantize(raw.z, step: step)
                 )
-                let anchorCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot)
+                let anchorCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot, footing: def.footing)
                 let valid = existing.canPlace(partId: partId, at: anchorCell, rot: requestedRot, catalog: catalog)
                 return BuildCandidate(
                     anchor: .existingConstruct(existing.id),
@@ -230,7 +238,7 @@ public enum BuildSnapper {
             let up = Vec3(Float(terrain.hostPoint.x), Float(terrain.hostPoint.y), Float(terrain.hostPoint.z)).normalized
             orientation = Construct.planetOrientation(up: up)
             origin = terrain.hostPoint
-            startCell = liftAboveFloor(cell: .zero, footprint: def.footprint, rot: requestedRot)
+            startCell = liftAboveFloor(cell: .zero, footprint: def.footprint, rot: requestedRot, footing: def.footing)
         } else {
             orientation = .identity
             origin = .zero
@@ -241,7 +249,7 @@ public enum BuildSnapper {
                 Int32(floor(terrain.hostPoint.z * inv))
             )
             let snapped = Cell3(quantize(raw.x, step: step), raw.y, quantize(raw.z, step: step))
-            startCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot)
+            startCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot, footing: def.footing)
         }
         let tempConstruct = Construct(
             id: 0,
@@ -374,12 +382,44 @@ public enum BuildSnapper {
         return ((v - step + 1) / step) * step
     }
 
-    private static func liftAboveFloor(cell: Cell3, footprint: [Cell3], rot: Orientation24) -> Cell3 {
+    private static func liftAboveFloor(cell: Cell3, footprint: [Cell3], rot: Orientation24, footing: Int32?) -> Cell3 {
         var minY: Int32 = 0
         for local in footprint {
             minY = min(minY, rot.rotate(local).y)
         }
-        return Cell3(cell.x, cell.y - minY, cell.z)
+        // Lying on its side a wall has no footing.
+        let sunk = rot.rotate(CardinalDir.posY) == .posY ? footing ?? 0 : 0
+        return Cell3(cell.x, cell.y - minY - sunk, cell.z)
+    }
+
+    /// Whether the ray met a part's footing under the ground it points at.
+    private static func isBuried(
+        _ hit: ConstructPartHit, footing: Int32?, rayOrigin: SIMD3<Double>, terrain: SIMD3<Double>?
+    ) -> Bool {
+        guard footing != nil, let terrain else { return false }
+        let d = terrain - rayOrigin
+        return Double(hit.distance) > (d * d).sum().squareRoot() + 0.25
+    }
+
+    /// Lines a wall up with the one it is put against: feet level beside it,
+    /// and across the face at whichever end or the middle is nearest the
+    /// cursor (all the same when they are equally thick).
+    private static func alignToWall(
+        _ anchor: Cell3, face: CardinalDir, cursor: Cell3, footprint: [Cell3], rot: Orientation24, wall: [Cell3]
+    ) -> Cell3 {
+        let ghost = footprint.map { rot.rotate($0) }
+        func aligned(_ axis: KeyPath<Cell3, Int32>) -> Int32 {
+            let lo = wall.map { $0[keyPath: axis] }.min()!, hi = wall.map { $0[keyPath: axis] }.max()!
+            let a = ghost.map { $0[keyPath: axis] }.min()!, b = ghost.map { $0[keyPath: axis] }.max()!
+            let first = lo - a, last = hi - b
+            let at = 2 * cursor[keyPath: axis] - (a + b) // twice the anchor that centres the ghost on the cursor
+            return [first, last, (first + last) / 2].min { abs(2 * $0 - at) < abs(2 * $1 - at) }!
+        }
+        var out = anchor
+        if face != .posX, face != .negX { out.x = aligned(\.x) }
+        if face != .posZ, face != .negZ { out.z = aligned(\.z) }
+        if face != .posY, face != .negY { out.y = wall.map(\.y).min()! - ghost.map(\.y).min()! }
+        return out
     }
 
     private static func offsetOutwardFromFace(

@@ -238,6 +238,21 @@ extension Engine {
             dirty = true
             return ["ok": true]
 
+        case "set_gate":
+            guard let cid = params["construct"] as? Int, let pid = params["partInstanceId"] as? Int,
+                  let open = params["open"] as? NSNumber else {
+                return ["ok": false, "error": "missing construct, partInstanceId or open (0...1)"]
+            }
+            let before = Authoring(scene: authored, selected: selected)
+            guard setGate(UInt32(cid), UInt32(pid), open.floatValue) else { return ["ok": false, "error": "no such gate"] }
+            history.record(
+                before: before,
+                after: Authoring(scene: authored, selected: selected),
+                label: "Move Gate",
+                now: ProcessInfo.processInfo.systemUptime
+            )
+            return ["ok": true]
+
         case "route_pipe":
             guard let cid = params["construct"] as? Int,
                   let idx = authored.constructIndex(of: UInt32(cid)),

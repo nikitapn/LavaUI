@@ -249,3 +249,80 @@ TEST_F(CmsSolids, WallsHoldOnABigPlanet) {
     EXPECT_EQ(out, 0);
   }
 }
+
+// A sluice gate in a yard's wall, moved as the engine does, an eighth of a
+// metre at a time: shut it holds, part open the water runs out under it no
+// faster than its head can push it, and shut again it stops the stream
+// without losing any. Straight and at an angle, on the CPU and the GPU.
+TEST_F(CmsSolids, ASluiceGateStopsAndStartsTheStream) {
+  for (const bool onGpu : devices())
+    for (const float turn : {0.0f, 0.6f}) {
+      LayeredFlow flow(flat, settings());
+      if (onGpu) flow.useGpu(&gpu(), true);
+      const vec3 u(std::cos(turn), 0, std::sin(turn)), v(-std::sin(turn), 0, std::cos(turn));
+      const vec3 middle(24.3f, 0, 24.1f);
+      const auto box = [&](float u0, float u1, float y0, float y1, float v0, float v1) {
+        const vec3 c = middle + u * ((u0 + u1) / 2) + vec3(0, (y0 + y1) / 2, 0) + v * ((v0 + v1) / 2);
+        Solids::Box b;
+        b.centre = {double(c.x), double(c.y), double(c.z)};
+        b.axes = {u, vec3(0, 1, 0), v};
+        b.half = {(u1 - u0) / 2, (y1 - y0) / 2, (v1 - v0) / 2};
+        return b;
+      };
+      // 10 m across inside, walls a metre thick, the gate in the one at +u.
+      const auto yard = [&](float open) {
+        const float up = 2 * open;
+        return std::make_shared<Solids>(std::vector<Solids::Box>{
+            box(-6, -5, -1, 4, -6, 6), box(-5, 5, -1, 4, -6, -5), box(-5, 5, -1, 4, 5, 6),
+            box(5, 6, -1, 4, -6, -1.5f), box(5, 6, -1, 4, 1.5f, 6),
+            box(5, 6, -1, 0, -1.5f, 1.5f), box(5, 6, 0, 4.25f, -1.5f, -1), box(5, 6, 0, 4.25f, 1, 1.5f),
+            box(5, 6, 4, 4.25f, -1, 1), box(5.25f, 5.75f, up, 2 + up, -1, 1)});
+      };
+      const auto inside = [&] {
+        double in = 0;
+        flow.forEachTile([&](u32, const LayeredFlow::MeshTileView& tile) {
+          for (u32 col = 0; col < LayeredFlow::kTileCols; ++col)
+            for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+              const vec3 at = vec3(float(tile.tx * 16) + float(col % 16) + 0.5f, 0, float(tile.tz * 16) + float(col / 16) + 0.5f) - middle;
+              if (std::abs(float(hlslpp::dot(at, u))) < 5.5f && std::abs(float(hlslpp::dot(at, v))) < 5.5f)
+                in += double((*tile.layers)[col * LayeredFlow::kMaxLayers + k].waterQ) * LayeredFlow::kQuantum;
+            }
+        });
+        return in;
+      };
+      const auto move = [&](float from, float to) {
+        const int steps = int(std::lround(std::abs(to - from) * 16));
+        for (int k = 1; k <= steps; ++k) {
+          const auto now = yard(from + (to - from) * float(k) / float(steps));
+          flow.setSolids(now);
+          const auto r = Solids::bounds(now->boxes().back());
+          flow.setDensity(flat, {{r[0], -1, r[2], r[3], 5, r[5]}});
+          flow.advance(5);
+        }
+      };
+      flow.setSolids(yard(0));
+      flow.activateBox(4, 4, 44, 44);
+      flow.fillBox({double(middle.x) - 3, 0, double(middle.z) - 3}, {double(middle.x) + 3, 1.8, double(middle.z) + 3});
+      flow.advance(400);
+      const double all = flow.stored(), shut = inside();
+      EXPECT_NEAR(shut, all, 1e-3) << "shut";
+      move(0, 0.25f);
+      const double before = inside();
+      flow.advance(40); // 2 s
+      const double rate = (before - inside()) / 2;
+      move(0.25f, 0);
+      flow.advance(20);
+      const double held = inside();
+      flow.advance(200);
+      std::printf("[gate] %s turned %.1f: %.1f m3 held, %.2f m3/s through 2 x 0.5 m, %.2f left, %.2f after 10 s shut\n",
+                  onGpu ? "GPU" : "CPU", turn, shut, rate, held, inside());
+      const double head = before / 100;
+      // A real gate gives 0.6 of the free fall; at an angle the columns make
+      // the opening some narrower.
+      EXPECT_GT(rate, 0.35 * std::sqrt(2 * 9.81 * head)) << "of a square metre";
+      EXPECT_LT(rate, 0.8 * std::sqrt(2 * 9.81 * head));
+      EXPECT_GT(held, 0.3 * all);
+      EXPECT_NEAR(inside(), held, 1e-3) << "shut again";
+      EXPECT_NEAR(flow.stored() + flow.pending(), all, 1e-6 * all);
+    }
+}

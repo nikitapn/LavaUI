@@ -116,13 +116,14 @@ struct Host {
                      {double(hi.x) + 2, double(hi.y) + 2, double(hi.z) + 2});
     if (live.edit(lo, hi) == LiveRivers::Touch::fresh) update();
   }
-  // A thin wall across the river there, or none any more.
+  // A thin wall across the river there, or none any more. Its middle is
+  // `rise` over the river's bed: past 8 m it is a gate, open underneath.
   std::shared_ptr<const Solids> built;
-  void wall(const RiverNetwork::Section& s, const RiverNetwork::Section& next, bool stands) {
+  void wall(const RiverNetwork::Section& s, const RiverNetwork::Section& next, bool stands, float rise = 0) {
     const vec3 at = w.point(s), up = hlslpp::normalize(at);
     const vec3 across = hlslpp::normalize(hlslpp::cross(up, w.point(next) - at));
     Solids::Box b;
-    b.centre = {double(at.x), double(at.y), double(at.z)};
+    for (int k = 0; k < 3; ++k) b.centre[k] = double(at[k]) + double(up[k]) * rise;
     b.axes = {across, up, hlslpp::normalize(hlslpp::cross(across, up))};
     b.half = {40, 8, 0.125f};
     const auto r = Solids::bounds(b);
@@ -356,6 +357,15 @@ TEST(CmsLiveRivers, AThinWallDamsTheRiver) {
   std::printf("[live] walled: %.2f of %.2f m^3/s arrive, %.0f -> %.0f m^3\n", host.arriving(), host.expected(), before,
               host.water.stored());
   EXPECT_LT(host.arriving(), 0.5 * host.expected());
+  // Lifted as the engine lifts a gate, a metre and a half clear in 3 s.
+  const double shut = host.arriving(), dammed = host.water.stored();
+  for (float rise = 7.5f; rise <= 9.5f; rise += 0.125f) {
+    host.wall(s, next, true, rise);
+    host.water.advance(5);
+  }
+  host.run(60);
+  std::printf("[live] lifted: %.2f m^3/s arrive, %.0f -> %.0f m^3\n", host.arriving(), dammed, host.water.stored());
+  EXPECT_GT(host.arriving(), shut + 0.25 * host.expected());
   host.wall(s, next, false);
   const double seconds = host.run(300);
   std::printf("[live] wall gone: at rest after %.1f s, %s\n", seconds, host.live.active() ? "still live" : "a resting river");

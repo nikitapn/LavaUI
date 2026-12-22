@@ -962,10 +962,19 @@ final class Engine: @unchecked Sendable {
     /// Modular 3D Build mode state (`0.25 m` construct grids).
     var buildCatalog = PartCatalog.default
     /// What each volume's water knows to be built on it (followStructures).
-    var structuresTold: [Int32: (vol: OpaquePointer, constructs: [Construct])] = [:]
+    var structuresTold: [Int32: (vol: OpaquePointer, constructs: [Construct], gates: GateOpenings)] = [:]
+    /// Where the gates' panels are, by construct and part, on their way to
+    /// where the scene sets them (moveGates).
+    typealias GateOpenings = [UInt32: [UInt32: Float]]
+    var gatesAt: GateOpenings = [:]
+    var gatesMoving = false
+    var gatesOf: [Construct] = []
+    /// The gate under the cursor in Operate mode, and the one being dragged.
+    var buildGateHover: ConstructPartHit?
+    var gateDrag: (hit: ConstructPartHit, opening: Float, height: Double, before: Authoring)?
     var buildPartMeshIDs: [String: Int32] = [:]
     var buildActive = false
-    /// 0 = Place, 1 = Route, 2 = Delete.
+    /// 0 = Place, 1 = Route, 2 = Delete, 3 = Operate gates.
     var buildMode: UInt8 = 0
     var buildPartId: String = "pipe.straight.4"
     var buildSnapCells: UInt8 = 1
@@ -1928,6 +1937,7 @@ final class Engine: @unchecked Sendable {
 
     func pointerDown(x: Float, y: Float) {
         activeDrag = nil
+        gateDrag = nil
         sculptDragging = false
         lastSculptLocal = nil
         if buildActive {
@@ -1964,6 +1974,10 @@ final class Engine: @unchecked Sendable {
     }
 
     func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        if gateDrag != nil {
+            dragGate(x: x, y: y)
+            return
+        }
         if sculptDragging, selected >= 0, scene[selected]?.voxel != nil {
             lastSculptCursor = (x, y)
             if let hit = sculptTarget(nodeID: selected, x: x, y: y) {
@@ -2011,6 +2025,10 @@ final class Engine: @unchecked Sendable {
     }
 
     func pointerUp(x: Float, y: Float, moved: Float) {
+        if gateDrag != nil {
+            releaseGate(clicked: moved < 4)
+            return
+        }
         if sculptDragging {
             sculptDragging = false
             lastSculptLocal = nil
@@ -3310,6 +3328,7 @@ final class Engine: @unchecked Sendable {
             dirty = true
         }
         syncSprings()
+        moveGates(paused ? 0 : delta)
         followStructures()
         followRivers()
         if !paused { advanceRivers(delta) }

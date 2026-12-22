@@ -28,6 +28,10 @@ public enum ProceduralPartMeshes {
         case "pipe.outlet":     return makeOutlet(cs: cs)
         case "pipe.tank.small": return makeTankSmall(cs: cs)
         case "struct.foundation": return makeFoundation(cs: cs)
+        case "struct.cement.2": return makeBoxes([CellBox(.zero, Cell3(7, 11, 3))], cs: cs)
+        case "struct.cement.4": return makeBoxes([CellBox(.zero, Cell3(15, 19, 3))], cs: cs)
+        case "struct.gate.sluice": return makeBoxes(PartCatalog.sluiceFrame, cs: cs)
+        case "struct.gate.sluice.panel": return makeSluicePanel(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
         default:                return nil
@@ -376,6 +380,36 @@ public enum ProceduralPartMeshes {
             min: Vec3(-half + cs * 0.06, half * 0.85, -half + cs * 0.06),
             max: Vec3(3.5 * cs - cs * 0.06, half, 3.5 * cs - cs * 0.06)
         )
+        return b.finish()
+    }
+
+    /// Boxes of cells, as they are: walls meet without a seam.
+    private static func makeBoxes(_ boxes: [CellBox], cs: Float) -> MeshData {
+        var b = Builder()
+        for box in boxes {
+            let (lo, hi) = corners(box, cs: cs)
+            b.addBox(min: lo, max: hi)
+        }
+        return b.finish()
+    }
+
+    private static func corners(_ box: CellBox, cs: Float) -> (Vec3, Vec3) {
+        (Vec3(Float(box.lo.x) - 0.5, Float(box.lo.y) - 0.5, Float(box.lo.z) - 0.5) * cs,
+         Vec3(Float(box.hi.x) + 0.5, Float(box.hi.y) + 0.5, Float(box.hi.z) + 0.5) * cs)
+    }
+
+    /// A steel plate with ribs across both faces, inside its cells.
+    private static func makeSluicePanel(cs: Float) -> MeshData {
+        var b = Builder()
+        let (lo, hi) = corners(PartCatalog.sluicePanel, cs: cs)
+        let rib = cs * 0.45
+        b.addBox(min: Vec3(lo.x, lo.y, lo.z + rib), max: Vec3(hi.x, hi.y, hi.z - rib))
+        let ribs = 4
+        for k in 0..<ribs {
+            let y = lo.y + (hi.y - lo.y - rib) * Float(k) / Float(ribs - 1)
+            b.addBox(min: Vec3(lo.x, y, lo.z), max: Vec3(hi.x, y + rib, lo.z + rib))
+            b.addBox(min: Vec3(lo.x, y, hi.z - rib), max: Vec3(hi.x, y + rib, hi.z))
+        }
         return b.finish()
     }
 

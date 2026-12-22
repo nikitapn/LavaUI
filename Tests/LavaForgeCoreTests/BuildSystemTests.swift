@@ -52,7 +52,7 @@ final class BuildSystemTests: XCTestCase {
 
     func testBuiltInCatalogAndProceduralMeshesAreValid() {
         let catalog = PartCatalog.default
-        XCTAssertEqual(catalog.allParts.count, 14)
+        XCTAssertEqual(catalog.allParts.count, 17)
 
         for part in catalog.allParts {
             XCTAssertFalse(part.footprint.isEmpty, "Empty footprint for \(part.id)")
@@ -371,5 +371,74 @@ final class BuildSystemTests: XCTestCase {
         let part = try JSONDecoder().decode(PartDef.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertTrue(part.stopsWater)
         XCTAssertFalse(catalog["pipe.pump"]!.stopsWater)
+    }
+
+    func testSluiceGateSlidesItsPanelOutOfTheOpening() throws {
+        let catalog = PartCatalog.default
+        for rot in Orientation24.allCases {
+            var c = Construct(id: 1, origin: SIMD3(10, 20, 30))
+            let part = try XCTUnwrap(c.place(partId: "struct.gate.sluice", at: Cell3(3, -5, 7), rot: rot, catalog: catalog))
+            func blocked(_ x: Int32, _ y: Int32, _ openings: [UInt32: Float] = [:]) -> Bool {
+                let p = c.cellCenterInHost(part.cell + rot.rotate(Cell3(x, y, 1)))
+                return c.solidBoxes(catalog: catalog, openings: openings).contains { b in
+                    zip(b.axes, [b.half.x, b.half.y, b.half.z]).allSatisfy { axis, half in abs(((p - b.centre) * axis).sum()) < half }
+                }
+            }
+            XCTAssertEqual(c.solidBoxes(catalog: catalog).count, 5)
+            for y in Int32(0)..<12 { XCTAssertTrue(blocked(5, y), "shut unless told otherwise") }
+            XCTAssertFalse(blocked(5, 12))
+            c.parts[0].state = PartState(openFraction: 1)
+            XCTAssertTrue(blocked(5, 3), "the sill")
+            for y in Int32(4)..<12 { XCTAssertFalse(blocked(5, y)) }
+            for y in Int32(12)..<21 { XCTAssertTrue(blocked(5, y)) }
+            XCTAssertTrue(blocked(1, 6), "a pier")
+            // On its way: a quarter up, whatever it is set to.
+            XCTAssertFalse(blocked(5, 5, [part.id: 0.25]))
+            XCTAssertTrue(blocked(5, 6, [part.id: 0.25]))
+        }
+    }
+
+    func testCementWallsLineUpAndSinkTheirFooting() throws {
+        let catalog = PartCatalog.default
+        var c = Construct(id: 1, hostNodeId: 1)
+        func snap(_ id: String, from: SIMD3<Double>, to: SIMD3<Double>, rot: Orientation24 = .identity,
+                  ground: SIMD3<Double>? = nil) -> BuildCandidate? {
+            let d = to - from
+            return BuildSnapper.snap(
+                partId: id, requestedRot: rot, portIndex: 0, snapCells: 1, rayOrigin: from,
+                rayDir: d / (d * d).sum().squareRoot(), constructs: [c], catalog: catalog,
+                terrainHit: ground.map { (hostNodeId: 1, hostPoint: $0, isPlanet: false) }
+            )
+        }
+        let onGround = try XCTUnwrap(snap("struct.cement.2", from: SIMD3(0.1, 10, 0.1), to: SIMD3(0.1, 0, 0.1), ground: SIMD3(0.1, 0.05, 0.1)))
+        XCTAssertEqual(onGround.cell, Cell3(0, -4, 0), "a metre into the ground")
+        let wall = try XCTUnwrap(c.place(partId: onGround.partId, at: onGround.cell, catalog: catalog))
+
+        // Anywhere on its end, a wall or a gate goes on from it, feet level.
+        for (y, z) in [(0.2, 0.1), (1.0, 0.9), (1.9, 0.5)] {
+            for id in ["struct.cement.2", "struct.cement.4", "struct.gate.sluice"] {
+                let beside = try XCTUnwrap(snap(id, from: SIMD3(8, y, z), to: SIMD3(2, y, z)))
+                XCTAssertEqual(beside.cell, Cell3(8, -4, 0))
+                XCTAssertTrue(beside.isValid)
+            }
+        }
+        // A corner: turned, it meets the end with one edge flush.
+        let turned = Orientation24.identity.rotatedYaw90()
+        for (z, edge) in [(0.05, -4), (0.95, 0)] as [(Double, Int32)] {
+            let corner = try XCTUnwrap(snap("struct.cement.2", from: SIMD3(8, 1, z), to: SIMD3(2, 1, z), rot: turned))
+            let cells = catalog["struct.cement.2"]!.footprint.map { corner.cell + turned.rotate($0) }
+            XCTAssertEqual(cells.map(\.x).min(), 8)
+            XCTAssertEqual(cells.map(\.y).min(), -4)
+            XCTAssertEqual(cells.map(\.z).min(), edge)
+            XCTAssertTrue(corner.isValid)
+        }
+        let above = try XCTUnwrap(snap("struct.cement.2", from: SIMD3(1.2, 9, 0.4), to: SIMD3(1.2, 2, 0.4)))
+        XCTAssertEqual(above.cell, Cell3(0, 8, 0))
+
+        // The ground in front of it is the ground, not the footing below.
+        let front = SIMD3(1.0, 0.0, 1.3)
+        let beyond = try XCTUnwrap(snap("struct.cement.2", from: SIMD3(1, 4, 5.3), to: front, ground: front))
+        XCTAssertEqual(beyond.snapKind, .terrain)
+        XCTAssertEqual(c.parts.count, Int(wall.id))
     }
 }
