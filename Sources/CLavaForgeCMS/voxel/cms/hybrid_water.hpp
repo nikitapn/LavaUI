@@ -102,6 +102,9 @@ public:
   // Update terrain density across edit box(es) in 2.5D SWE and lazily invalidate MLS-MPM SDF cache.
   void setDensity(DensityFn density, const std::array<double, 3>& lo, const std::array<double, 3>& hi);
   void setDensity(DensityFn density, const std::vector<std::array<double, 6>>& regions);
+  // Structures that hold water (LayeredFlow::setSolids): in effect for new
+  // columns at once, for the rest with setDensity over what changed.
+  void setSolids(std::shared_ptr<const Solids> solids);
 
   void setReservoir(LayeredFlow::ReservoirFn reservoir);
   void setReservoir3D(LayeredFlow::Reservoir3DFn reservoir, LayeredFlow::TileFilter filter = {});
@@ -179,7 +182,10 @@ private:
     u64  waterQ = 0;
   };
 
-  DensityFn density_;
+  DensityFn density_;  // the terrain
+  DensityFn splashed_; // and the structures, for the splash solver
+  std::shared_ptr<const Solids> solids_;
+  void joinSplashed();
   Settings set_;
   std::unique_ptr<LayeredFlow> swe_;
   std::unique_ptr<GpuLayeredFlow> gpuSwe_;

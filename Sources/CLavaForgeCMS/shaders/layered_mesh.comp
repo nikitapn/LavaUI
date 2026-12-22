@@ -39,6 +39,7 @@ const uint kLayerRoofed = 1u << 3;
 const uint kPortalValid = 1u << 0;
 const uint kPortalDropA = 1u << 1;
 const uint kPortalDropB = 1u << 2;
+const uint kPortalWall = 1u << 3; // a structure across the face, sill to lintel, aperture of the way over
 
 layout(std140, binding = 0) uniform MeshParams {
   uint  wetTiles;
@@ -47,7 +48,7 @@ layout(std140, binding = 0) uniform MeshParams {
   uint  indexWord;   // word offset of the index region
   uint  gridWord;    // word offset of the optical map (RGBA8 texels)
   uint  gridWidth;   // texels per map row: 4 per cell
-  uint  gridTiles;   // unused (the 3D grid's slices per row)
+  uint  walls;       // 1: structures stand in the water (kPortalWall)
   uint  planet;      // 1: cube-sphere columns; 0: flat
   ivec4 gridOrigin;  // xz: the map's first cell
   uvec4 gridCells;   // xz: the map's cells
@@ -157,17 +158,42 @@ float sampleSurf(int tid, int lx, int lz, float refY) {
   return best;
 }
 
+// How far from a column's middle, in columns, a structure ends its surface at
+// height y on one side (axis 0: u, 1: v), or -1 with none there.
+float wallAt(int tid, int lx, int lz, uint axis, int side, float y) {
+  if (walls == 0u) return -1.0;
+  if (side < 0) {
+    if (axis == 0u) --lx;
+    else --lz;
+  }
+  if (!resolve(tid, lx, lz)) return -1.0;
+  for (uint p = 0u; p < kMaxPortals; ++p) {
+    const vec4 g = portalGeo[portalIndex(tid, axis, lz * kSide + lx, p)];
+    const uint flags = (floatBitsToUint(g.w) >> 8u) & 0xFFu;
+    if (flags == 0u) break;
+    if ((flags & kPortalWall) != 0u) return y > g.x - 0.02 && y < g.y + 0.02 ? (side > 0 ? g.z : 1.0 - g.z) : -1.0;
+  }
+  return -1.0;
+}
+
+// sampleSurf of the column beside this one, unless a structure is between.
+float beside(int tid, int lx, int lz, uint axis, int side, float refY) {
+  if (refY == kNone || wallAt(tid, lx, lz, axis, side, refY) >= 0.0) return kNone;
+  return sampleSurf(tid, lx + (axis == 0u ? side : 0), lz + (axis == 1u ? side : 0), refY);
+}
+
 // The sheets around the corner on side `to` (0 or 1 along u and v) of a column
 // whose own surface is `own`: a: -u-v, b: +u-v, c: -u+v, d: +u+v, kNone where
 // dry. Followed around the corner from one column to the next, so that all
 // four find the same ones however steep the water is: nearest to its own
 // surface alone, the far one can be out of reach. `eu` and `ev` are the
-// columns beside this one on those sides (sampleSurf).
+// columns beside this one on those sides (beside).
 vec4 cornerSheets(int tid, int lx, int lz, ivec2 to, float own, float eu, float ev) {
   const ivec2 s = 2 * to - 1;
-  float far = sampleSurf(tid, lx + s.x, lz + s.y, eu != kNone ? eu : ev);
-  if (eu == kNone) eu = sampleSurf(tid, lx + s.x, lz, far);
-  if (ev == kNone) ev = sampleSurf(tid, lx, lz + s.y, far);
+  float far = eu != kNone ? beside(tid, lx + s.x, lz, 1u, s.y, eu) : beside(tid, lx, lz + s.y, 0u, s.x, ev);
+  if (walls != 0u && far == kNone && eu != kNone) far = beside(tid, lx, lz + s.y, 0u, s.x, ev);
+  if (eu == kNone) eu = beside(tid, lx + s.x, lz + s.y, 1u, -s.y, far);
+  if (ev == kNone) ev = beside(tid, lx + s.x, lz + s.y, 0u, -s.x, far);
   vec4 q;
   q[(1 - to.y) * 2 + 1 - to.x] = own;
   q[(1 - to.y) * 2 + to.x] = eu;
@@ -208,6 +234,14 @@ bool isRockWall(int tid, int lx, int lz, float refSurf) {
     if (g.x < refSurf + 0.05 && g.y > refSurf - 0.25) return false;
   }
   return true;
+}
+
+// How far a column's surface runs past its edge on one side, in columns: on
+// into rock, or to a structure, which may stand short of the edge (negative).
+float edgePad(int tid, int lx, int lz, uint axis, int side, float surf) {
+  const float wall = wallAt(tid, lx, lz, axis, side, surf);
+  if (wall >= 0.0) return wall - 0.5;
+  return isRockWall(tid, lx + (axis == 0u ? side : 0), lz + (axis == 1u ? side : 0), surf) ? 0.35 : 0.0;
 }
 
 bool surfaceQuad(int tid, int col, uint k, float area, out float surf) {
@@ -418,8 +452,8 @@ void meshTile(int tid) {
     }
     sSurf[lane] = hS;
     sFlow[lane] = sheets > 0u ? columnFlow(tid, lx, lz, hS) : kNoFlow;
-    sSimple[lane] = (sheets == 1u && !isRockWall(tid, lx - 1, lz, hS) && !isRockWall(tid, lx + 1, lz, hS) &&
-                     !isRockWall(tid, lx, lz - 1, hS) && !isRockWall(tid, lx, lz + 1, hS))
+    sSimple[lane] = (sheets == 1u && edgePad(tid, lx, lz, 0u, -1, hS) == 0.0 && edgePad(tid, lx, lz, 0u, 1, hS) == 0.0 &&
+                     edgePad(tid, lx, lz, 1u, -1, hS) == 0.0 && edgePad(tid, lx, lz, 1u, 1, hS) == 0.0)
                         ? 1u
                         : 0u;
   }
@@ -503,8 +537,8 @@ void meshTile(int tid) {
       const int ox = cx - corner[i].x, oz = cz - corner[i].y;
       const ivec2 s = 2 * corner[i] - 1;
       const float own = sSurf[oz * kSide + ox];
-      q4[i] = cornerSheets(tid, ox, oz, corner[i], own, sampleSurf(tid, ox + s.x, oz, own),
-                           sampleSurf(tid, ox, oz + s.y, own));
+      q4[i] = cornerSheets(tid, ox, oz, corner[i], own, beside(tid, ox, oz, 0u, s.x, own),
+                           beside(tid, ox, oz, 1u, s.y, own));
       p[i] = worldPos(key, float(cx), float(cz), cornerHeight(q4[i]));
       n[i] = cornerNormal(key, float(cx), float(cz), cornerFilled(q4[i]));
     }
@@ -523,21 +557,21 @@ void meshTile(int tid) {
   for (uint k = 0u; k < kMaxLayers && !coarse; ++k) {
     float hC;
     if (!surfaceQuad(tid, col, k, area, hC)) continue;
-    const vec2 beside[2] = vec2[2]( // -u, -v; +u, +v
-        vec2(sampleSurf(tid, lx - 1, lz, hC), sampleSurf(tid, lx, lz - 1, hC)),
-        vec2(sampleSurf(tid, lx + 1, lz, hC), sampleSurf(tid, lx, lz + 1, hC)));
+    const vec2 near[2] = vec2[2]( // -u, -v; +u, +v
+        vec2(beside(tid, lx, lz, 0u, -1, hC), beside(tid, lx, lz, 1u, -1, hC)),
+        vec2(beside(tid, lx, lz, 0u, 1, hC), beside(tid, lx, lz, 1u, 1, hC)));
     vec4 q4[4];
-    const float padXm = isRockWall(tid, lx - 1, lz, hC) ? 0.35 : 0.0;
-    const float padXp = isRockWall(tid, lx + 1, lz, hC) ? 0.35 : 0.0;
-    const float padZm = isRockWall(tid, lx, lz - 1, hC) ? 0.35 : 0.0;
-    const float padZp = isRockWall(tid, lx, lz + 1, hC) ? 0.35 : 0.0;
+    const float padXm = edgePad(tid, lx, lz, 0u, -1, hC);
+    const float padXp = edgePad(tid, lx, lz, 0u, 1, hC);
+    const float padZm = edgePad(tid, lx, lz, 1u, -1, hC);
+    const float padZp = edgePad(tid, lx, lz, 1u, 1, hC);
 
     vec3 p[4];
     vec3 n[4];
     const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
     for (int i = 0; i < 4; ++i) {
       const int cx = corner[i].x, cz = corner[i].y;
-      q4[i] = cornerSheets(tid, lx, lz, corner[i], hC, beside[cx].x, beside[cz].y);
+      q4[i] = cornerSheets(tid, lx, lz, corner[i], hC, near[cx].x, near[cz].y);
       const float y = cornerHeight(q4[i]);
       const float ux = float(lx + cx) + (cx == 0 ? -padXm : padXp);
       const float uz = float(lz + cz) + (cz == 0 ? -padZm : padZp);

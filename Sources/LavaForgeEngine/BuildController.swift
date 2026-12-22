@@ -602,6 +602,34 @@ extension Engine {
         )
     }
 
+    // MARK: - Structures in the Water
+
+    /// Tell each volume's water which structures stand on it, whenever they
+    /// changed: by the build tool, an undo, an agent, or a scene opening.
+    /// Called every frame, which costs an array's identity check: the scene's
+    /// constructs keep their storage until something changes them.
+    func followStructures() {
+        guard Self.hybridWater else { return }
+        for (id, entry) in cmsVolumes where !entry.loadFailed {
+            guard structuresTold[id]?.vol != entry.vol || structuresTold[id]?.constructs != scene.constructs else { continue }
+            tellStructures(id, entry.vol)
+        }
+    }
+
+    func tellStructures(_ id: Int32, _ vol: OpaquePointer) {
+        guard Self.hybridWater else { return }
+        structuresTold[id] = (vol, scene.constructs)
+        let solids = scene.constructs.filter { $0.hostNodeId == id }.flatMap { $0.solidBoxes(catalog: buildCatalog) }.map { box in
+            func f(_ v: SIMD3<Double>) -> (Float, Float, Float) { (Float(v.x), Float(v.y), Float(v.z)) }
+            return LFCmsSolid(centre: (box.centre.x, box.centre.y, box.centre.z),
+                              axes: (f(box.axes[0]), f(box.axes[1]), f(box.axes[2])), half: f(box.half))
+        }
+        if lf_cms_set_solids(vol, solids, UInt32(solids.count)) != 0 {
+            wakeFloodForEdit(id)
+            dirty = true
+        }
+    }
+
     // MARK: - Live PipeNetwork Coupling & Ballistic Stream Overlay
 
     /// Compile constructs hosted on each active or pipe-bearing voxel/planet node and push topology to `CLavaForgeCMS`.

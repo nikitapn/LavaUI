@@ -88,6 +88,9 @@ public:
 
   // Update density callback without sampling any bricks (used for lazy SDF caching).
   void setDensityFn(DensityFn density) { density_ = std::move(density); }
+  // Whether that density has walls thinner than the grid sees: particles are
+  // then held out of them one by one.
+  void setThinWalls(bool any) { thinWalls_ = any; }
 
   // Sample `density` (negative rock, positive open) into the persistent GPU SDF
   // brick cache for all 8^3 MPM bricks overlapping [lo, hi], evicting LRU/FIFO
@@ -201,6 +204,7 @@ private:
   ComputeContext ctx_;
   Settings set_;
   DensityFn density_;
+  bool thinWalls_ = false;
   bool hasBounds_ = false;
   vec3 boundsMin_{}, boundsMax_{};
 

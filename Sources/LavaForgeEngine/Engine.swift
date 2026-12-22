@@ -474,7 +474,7 @@ final class Engine: @unchecked Sendable {
     /// water. Waking a sleeping flood restores and uploads all of it, and
     /// it then pages out again: an edit anywhere in the world froze the
     /// editor for that. A flood woken later samples the terrain afresh.
-    private func wakeFloodForEdit(_ id: Int32) {
+    func wakeFloodForEdit(_ id: Int32) {
         guard let flood = floods[id] else { return }
         if lf_cms_flood_edits_reach_water(flood.handle) != 0 { wakeFlood(id) }
     }
@@ -961,6 +961,8 @@ final class Engine: @unchecked Sendable {
     var lastSculptLocal: Vec3?
     /// Modular 3D Build mode state (`0.25 m` construct grids).
     var buildCatalog = PartCatalog.default
+    /// What each volume's water knows to be built on it (followStructures).
+    var structuresTold: [Int32: (vol: OpaquePointer, constructs: [Construct])] = [:]
     var buildPartMeshIDs: [String: Int32] = [:]
     var buildActive = false
     /// 0 = Place, 1 = Route, 2 = Delete.
@@ -2948,6 +2950,8 @@ final class Engine: @unchecked Sendable {
             log("loaded CMS voxel \(rel)")
         }
         cmsVolumes[node.id] = entry
+        // Before saved water comes back: it stands against them.
+        if status == 0 { tellStructures(node.id, vol) }
         if status == 0, let save = checkpoints.removeValue(forKey: node.id) {
             if let water = lf_cms_checkpoint_take_water(save.handle), let path = cfg.planetFile {
                 grounds[node.id] = NodeGround(previous: BuiltWater(water), planet: path)
@@ -3306,6 +3310,7 @@ final class Engine: @unchecked Sendable {
             dirty = true
         }
         syncSprings()
+        followStructures()
         followRivers()
         if !paused { advanceRivers(delta) }
         if !floods.isEmpty {

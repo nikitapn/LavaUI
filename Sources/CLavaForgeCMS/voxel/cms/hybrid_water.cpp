@@ -64,6 +64,7 @@ HybridWater::HybridWater(DensityFn density, Settings settings, const ComputeCont
   ls.localSteps = set_.localSteps;
   ls.emitDrops = (ctx != nullptr && ctx->device != VK_NULL_HANDLE);
   swe_ = std::make_unique<LayeredFlow>(density_, ls);
+  joinSplashed();
   initGpu(ctx);
 }
 
@@ -82,13 +83,14 @@ HybridWater::HybridWater(LayeredFlow::ColumnFn columns, DensityFn sdfForMpm, Set
   ls.localSteps = set_.localSteps;
   ls.emitDrops = (ctx != nullptr && ctx->device != VK_NULL_HANDLE);
   swe_ = std::make_unique<LayeredFlow>(std::move(columns), ls);
+  joinSplashed();
   initGpu(ctx);
 }
 
 void HybridWater::ensureMpmSdfAround(const vec3& lo, const vec3& hi) {
-  if (!mpm_ || !density_) return;
+  if (!mpm_ || !splashed_) return;
   // GpuMpmSplash::ensureSdf skips already-cached bricks and enforces bounded FIFO eviction.
-  mpm_->ensureSdf(density_, lo, hi);
+  mpm_->ensureSdf(splashed_, lo, hi);
 }
 
 // Splashes about to start at `p`: keep them on the splash solver's grid.
@@ -254,6 +256,30 @@ void HybridWater::feedSprings() {
   }
 }
 
+void HybridWater::setSolids(std::shared_ptr<const Solids> solids) {
+  if (solids && solids->empty()) solids = nullptr;
+  if (solids == solids_) return;
+  solids_ = std::move(solids);
+  swe_->setSolids(solids_);
+  joinSplashed();
+  if (mpm_) {
+    mpm_->setDensityFn(splashed_);
+    mpm_->setThinWalls(solids_ != nullptr);
+  }
+}
+
+void HybridWater::joinSplashed() {
+  splashed_ = density_;
+  if (!density_ || !solids_) return;
+  // The splash grid's cells are half a metre: a wall has to look nearly two
+  // of them thick, for the grid to slow anything at it and for particles to
+  // sink into it before they are through (mpm_splash.comp's sampleSdf).
+  splashed_ = [ground = density_, solids = solids_, thin = 0.9f * set_.mpmDx](const vec3& p) {
+    const float d = ground(p);
+    return std::min(d, solids->distance(p, std::max(d, 0.0f) + 0.01f, thin));
+  };
+}
+
 void HybridWater::setDensity(DensityFn density, const std::array<double, 3>& lo,
                              const std::array<double, 3>& hi) {
   setDensity(std::move(density), {{lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]}});
@@ -261,9 +287,10 @@ void HybridWater::setDensity(DensityFn density, const std::array<double, 3>& lo,
 
 void HybridWater::setDensity(DensityFn density, const std::vector<std::array<double, 6>>& regions) {
   density_ = std::move(density);
+  joinSplashed();
   swe_->setDensity(density_, regions);
   if (mpm_) {
-    mpm_->setDensityFn(density_);
+    mpm_->setDensityFn(splashed_);
     // Lazily invalidate overlapping SDF bricks (0 field.sample calls, 0 Vulkan work when dry!).
     for (const auto& r : regions) {
       mpm_->invalidateSdf(vec3(float(r[0]), float(r[1]), float(r[2])),
@@ -273,7 +300,7 @@ void HybridWater::setDensity(DensityFn density, const std::vector<std::array<dou
     if (mpm_->particleCount() > 0 && !regions.empty()) {
       for (const auto& r : regions) {
         if ((r[3] - r[0]) > 1e12 || (r[4] - r[1]) > 1e12 || (r[5] - r[2]) > 1e12) continue;
-        mpm_->ensureSdf(density_, vec3(float(r[0]), float(r[1]), float(r[2])),
+        mpm_->ensureSdf(splashed_, vec3(float(r[0]), float(r[1]), float(r[2])),
                         vec3(float(r[3]), float(r[4]), float(r[5])));
       }
     }
@@ -456,11 +483,19 @@ void HybridWater::updateMpmSurfaceProxy() {
   // Build a compact 2.5D surface proxy covering the active SWE domain (capped at 256x256
   // columns = 1 MiB) so MPM particles feel the 2.5D water surface & terrain floor.
   std::array<double, 2> loXZ{}, hiXZ{};
-  if (!swe_->tileBounds(loXZ, hiXZ)) {
+  const bool wet = swe_->tileBounds(loXZ, hiXZ);
+  const double h = set_.spacing;
+  if (float(splashLo_.x) <= float(splashHi_.x)) {
+    // And the splash's own surroundings, wet or not. With the wet tiles alone
+    // the first pour on dry ground had no floor to settle on, and one beside
+    // a flood none either: it stayed particles for good.
+    const double pad = 8.0 * h;
+    loXZ = {std::min(loXZ[0], double(splashLo_.x) - pad), std::min(loXZ[1], double(splashLo_.z) - pad)};
+    hiXZ = {std::max(hiXZ[0], double(splashHi_.x) + pad), std::max(hiXZ[1], double(splashHi_.z) + pad)};
+  } else if (!wet) {
     mpm_->clearSurfaceMap(0.0f);
     return;
   }
-  const double h = set_.spacing;
   i32 gx0 = i32(std::floor(loXZ[0] / h));
   i32 gz0 = i32(std::floor(loXZ[1] / h));
   i32 gx1 = i32(std::ceil(hiXZ[0] / h));
@@ -524,7 +559,7 @@ void HybridWater::absorbMpmToSwe() {
   if (absorbed.empty()) return;
   std::vector<vec3> landed;
   landed.reserve(absorbed.size());
-  for (const auto& ev : absorbed) landed.push_back(ev.pos);
+  for (auto& ev : absorbed) landed.push_back(ev.pos = swe_->besideSolids(ev.pos));
   swe_->syncTilesUnder(landed);
   for (const auto& ev : absorbed) {
     swe_->depositFromMpm3D(ev.pos, ev.vel, ev.waterQ);
@@ -550,7 +585,7 @@ void HybridWater::advance(u32 ticks) {
       const auto tMpm0 = std::chrono::steady_clock::now();
       updateMpmSurfaceProxy();
       mpm_->advance(1);
-      if (density_) mpm_->ensureSdfWhereParticles(density_);
+      if (splashed_) mpm_->ensureSdfWhereParticles(splashed_);
       absorbMpmToSwe();
       mpmMsSum += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tMpm0).count();
     }
@@ -650,12 +685,36 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
       return best;
     };
 
+    // How far from a column's middle a structure ends its surface, or -1:
+    // layered_mesh.comp's wallAt, beside and edgePad.
+    const bool walls = swe_->hasSolids();
+    const auto wallAt = [&](u32 tid, i32 lx, i32 lz, u32 axis, i32 side, float y) -> float {
+      if (!walls) return -1.0f;
+      if (side < 0) --(axis == 0 ? lx : lz);
+      constexpr i32 n = LayeredFlow::kTileSide;
+      if (lx < 0 || lx >= n) tid = tiles[tid].near[lx < 0 ? 1 : 0], lx = lx < 0 ? n - 1 : 0;
+      if (tid == LayeredFlow::kNone) return -1.0f;
+      if (lz < 0 || lz >= n) tid = tiles[tid].near[lz < 0 ? 3 : 2], lz = lz < 0 ? n - 1 : 0;
+      if (tid == LayeredFlow::kNone) return -1.0f;
+      const auto* ps = &(*tiles[tid].portals)[(axis * LayeredFlow::kTileCols + u32(lz * n + lx)) * LayeredFlow::kMaxPortals];
+      for (u32 p = 0; p < LayeredFlow::kMaxPortals && ps[p].flags; ++p)
+        if (ps[p].flags & LayeredFlow::kPortalWall)
+          return y > ps[p].sillY - 0.02f && y < ps[p].lintelY + 0.02f ? (side > 0 ? ps[p].aperture : 1.0f - ps[p].aperture)
+                                                                     : -1.0f;
+      return -1.0f;
+    };
+    const auto beside = [&](u32 tid, i32 lx, i32 lz, u32 axis, i32 side, float refY) -> float {
+      if (refY == kNone || wallAt(tid, lx, lz, axis, side, refY) >= 0.0f) return kNone;
+      return sampleSurf(tid, lx + (axis == 0 ? side : 0), lz + (axis == 1 ? side : 0), refY);
+    };
+
     // A corner's height: the mean of the sheets around it, as layered_mesh.comp's
     // cornerSheets finds them, the same from each of its four columns.
     const auto cornerHeight = [&](u32 tid, i32 lx, i32 lz, i32 sx, i32 sz, float own, float eu, float ev) {
-      const float far = sampleSurf(tid, lx + sx, lz + sz, eu != kNone ? eu : ev);
-      if (eu == kNone) eu = sampleSurf(tid, lx + sx, lz, far);
-      if (ev == kNone) ev = sampleSurf(tid, lx, lz + sz, far);
+      float far = eu != kNone ? beside(tid, lx + sx, lz, 1, sz, eu) : beside(tid, lx, lz + sz, 0, sx, ev);
+      if (walls && far == kNone && eu != kNone) far = beside(tid, lx, lz + sz, 0, sx, ev);
+      if (eu == kNone) eu = beside(tid, lx + sx, lz + sz, 1, -sz, far);
+      if (ev == kNone) ev = beside(tid, lx + sx, lz + sz, 0, -sx, far);
       // Summed in the grid's order, so that rounding agrees too.
       const float q[4] = {sz > 0 ? (sx > 0 ? own : eu) : (sx > 0 ? ev : far), sz > 0 ? (sx > 0 ? eu : own) : (sx > 0 ? far : ev),
                           sz > 0 ? (sx > 0 ? ev : far) : (sx > 0 ? own : eu), sz > 0 ? (sx > 0 ? far : ev) : (sx > 0 ? eu : own)};
@@ -690,6 +749,12 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
         if (L.floorY < refSurf + 0.05f && L.ceilY > refSurf - 0.25f) return false;
       }
       return true;
+    };
+
+    const auto edgePad = [&](u32 tid, i32 lx, i32 lz, u32 axis, i32 side, float surf) -> float {
+      const float wall = wallAt(tid, lx, lz, axis, side, surf);
+      if (wall >= 0.0f) return wall - 0.5f;
+      return isRockWall(tid, lx + (axis == 0 ? side : 0), lz + (axis == 1 ? side : 0), surf) ? 0.35f : 0.0f;
     };
 
     if (meshCache_.size() < tiles.size()) meshCache_.resize(tiles.size());
@@ -815,8 +880,8 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
             if ((L.flags & LayeredFlow::kLayerRoofed) && surf >= L.ceilY - 0.02f) continue;
 
             const float hC = surf;
-            const float eXm = sampleSurf(tid, lx - 1, lz, hC), eXp = sampleSurf(tid, lx + 1, lz, hC);
-            const float eZm = sampleSurf(tid, lx, lz - 1, hC), eZp = sampleSurf(tid, lx, lz + 1, hC);
+            const float eXm = beside(tid, lx, lz, 0, -1, hC), eXp = beside(tid, lx, lz, 0, 1, hC);
+            const float eZm = beside(tid, lx, lz, 1, -1, hC), eZp = beside(tid, lx, lz, 1, 1, hC);
             const float y00 = cornerHeight(tid, lx, lz, -1, -1, hC, eXm, eZm);
             const float y10 = cornerHeight(tid, lx, lz, 1, -1, hC, eXp, eZm);
             const float y01 = cornerHeight(tid, lx, lz, -1, 1, hC, eXm, eZp);
@@ -825,11 +890,12 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
             const float hXm = orOwn(eXm), hXp = orOwn(eXp), hZm = orOwn(eZm), hZp = orOwn(eZp);
 
             // Extrapolate water quad slightly (0.35 cells) into adjacent solid rock walls
-            // so the terrain depth buffer clips crisp, gap-free shorelines.
-            const float padXm = isRockWall(tid, lx - 1, lz, hC) ? 0.35f : 0.0f;
-            const float padXp = isRockWall(tid, lx + 1, lz, hC) ? 0.35f : 0.0f;
-            const float padZm = isRockWall(tid, lx, lz - 1, hC) ? 0.35f : 0.0f;
-            const float padZp = isRockWall(tid, lx, lz + 1, hC) ? 0.35f : 0.0f;
+            // so the terrain depth buffer clips crisp, gap-free shorelines; end it
+            // at a structure.
+            const float padXm = edgePad(tid, lx, lz, 0, -1, hC);
+            const float padXp = edgePad(tid, lx, lz, 0, 1, hC);
+            const float padZm = edgePad(tid, lx, lz, 1, -1, hC);
+            const float padZp = edgePad(tid, lx, lz, 1, 1, hC);
 
             vec3 p00, p10, p11, p01, n;
             bool ccw = false;
@@ -871,10 +937,10 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
 
             const u32 c00 = u32(lz * 17 + lx), c10 = u32(lz * 17 + lx + 1);
             const u32 c11 = u32((lz + 1) * 17 + lx + 1), c01 = u32((lz + 1) * 17 + lx);
-            const u32 v00 = (padXm > 0.0f || padZm > 0.0f) ? newVertex(p00, n) : cornerVertex(c00, y00, p00, n);
-            const u32 v10 = (padXp > 0.0f || padZm > 0.0f) ? newVertex(p10, n) : cornerVertex(c10, y10, p10, n);
-            const u32 v11 = (padXp > 0.0f || padZp > 0.0f) ? newVertex(p11, n) : cornerVertex(c11, y11, p11, n);
-            const u32 v01 = (padXm > 0.0f || padZp > 0.0f) ? newVertex(p01, n) : cornerVertex(c01, y01, p01, n);
+            const u32 v00 = (padXm != 0.0f || padZm != 0.0f) ? newVertex(p00, n) : cornerVertex(c00, y00, p00, n);
+            const u32 v10 = (padXp != 0.0f || padZm != 0.0f) ? newVertex(p10, n) : cornerVertex(c10, y10, p10, n);
+            const u32 v11 = (padXp != 0.0f || padZp != 0.0f) ? newVertex(p11, n) : cornerVertex(c11, y11, p11, n);
+            const u32 v01 = (padXm != 0.0f || padZp != 0.0f) ? newVertex(p01, n) : cornerVertex(c01, y01, p01, n);
             if (ccw) {
               cached.indices.insert(cached.indices.end(), {v00, v10, v11, v00, v11, v01});
             } else {

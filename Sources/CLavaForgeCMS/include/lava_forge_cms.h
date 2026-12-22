@@ -709,6 +709,20 @@ typedef struct LFCmsPipeStats {
   double   max_head_meters;
 } LFCmsPipeStats;
 
+/// One box of a built structure, in the volume's space: its middle, its own
+/// axes (unit, at right angles) and half its size along each.
+typedef struct LFCmsSolid {
+  double centre[3];
+  float  axes[3][3];
+  float  half[3];
+} LFCmsSolid;
+
+/// The structures standing on this volume, all of them, for its water: they
+/// hold floods and dam rivers as terrain does, at any thickness and angle.
+/// Returns 1 when that changed anything; the flood then has to be woken like
+/// after a terrain edit (lf_cms_flood_edits_reach_water).
+int32_t lf_cms_set_solids(LFCmsVolume *vol, const LFCmsSolid *solids, uint32_t count);
+
 /// Syncs a compiled 1D pipe network topology onto a HybridWater flood instance.
 void lf_cms_flood_set_pipes(LFCmsFlood *flood,
                             const LFCmsPipeNode *nodes, uint32_t node_count,

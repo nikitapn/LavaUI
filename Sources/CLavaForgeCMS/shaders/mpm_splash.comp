@@ -45,7 +45,7 @@ layout(std140, binding = 0) uniform MpmParams {
   // (GpuLayeredFlow::fillSurfaceMap's PlanetFrame), heights over the datum.
   vec4  surfFrameC;
   vec4  surfT1;         // w: the tick (s), on any world
-  vec4  surfT2;
+  vec4  surfT2;         // w: 1 with thin walls about (sampleSdf)
 };
 
 // Resolution-independent fixed-point scales for portable int32 atomicAdd in P2G:
@@ -127,6 +127,25 @@ int findSdfBrick(uint key) {
     slot = (slot + 1u) & sdfHashMask;
   }
   return -1;
+}
+
+// The cached terrain and structures at a point, between the grid's nodes:
+// xyz which way is out, w the distance. Far away where any is not cached.
+vec4 sampleSdf(vec3 p) {
+  const vec3 rel = (p - gridOrigin.xyz) * invDx;
+  const ivec3 base = ivec3(floor(rel));
+  const vec3 f = rel - vec3(base);
+  vec4 sum = vec4(0.0);
+  for (int k = 0; k < 8; ++k) {
+    const ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+    const ivec3 nc = base + o;
+    const int b = findSdfBrick(packBrick(nc >> 3));
+    if (b < 0) return vec4(0.0, 0.0, 0.0, 1e9);
+    const ivec3 loc = nc & 7;
+    const vec3 w = mix(1.0 - f, f, vec3(o));
+    sum += w.x * w.y * w.z * sdfNodes[uint(b) * kBrickCells + uint(loc.x + 8 * (loc.y + 8 * loc.z))];
+  }
+  return sum;
 }
 
 void insertBrick(ivec3 b) {
@@ -509,6 +528,24 @@ void main() {
     float divV = newC[0][0] + newC[1][1] + newC[2][2];
     float newJ = clamp(mp.posJ.w * (1.0 + dt * divV), 0.6, 1.5);
     vec3 newPos = mp.posJ.xyz + dt * newV;
+    // Built walls can be thinner than the grid's cells. Its velocities blur
+    // across them, and carried a heavy splash through: no particle goes
+    // deeper into one than it is.
+    if (surfT2.w > 0.5 && sdfHashMask != 0u) {
+      const float into = sampleSdf(newPos).w;
+      if (into < 0.0) {
+        const vec4 was = sampleSdf(mp.posJ.xyz);
+        if (into < was.w) {
+          const vec3 n = length(was.xyz) > 1e-4 ? normalize(was.xyz) : vec3(0.0);
+          newV -= n * min(dot(newV, n), 0.0);
+          newPos = mp.posJ.xyz + dt * newV;
+          if (sampleSdf(newPos).w < min(was.w, 0.0) - 1e-4) {
+            newPos = mp.posJ.xyz;
+            newV = vec3(0.0);
+          }
+        }
+      }
+    }
     if (boundsMin.w > 0.5) {
       newPos = clamp(newPos, boundsMin.xyz + vec3(0.5 * dx), boundsMax.xyz - vec3(0.5 * dx));
     }

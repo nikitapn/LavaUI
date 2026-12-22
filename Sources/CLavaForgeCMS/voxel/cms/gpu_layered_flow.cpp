@@ -57,7 +57,7 @@ static_assert(sizeof(GpuPush) == 12);
 // layered_mesh.comp's MeshParams (std140; all scalars and 4-vectors).
 struct GpuMeshParams {
   u32 wetTiles, vertexBudget, indexBudget, indexWord;
-  u32 gridWord, gridWidth, gridTiles, planet;
+  u32 gridWord, gridWidth, walls, planet;
   i32 gridOrigin[4];
   u32 gridCells[4];
   float spacing, quantum, radius;
@@ -1106,7 +1106,7 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   mp.indexWord = out->indexOffset / 4;
   mp.gridWord = out->gridOffset / 4;
   mp.gridWidth = grid.width;
-  mp.gridTiles = grid.tiles;
+  mp.walls = flow.hasSolids() ? 1u : 0u;
   mp.planet = flow.isPlanet() ? 1u : 0u;
   for (int a = 0; a < 3; ++a) {
     mp.gridOrigin[a] = i32(grid.origin[a]);

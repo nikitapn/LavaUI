@@ -1,5 +1,6 @@
 // C API wrapper over cms::BrickField + cms::BrickMesher.
 
+#include <map>
 #include <atomic>
 #include <mutex>
 #include "lava_forge_cms.h"
@@ -423,6 +424,10 @@ struct LFCmsVolume {
   // and the bounds of every geometry edit and undo since.
   u64 fieldEpoch = 0;
   std::vector<cms::BrickField::Bounds> editLog;
+  // Built structures (lf_cms_set_solids), replaced whole: a flood step keeps
+  // the ones it started with. Where they change is in editLog too, since to
+  // the water that is an edit like any other.
+  std::shared_ptr<const cms::Solids> solids;
   void newField() {
     waitFlood();
     static std::atomic<u64> epochs{0};
@@ -1606,7 +1611,7 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
   auto flood = std::make_unique<LFCmsFlood>();
   flood->vol = vol;
   flood->epoch = vol->fieldEpoch;
-  flood->edits = vol->editLog.size();
+  flood->edits = flood->checkedEdits = vol->editLog.size(); // its ground has them
   const char* hybridEnv = std::getenv("LAVA_FORGE_HYBRID_WATER");
   if (hybridEnv && hybridEnv[0] == '1') {
     cms::HybridWater::Settings hs;
@@ -1630,6 +1635,7 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
     const cms::ComputeContext* ctx = (use_gpu && vol->compute) ? &*vol->compute : nullptr;
     flood->hybrid = std::make_unique<cms::HybridWater>(
         [vol](const vec3& p) { return vol->field.sample(p); }, hs, ctx);
+    flood->hybrid->setSolids(vol->solids);
     std::fprintf(stderr,
                  "[cms] hybrid water v2 active (2.5D SWE + Bounded MLS-MPM, spacing=%.2f m, %s, %s R=%.0f)\n",
                  spacing, ctx ? "GPU" : "CPU", hs.planet ? "planet" : "flat", hs.planetRadius);
@@ -1781,7 +1787,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
                                                pours = std::move(pours), ticks, focus, aging = flood->aging,
                                                filmSeconds = flood->filmSeconds,
-                                               debugTiles = flood->debugTiles, springs = std::move(springs),
+                                               debugTiles = flood->debugTiles, solids = vol->solids, springs = std::move(springs),
                                                rivers = std::move(rivers), sceneSprings = flood->springs.size(),
                                                activations = std::move(activations),
                                                lakes = std::move(lakes)] {
@@ -1791,6 +1797,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
       if (flood->hybrid) {
         cms::HybridWater& hw = *flood->hybrid;
+        hw.setSolids(solids); // before any column is made; `regions` has what changed
         if (flood->cold) {
           hw.restore(*flood->cold);
           flood->cold.reset();
@@ -1876,8 +1883,9 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           std::lock_guard<std::mutex> lock(flood->pipesMutex);
           if (flood->pipes && !flood->pipes->edges().empty()) {
             const auto& hs = hw.settings();
-            cms::DensityFn dens = [vol](const vec3& p) -> float {
-              return vol ? vol->field.sample(p) : float(p.y);
+            cms::DensityFn dens = [vol, &solids](const vec3& p) -> float {
+              const float d = vol ? vol->field.sample(p) : float(p.y);
+              return solids ? std::min(d, solids->distance(p, std::max(d, 0.0f) + 0.01f)) : d;
             };
             flood->pipes->step(hs.tick * double(ticks), hw, dens, hs.planet, hs.planetRadius);
           }
@@ -2234,7 +2242,12 @@ int32_t lf_cms_rivers_follow(LFCmsRivers* rivers, const LFCmsVolume* vol) {
     // coarse nodes hold those of the finer ones that say where the edit is.
     rivers->due |= rivers->live.active();
     rivers->live.clear();
-    const auto all = vol->field.editedRegions();
+    auto all = vol->field.editedRegions();
+    if (vol->solids)
+      for (const auto& b : vol->solids->boxes()) {
+        const auto r = cms::Solids::bounds(b);
+        all.push_back({vec3(float(r[0]), float(r[1]), float(r[2])), vec3(float(r[3]), float(r[4]), float(r[5]))});
+      }
     for (const auto& r : all) {
       const auto holds = [&](const auto& o) {
         return &o != &r && hlslpp::all(r.lo <= o.lo) && hlslpp::all(o.hi <= r.hi) && hlslpp::any(o.hi - o.lo < r.hi - r.lo);
@@ -2297,6 +2310,8 @@ uint32_t lf_cms_rivers_run(LFCmsRivers* rivers, LFCmsFlood* flood) {
   } else if (flood->riverReadings.seconds > 0) {
     rivers->due |= live.observe(std::exchange(flood->riverReadings, {}), [&](const vec3& p) {
       // Stored distances are rounded: only a point that changed sides counts.
+      // So does one where something is built.
+      if (vol->solids && vol->solids->distance(p, 0.5f) < 0.5f) return true;
       const float now = vol->field.sample(p), was = vol->field.sourceSample(p);
       return (now < 0) != (was < 0) && std::abs(now - was) > 0.15f;
     });
@@ -2688,6 +2703,41 @@ void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
   s.stamp.rot = rotationFromColumns(rot3x3);
   s.stamp.scale = scale;
   applyStroke(vol, s);
+}
+
+int32_t lf_cms_set_solids(LFCmsVolume *vol, const LFCmsSolid *solids, uint32_t count) {
+  if (!vol || (count && !solids)) return 0;
+  std::vector<cms::Solids::Box> boxes(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    for (int k = 0; k < 3; ++k) {
+      boxes[i].centre[k] = solids[i].centre[k];
+      boxes[i].axes[k] = vec3(solids[i].axes[k][0], solids[i].axes[k][1], solids[i].axes[k][2]);
+      boxes[i].half[k] = solids[i].half[k];
+    }
+  }
+  static const std::vector<cms::Solids::Box> none;
+  const auto& had = vol->solids ? vol->solids->boxes() : none;
+  if (boxes == had) return 0;
+  // What is in one set and not the other. Matched by place, as sets of
+  // thousands change by one part at a time.
+  const auto key = [](const cms::Solids::Box& b) { return b.centre; };
+  std::multimap<std::array<double, 3>, const cms::Solids::Box*> before;
+  for (const auto& b : had) before.emplace(key(b), &b);
+  const auto log = [&](const cms::Solids::Box& b) {
+    const auto r = cms::Solids::bounds(b);
+    vol->editLog.push_back({vec3(float(r[0]), float(r[1]), float(r[2])), vec3(float(r[3]), float(r[4]), float(r[5]))});
+  };
+  const size_t logged = vol->editLog.size();
+  for (const auto& b : boxes) {
+    const auto [first, last] = before.equal_range(key(b));
+    const auto same = std::find_if(first, last, [&](const auto& e) { return *e.second == b; });
+    if (same != last) before.erase(same);
+    else log(b);
+  }
+  for (const auto& [at, b] : before) log(*b);
+  const bool changed = vol->editLog.size() > logged; // or only their order
+  vol->solids = boxes.empty() ? nullptr : std::make_shared<const cms::Solids>(std::move(boxes));
+  return changed;
 }
 
 int32_t lf_cms_undo(LFCmsVolume *vol) try {

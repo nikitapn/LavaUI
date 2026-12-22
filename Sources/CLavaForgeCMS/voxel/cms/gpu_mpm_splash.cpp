@@ -1041,6 +1041,7 @@ void GpuMpmSplash::advance(u32 ticks) {
     gp.surfFrameC[3] = surfRadius_;
   }
   gp.surfT1[3] = set_.tick;
+  gp.surfT2[3] = thinWalls_ ? 1.0f : 0.0f;
   std::memcpy(params_.mapped, &gp, sizeof(gp));
 
   const u32 hashGroups = (set_.hashSize + 63u) / 64u;

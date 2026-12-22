@@ -358,6 +358,13 @@ public struct PartDef: Equatable, Codable, Sendable {
     public var roughness: Float
     /// If true, part may overlap solid voxel terrain (e.g. foundations, submerged intakes).
     public var allowsTerrainOverlap: Bool
+    /// Whether water stops at the part's cells. Unset, structural parts do and
+    /// the rest let it by: a 1 m water column would be blocked whole by a
+    /// 0.25 m pipe standing in it, and an intake has to be under water.
+    /// Optional so that catalogs written before it still decode.
+    public var blocksWater: Bool?
+
+    public var stopsWater: Bool { blocksWater ?? (category == .structural) }
 
     public init(
         id: String,
@@ -370,7 +377,8 @@ public struct PartDef: Equatable, Codable, Sendable {
         defaultColor: [Float] = [0.62, 0.65, 0.68, 1.0],
         metallic: Float = 0.35,
         roughness: Float = 0.42,
-        allowsTerrainOverlap: Bool = false
+        allowsTerrainOverlap: Bool = false,
+        blocksWater: Bool? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -383,6 +391,7 @@ public struct PartDef: Equatable, Codable, Sendable {
         self.metallic = metallic
         self.roughness = roughness
         self.allowsTerrainOverlap = allowsTerrainOverlap
+        self.blocksWater = blocksWater
     }
 
     /// Helper to build a solid box footprint `0..<sx, 0..<sy, 0..<sz`.
@@ -579,6 +588,38 @@ public struct Construct: Equatable, Codable, Sendable {
     public func occupiedCells(of part: PlacedPart, catalog: PartCatalog) -> [Cell3] {
         guard let def = catalog[part.partId] else { return [part.cell] }
         return def.footprint.map { part.cell + part.rot.rotate($0) }
+    }
+
+    /// A box of a structure in host space, for the water to run into.
+    public struct SolidBox: Equatable, Sendable {
+        public var centre: SIMD3<Double>
+        /// Unit axes, at right angles, and half the size along each.
+        public var axes: [SIMD3<Double>]
+        public var half: SIMD3<Double>
+    }
+
+    /// The boxes of every part that stops water: one for a part that fills
+    /// its bounds, else one for each of its cells.
+    public func solidBoxes(catalog: PartCatalog) -> [SolidBox] {
+        let axes = [SIMD3<Double>(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)].map(rotateToHost)
+        let cs = Double(cellSize)
+        func box(_ lo: Cell3, _ hi: Cell3) -> SolidBox {
+            let a = SIMD3(Double(lo.x), Double(lo.y), Double(lo.z))
+            let b = SIMD3(Double(hi.x + 1), Double(hi.y + 1), Double(hi.z + 1))
+            return SolidBox(centre: originVec + rotateToHost((a + b) * (0.5 * cs)), axes: axes, half: (b - a) * (0.5 * cs))
+        }
+        return parts.flatMap { part -> [SolidBox] in
+            guard catalog[part.partId]?.stopsWater == true else { return [] }
+            let cells = occupiedCells(of: part, catalog: catalog)
+            guard var lo = cells.first else { return [] }
+            var hi = lo
+            for c in cells {
+                lo = Cell3(min(lo.x, c.x), min(lo.y, c.y), min(lo.z, c.z))
+                hi = Cell3(max(hi.x, c.x), max(hi.y, c.y), max(hi.z, c.z))
+            }
+            let bounds = Int(hi.x - lo.x + 1) * Int(hi.y - lo.y + 1) * Int(hi.z - lo.z + 1)
+            return Set(cells).count == bounds ? [box(lo, hi)] : cells.map { box($0, $0) }
+        }
     }
 
     /// Resolved ports of `part` in construct lattice space.

@@ -116,6 +116,23 @@ struct Host {
                      {double(hi.x) + 2, double(hi.y) + 2, double(hi.z) + 2});
     if (live.edit(lo, hi) == LiveRivers::Touch::fresh) update();
   }
+  // A thin wall across the river there, or none any more.
+  std::shared_ptr<const Solids> built;
+  void wall(const RiverNetwork::Section& s, const RiverNetwork::Section& next, bool stands) {
+    const vec3 at = w.point(s), up = hlslpp::normalize(at);
+    const vec3 across = hlslpp::normalize(hlslpp::cross(up, w.point(next) - at));
+    Solids::Box b;
+    b.centre = {double(at.x), double(at.y), double(at.z)};
+    b.axes = {across, up, hlslpp::normalize(hlslpp::cross(across, up))};
+    b.half = {40, 8, 0.125f};
+    const auto r = Solids::bounds(b);
+    built = stands ? std::make_shared<const Solids>(std::vector<Solids::Box>{b}) : nullptr;
+    water.setSolids(built);
+    water.setDensity([this](const vec3& p) { return density(p); }, {{r[0] - 2, r[1] - 2, r[2] - 2, r[3] + 2, r[4] + 2, r[5] + 2}});
+    if (live.edit(vec3(float(r[0]), float(r[1]), float(r[2])), vec3(float(r[3]), float(r[4]), float(r[5]))) ==
+        LiveRivers::Touch::fresh)
+      update();
+  }
   void update() {
     ++updates;
     auto orders = live.update({});
@@ -132,7 +149,9 @@ struct Host {
       const auto& s = water.stats();
       if (live.advance(0.25).due) update();
       if (live.observe({0.25, water.springLevels(), water.takeDrained(), water.swe().tileWater(), s.mpmParticles > 0},
-                       [&](const vec3& p) { return std::abs(density(p) - w.ground(p)) > 0.05f; }))
+                       [&](const vec3& p) {
+                         return std::abs(density(p) - w.ground(p)) > 0.05f || (built && built->distance(p, 0.5f) < 0.5f);
+                       }))
         update();
       if (!live.active() || live.steady()) return t + 0.25;
     }
@@ -319,5 +338,27 @@ TEST(CmsLiveRivers, APitSwallowsTheRiverUntilItIsFilledIn) {
   const auto& hw = host.water;
   EXPECT_EQ(i64(hw.addedQuanta()) + hw.exchangedQuanta(),
             i64(hw.storedQuanta() + hw.pendingQuanta() + hw.dispersedQuanta()));
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// A wall a quarter of a metre thick, built rather than dug or heaped up, dams
+// the river; taken away, the river rests again.
+TEST(CmsLiveRivers, AThinWallDamsTheRiver) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  const auto& w = world();
+  const auto &s = w.at(w.reach, w.section), &next = w.at(w.reach, w.section + 1);
+  Host host;
+  host.wall(s, next, true);
+  ASSERT_TRUE(host.live.active());
+  const double before = host.water.stored();
+  host.run(400); // the channel below holds minutes of its flow
+  std::printf("[live] walled: %.2f of %.2f m^3/s arrive, %.0f -> %.0f m^3\n", host.arriving(), host.expected(), before,
+              host.water.stored());
+  EXPECT_LT(host.arriving(), 0.5 * host.expected());
+  host.wall(s, next, false);
+  const double seconds = host.run(300);
+  std::printf("[live] wall gone: at rest after %.1f s, %s\n", seconds, host.live.active() ? "still live" : "a resting river");
+  EXPECT_FALSE(host.live.active());
   EXPECT_EQ(test::gValidationErrors, 0);
 }

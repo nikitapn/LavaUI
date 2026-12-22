@@ -5,6 +5,7 @@
 // conservation. Built alongside VolumeFlow without removing VOF+MAC.
 // See docs/forge-water-v2.md.
 
+#include "voxel/cms/solids.hpp"
 #include "voxel/cms/types.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -47,6 +49,11 @@ public:
     kPortalValid = 1u << 0,
     kPortalDropA = 1u << 1, // A's floor+depth drops below sillY (free overfall into A)
     kPortalDropB = 1u << 2, // B's floor+depth drops below sillY (free overfall into B)
+    // Not a way through but what stands in one: a structure crosses this face
+    // from sillY to lintelY, `aperture` of the way from A's middle to B's. In
+    // the slot after the valid portals, for the surface to end at the wall
+    // rather than at the column's edge.
+    kPortalWall  = 1u << 3,
   };
 
   struct Settings {
@@ -307,6 +314,16 @@ public:
   void setDensity(DensityFn density, const std::array<double, 3>& lo, const std::array<double, 3>& hi);
   void setDensity(DensityFn density, const std::vector<std::array<double, 6>>& regions);
 
+  // Structures that hold water as terrain does (solids.hpp), null for none.
+  // Columns made from now on have them; those that exist change with the
+  // next setDensity over their regions.
+  void setSolids(std::shared_ptr<const Solids> solids) { solids_ = solids && !solids->empty() ? std::move(solids) : nullptr; }
+  bool hasSolids() const { return solids_ != nullptr; }
+  // Where water at `pos` belongs. A column is all on the side of a wall its
+  // middle is on, and a drop beside the wall may be over one of the far
+  // side's: it goes to the middle of the nearest column it can get to.
+  vec3 besideSolids(const vec3& pos) const;
+
   // Attach/update external standing reservoirs (O(1) boundary head clamping).
   // Optional `filter` skips tiles whose lake cells did not change.
   void setReservoir(ReservoirFn reservoir);
@@ -467,6 +484,7 @@ private:
   };
 
   DensityFn density_;
+  std::shared_ptr<const Solids> solids_;
   ColumnFn  columnFn_;
   Reservoir3DFn reservoir3D_;
   Settings set_;
@@ -505,6 +523,12 @@ private:
   void extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi);
   void extractColumns(Tile& t, double yLo = -1e30, double yHi = 1e30);
   void updateTileBounds(Tile& t);
+  // The ways left open between two columns through [sill, lintel] by the
+  // structures between them, lowest first; `a` and `b` are the columns'
+  // middles at the sill. `wall` is the largest thing in the way, if any.
+  struct Opening { float sill, lintel; };
+  struct Wall { float lo = 0, hi = 0, at = 0; };
+  u32 openings(const vec3& a, const vec3& b, float sill, float lintel, Opening out[kMaxPortals], Wall& wall) const;
   void rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1);
   void rebuildPortals(u32 id);
   void rebuildBoundaryRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1,

@@ -219,7 +219,8 @@ public struct PartCatalog: Sendable {
             mesh: .procedural("pipe.tank.small"),
             defaultColor: [0.74, 0.78, 0.82, 1.0],
             metallic: 0.40,
-            roughness: 0.32
+            roughness: 0.32,
+            blocksWater: true
         ),
 
         // MARK: Structural & Small Props

@@ -139,7 +139,19 @@ Because the 2.5D SWE grid has `1.0 m` cells (1 voxel unit) and `GpuMpmSplash` ha
 
 ---
 
-## 7. Phased Implementation Plan
+## 7. Structures in the Water
+
+Parts that stop water hold floods and dam rivers as terrain does: structural parts and tanks by default, any other with `blocksWater` in its `PartDef`. Pipes, pumps and intakes let it by.
+
+- **Exact boxes, not samples.** The 2.5D water has 1 m columns and asks the terrain about a few points of each, which a 0.25 m panel falls between. `Construct.solidBoxes` gives the parts as boxes instead (`lf_cms_set_solids`, `voxel/cms/solids.hpp`), and `LayeredFlow` asks which heights they block between the middles of two neighbouring columns. Walls of any thickness and angle hold as long as their boxes touch. What is left open becomes ordinary portals with a sill and a lintel, so water goes over a low wall and under a raised one, on the CPU and the GPU alike.
+- **Drawing.** Where a wall crosses a face, a spare portal slot (`kPortalWall`) says how far along, and both surface meshers end the sheet there.
+- **Splashes.** The splash grid's cells are 0.5 m, so walls look thicker to it, each particle is held out of them (`sampleSdf` in `mpm_splash.comp`), and it lands in a column it can reach without crossing one (`LayeredFlow::besideSolids`).
+- **Changes.** `ForgeEngine.followStructures` compares the scene's constructs every frame, so placing, deleting, undoing and opening a scene all count. To the water a changed part is an edit like any other: it wakes the flood it reaches and brings a resting river to life.
+- **Limits.** A column is wholly on one side of a wall, so ground right behind a panel thinner than a metre can show a faint tint of the water in front. Constructs in world space (no host volume), and ordinary scene meshes, do not stop water.
+
+---
+
+## 8. Phased Implementation Plan
 
 | Phase | Scope | Key Deliverables & Verification |
 |---|---|---|

@@ -372,6 +372,32 @@ void LayeredFlow::extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi)
     }
   }
 
+  if (solids_ && count) {
+    // What stands in the column's middle closes its height there.
+    vec3 datumPos, upDir;
+    columnRay(t.key, double(lx) + 0.5, double(lz) + 0.5, datumPos, upDir);
+    thread_local std::vector<Solids::Span> spans;
+    solids_->spans(datumPos, datumPos, upDir, set_.scanMinY, set_.scanMaxY, spans);
+    if (!spans.empty()) {
+      Interval cut[kMaxLayers];
+      u32 kept = 0;
+      const auto keep = [&](float floorY, float ceilY) {
+        if (ceilY - floorY >= float(set_.minOpening) && kept < kMaxLayers) cut[kept++] = {floorY, ceilY};
+      };
+      for (u32 k = 0; k < count; ++k) {
+        float from = ivs[k].floorY;
+        for (const auto& s : spans) {
+          if (s.hi <= from || s.lo >= ivs[k].ceilY) continue;
+          keep(from, float(s.lo));
+          from = float(s.hi);
+        }
+        keep(from, ivs[k].ceilY);
+      }
+      std::copy(cut, cut + kept, ivs);
+      count = kept;
+    }
+  }
+
   for (u32 k = 0; k < kMaxLayers; ++k) {
     Layer& L = t.layers[c * kMaxLayers + k];
     L = Layer{};
@@ -570,6 +596,33 @@ void LayeredFlow::rebuildBoundary(u32 id) {
   rebuildBoundaryRange(id, 0, 0, kTileSide - 1, kTileSide - 1, nullptr);
 }
 
+u32 LayeredFlow::openings(const vec3& a, const vec3& b, float sill, float lintel, Opening out[kMaxPortals],
+                          Wall& wall) const {
+  if (!solids_) {
+    out[0] = {sill, lintel};
+    return 1;
+  }
+  vec3 up(0, 1, 0);
+  if (isPlanet()) up = hlslpp::normalize(a + b);
+  // Heights over the sill, where a and b are: the two columns of a planet
+  // lean apart by a hair, which only adds up over kilometres.
+  const double top = std::min(double(lintel), std::max(set_.scanMaxY, double(sill) + 1.0)) - sill;
+  thread_local std::vector<Solids::Span> spans;
+  solids_->spans(a, b, up, 0.0, top, spans);
+  u32 count = 0;
+  float from = sill;
+  const auto keep = [&](float to) {
+    if (to - from >= float(set_.minOpening) && count < kMaxPortals) out[count++] = {from, to};
+  };
+  for (const auto& s : spans) {
+    keep(sill + float(s.lo));
+    from = sill + float(s.hi);
+    if (s.hi - s.lo > wall.hi - wall.lo) wall = {sill + float(s.lo), from, float(s.at)};
+  }
+  keep(lintel);
+  return count;
+}
+
 void LayeredFlow::rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1) {
   auto& t = tiles_[id];
   const double h = t.spacing;
@@ -603,6 +656,7 @@ void LayeredFlow::rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1
         // Merge-walk the two sorted vertical interval lists (O(K)).
         u32 pCount = 0;
         u32 ia = 0, ib = 0;
+        Wall wall;
         while (ia < kMaxLayers && ib < kMaxLayers && pCount < kMaxPortals) {
           const Layer& LA = t.layers[cA * kMaxLayers + ia];
           const Layer& LB = tB.layers[cB * kMaxLayers + ib];
@@ -612,38 +666,53 @@ void LayeredFlow::rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1
           const float sill = std::max(LA.floorY, LB.floorY);
           const float lintel = std::min(LA.ceilY, LB.ceilY);
           if (lintel - sill >= float(set_.minOpening)) {
-            float aperture = 1.0f;
-            if (density_) {
-              // Sample shared face between A and B to catch thin walls/doors (works flat & planet).
-              const float topSample = lintel < kSkyCeil * 0.5f ? lintel : sill + float(2.0 * h);
-              const float span = std::max(topSample - sill, float(set_.minOpening));
-              u32 openHits = 0;
-              constexpr double off[2] = {-0.25, 0.25};
-              constexpr float yf[2] = {0.25f, 0.75f};
-              for (float fy : yf) {
-                for (double fo : off) {
-                  const double lxF = double(lx) + (axis == 0 ? 1.0 : 0.5 + fo);
-                  const double lzF = double(lz) + (axis == 1 ? 1.0 : 0.5 + fo);
-                  const float sy = sill + fy * span;
-                  if (density_(worldPos(t.key, lxF, lzF, double(sy))) > 0.0f) ++openHits;
+            Opening open[kMaxPortals];
+            const u32 ways = !solids_ ? openings({}, {}, sill, lintel, open, wall)
+                                      : openings(worldPos(t.key, lx + 0.5, lz + 0.5, double(sill)),
+                                                 worldPos(t.key, lx + 0.5 + (axis == 0), lz + 0.5 + (axis == 1), double(sill)),
+                                                 sill, lintel, open, wall);
+            for (u32 w = 0; w < ways && pCount < kMaxPortals; ++w) {
+              const auto [lo, hi] = open[w];
+              float aperture = 1.0f;
+              if (density_) {
+                // Sample shared face between A and B to catch thin walls/doors (works flat & planet).
+                const float topSample = hi < kSkyCeil * 0.5f ? hi : lo + float(2.0 * h);
+                const float span = std::max(topSample - lo, float(set_.minOpening));
+                u32 openHits = 0;
+                constexpr double off[2] = {-0.25, 0.25};
+                constexpr float yf[2] = {0.25f, 0.75f};
+                for (float fy : yf) {
+                  for (double fo : off) {
+                    const double lxF = double(lx) + (axis == 0 ? 1.0 : 0.5 + fo);
+                    const double lzF = double(lz) + (axis == 1 ? 1.0 : 0.5 + fo);
+                    const float sy = lo + fy * span;
+                    if (density_(worldPos(t.key, lxF, lzF, double(sy))) > 0.0f) ++openHits;
+                  }
                 }
+                aperture = float(openHits) * 0.25f;
               }
-              aperture = float(openHits) * 0.25f;
-            }
-            if (aperture > 0.0f) {
-              Portal& P = out[pCount++];
-              P.layerA = u8(ia);
-              P.layerB = u8(ib);
-              P.flags = kPortalValid;
-              P.sillY = sill;
-              P.lintelY = lintel;
-              P.aperture = aperture;
-              P.fluxQ = 0.0f;
+              if (aperture > 0.0f) {
+                Portal& P = out[pCount++];
+                P.layerA = u8(ia);
+                P.layerB = u8(ib);
+                P.flags = kPortalValid;
+                P.sillY = lo;
+                P.lintelY = hi;
+                P.aperture = aperture;
+                P.fluxQ = 0.0f;
+              }
             }
           }
 
           if (LA.ceilY < LB.ceilY) ++ia;
           else ++ib;
+        }
+        if (wall.hi > wall.lo && pCount < kMaxPortals) {
+          Portal& P = out[pCount];
+          P.flags = kPortalWall;
+          P.sillY = wall.lo;
+          P.lintelY = wall.hi;
+          P.aperture = std::clamp(wall.at, 0.02f, 0.98f);
         }
       }
     }
@@ -1157,6 +1226,31 @@ void LayeredFlow::depositFromMpm(double x, double z, double nearY, u64 quanta,
   // Pass tight vertical band hint around nearY so a newly touched tile never scans +/-extent.
   const u32 tid = ensureTile({0, tx, tz, 0}, true, nearY - 24.0, nearY + 24.0);
   depositToColumn(tid, lx, lz, nearY, quanta, impulseVx, impulseVz);
+}
+
+vec3 LayeredFlow::besideSolids(const vec3& pos) const {
+  TileKey tk{};
+  i32 lx = 0, lz = 0;
+  double elev = 0.0;
+  if (!solids_ || solids_->distance(pos, float(2.0 * set_.spacing)) >= float(2.0 * set_.spacing) ||
+      !locateWorld(pos, tk, lx, lz, elev))
+    return pos;
+  const vec3 up = isPlanet() ? pos / float(hlslpp::length(pos)) : vec3(0, 1, 0);
+  thread_local std::vector<Solids::Span> spans;
+  const auto reaches = [&](const vec3& to) {
+    solids_->spans(pos, to, up, -0.02, 0.02, spans);
+    return spans.empty();
+  };
+  if (reaches(worldPos(tk, lx + 0.5, lz + 0.5, elev))) return pos;
+  vec3 best = pos;
+  float nearest = 1e30f;
+  for (i32 dz = -1; dz <= 1; ++dz)
+    for (i32 dx = -1; dx <= 1; ++dx) {
+      const vec3 to = worldPos(tk, lx + dx + 0.5, lz + dz + 0.5, elev);
+      const float d = float(hlslpp::length(to - pos));
+      if (d < nearest && reaches(to)) nearest = d, best = to;
+    }
+  return best;
 }
 
 void LayeredFlow::depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta) {
@@ -1901,37 +1995,44 @@ void LayeredFlow::rebuildSeams(const std::vector<u32>* onlyTiles) {
           const float sill = std::max(LA.floorY, LB.floorY);
           const float lintel = std::min(LA.ceilY, LB.ceilY);
           if (lintel - sill >= float(set_.minOpening)) {
-            float aperture = 1.0f;
-            if (density_) {
-              const float topSample = lintel < kSkyCeil * 0.5f ? lintel : sill + 2.0f * edgeH;
-              const float span = std::max(topSample - sill, float(set_.minOpening));
-              u32 openHits = 0;
-              constexpr float yf[2] = {0.25f, 0.75f};
-              for (float fy : yf) {
-                const double sy = double(sill + fy * span);
-                const vec3 pA = worldPos(tA.key, double(lxA) + 0.5, double(lzA) + 0.5, sy);
-                const vec3 pB = worldPos(tB.key, double(lxB) + 0.5, double(lzB) + 0.5, sy);
-                if (density_(0.5f * (pA + pB)) > 0.0f) ++openHits;
+            Opening open[kMaxPortals];
+            Wall wall;
+            const u32 ways = openings(worldPos(tA.key, double(lxA) + 0.5, double(lzA) + 0.5, double(sill)),
+                                      worldPos(tB.key, double(lxB) + 0.5, double(lzB) + 0.5, double(sill)), sill, lintel, open, wall);
+            for (u32 w = 0; w < ways && pCount < kMaxPortals; ++w) {
+              const auto [lo, hi] = open[w];
+              float aperture = 1.0f;
+              if (density_) {
+                const float topSample = hi < kSkyCeil * 0.5f ? hi : lo + 2.0f * edgeH;
+                const float span = std::max(topSample - lo, float(set_.minOpening));
+                u32 openHits = 0;
+                constexpr float yf[2] = {0.25f, 0.75f};
+                for (float fy : yf) {
+                  const double sy = double(lo + fy * span);
+                  const vec3 pA = worldPos(tA.key, double(lxA) + 0.5, double(lzA) + 0.5, sy);
+                  const vec3 pB = worldPos(tB.key, double(lxB) + 0.5, double(lzB) + 0.5, sy);
+                  if (density_(0.5f * (pA + pB)) > 0.0f) ++openHits;
+                }
+                aperture = float(openHits) * 0.5f;
               }
-              aperture = float(openHits) * 0.5f;
-            }
-            if (aperture > 0.0f) {
-              SeamPortal sp{};
-              sp.tileA = id;
-              sp.tileB = nbId;
-              sp.colA = u16(cA);
-              sp.colB = u16(cB);
-              sp.layerA = u8(ia);
-              sp.layerB = u8(ib);
-              sp.flags = kPortalValid;
-              sp.color = 0;
-              sp.sillY = sill;
-              sp.lintelY = lintel;
-              sp.aperture = aperture;
-              sp.fluxQ = 0.0f;
-              sp.spacing = edgeH;
-              seams_.push_back(sp);
-              ++pCount;
+              if (aperture > 0.0f) {
+                SeamPortal sp{};
+                sp.tileA = id;
+                sp.tileB = nbId;
+                sp.colA = u16(cA);
+                sp.colB = u16(cB);
+                sp.layerA = u8(ia);
+                sp.layerB = u8(ib);
+                sp.flags = kPortalValid;
+                sp.color = 0;
+                sp.sillY = lo;
+                sp.lintelY = hi;
+                sp.aperture = aperture;
+                sp.fluxQ = 0.0f;
+                sp.spacing = edgeH;
+                seams_.push_back(sp);
+                ++pCount;
+              }
             }
           }
           if (LA.ceilY < LB.ceilY) ++ia;
@@ -1993,37 +2094,44 @@ void LayeredFlow::rebuildSeams(const std::vector<u32>* onlyTiles) {
                 const float sill = std::max(LA.floorY, LB.floorY);
                 const float lintel = std::min(LA.ceilY, LB.ceilY);
                 if (lintel - sill >= float(set_.minOpening)) {
-                  float aperture = 1.0f;
-                  if (density_) {
-                    const float topSample = lintel < kSkyCeil * 0.5f ? lintel : sill + 2.0f * fineH;
-                    const float span = std::max(topSample - sill, float(set_.minOpening));
-                    u32 openHits = 0;
-                    constexpr float yf[2] = {0.25f, 0.75f};
-                    for (float fy : yf) {
-                      const double sy = double(sill + fy * span);
-                      const vec3 pA = worldPos(tA.key, double(lxA) + 0.5, double(lzA) + 0.5, sy);
-                      const vec3 pB = worldPos(tB.key, double(lxB) + 0.5, double(lzB) + 0.5, sy);
-                      if (density_(0.5f * (pA + pB)) > 0.0f) ++openHits;
+                  Opening open[kMaxPortals];
+                  Wall wall;
+                  const u32 ways = openings(worldPos(tA.key, double(lxA) + 0.5, double(lzA) + 0.5, double(sill)),
+                                            worldPos(tB.key, double(lxB) + 0.5, double(lzB) + 0.5, double(sill)), sill, lintel, open, wall);
+                  for (u32 w = 0; w < ways && pCount < kMaxPortals; ++w) {
+                    const auto [lo, hi] = open[w];
+                    float aperture = 1.0f;
+                    if (density_) {
+                      const float topSample = hi < kSkyCeil * 0.5f ? hi : lo + 2.0f * fineH;
+                      const float span = std::max(topSample - lo, float(set_.minOpening));
+                      u32 openHits = 0;
+                      constexpr float yf[2] = {0.25f, 0.75f};
+                      for (float fy : yf) {
+                        const double sy = double(lo + fy * span);
+                        const vec3 pA = worldPos(tA.key, double(lxA) + 0.5, double(lzA) + 0.5, sy);
+                        const vec3 pB = worldPos(tB.key, double(lxB) + 0.5, double(lzB) + 0.5, sy);
+                        if (density_(0.5f * (pA + pB)) > 0.0f) ++openHits;
+                      }
+                      aperture = float(openHits) * 0.5f;
                     }
-                    aperture = float(openHits) * 0.5f;
-                  }
-                  if (aperture > 0.0f) {
-                    SeamPortal sp{};
-                    sp.tileA = id;
-                    sp.tileB = nbId;
-                    sp.colA = u16(cA);
-                    sp.colB = u16(cB);
-                    sp.layerA = u8(ia);
-                    sp.layerB = u8(ib);
-                    sp.flags = kPortalValid;
-                    sp.color = 0;
-                    sp.sillY = sill;
-                    sp.lintelY = lintel;
-                    sp.aperture = aperture;
-                    sp.fluxQ = 0.0f;
-                    sp.spacing = fineH;
-                    seams_.push_back(sp);
-                    ++pCount;
+                    if (aperture > 0.0f) {
+                      SeamPortal sp{};
+                      sp.tileA = id;
+                      sp.tileB = nbId;
+                      sp.colA = u16(cA);
+                      sp.colB = u16(cB);
+                      sp.layerA = u8(ia);
+                      sp.layerB = u8(ib);
+                      sp.flags = kPortalValid;
+                      sp.color = 0;
+                      sp.sillY = lo;
+                      sp.lintelY = hi;
+                      sp.aperture = aperture;
+                      sp.fluxQ = 0.0f;
+                      sp.spacing = fineH;
+                      seams_.push_back(sp);
+                      ++pCount;
+                    }
                   }
                 }
                 if (LA.ceilY < LB.ceilY) ++ia;

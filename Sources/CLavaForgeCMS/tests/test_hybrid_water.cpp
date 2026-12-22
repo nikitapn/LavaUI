@@ -1789,3 +1789,96 @@ TEST(CmsHybridWater, OpticalMapKeepsColumnResolutionOverRelief) {
   EXPECT_LT(worst, 2e-3);
   EXPECT_EQ(test::gValidationErrors, 0);
 }
+
+// A pool behind walls thinner than a column: the surface ends at them, on
+// both meshers alike, rather than at the edge of its last columns or down
+// through the wall to the water beyond.
+TEST(CmsHybridWater, TheSurfaceEndsAtAThinWall) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 16.0;
+  s.meshLodNear = 0.0f;
+  for (const float at : {20.05f, 20.3f, 20.7f, 20.95f}) {
+    HybridWater hw(terrainWithBlocks({{vec3(0, 0, 0), vec3(48, 6, 48)}}, {{vec3(8, 0, 8), vec3(40, 8, 40)}}), s,
+                   &test::headless().ctx);
+    Solids::Box wall;
+    wall.centre = {double(at), 2, 24};
+    wall.half = {0.125f, 2, 17};
+    hw.setSolids(std::make_shared<Solids>(std::vector<Solids::Box>{wall}));
+    hw.fillBox({8, 0, 8}, {double(at), 3, 40});
+    hw.fillBox({double(at) + 1, 0, 8}, {40, 1, 40});
+    hw.advance(40);
+    char name[64];
+    std::snprintf(name, sizeof name, "wall at %.2f", at);
+    compareDrawWithCpu(hw, vec3(20, 3, 24), true, name);
+    const VolumeSurface mesh = hw.buildSurface(nullptr);
+    float high = 0, low = 1e9f;
+    size_t steep = 0;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+      float y0 = 1e9f, y1 = -1e9f;
+      for (int k = 0; k < 3; ++k) {
+        const auto& p = mesh.positions[mesh.indices[t + k]];
+        y0 = std::min(y0, float(p.y));
+        y1 = std::max(y1, float(p.y));
+        (float(p.y) > 2 ? high = std::max(high, float(p.x)) : low = std::min(low, float(p.x)));
+      }
+      steep += y1 - y0 > 1;
+    }
+    EXPECT_NEAR(high, at, 0.13f) << name;
+    EXPECT_NEAR(low, at, 0.13f) << name;
+    EXPECT_EQ(steep, 0u) << name;
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// A pour splashes inside a yard of thin walls and stays there, as particles
+// and as the pool they become: a small one on the ground, which is dry all
+// around (no water near a splash used to mean no floor to settle on), and a
+// heavy one from above, which the splash grid alone let 6% of through.
+TEST(CmsHybridWater, SplashesStayBehindThinWalls) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  for (const float height : {0.0f, 5.0f}) {
+    HybridWater::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -16.0;
+    s.scanMaxY = 32.0;
+    s.localSteps = true;
+    HybridWater hw([](const vec3& p) { return float(p.y); }, s, &test::headless().ctx);
+    const float yaw = 0.5f, c = std::cos(yaw), n = std::sin(yaw);
+    const vec3 middle(0.3f, 1.25f, 0.1f), u(c, 0, -n), v(n, 0, c);
+    std::vector<Solids::Box> walls;
+    for (int k = 0; k < 4; ++k) {
+      const vec3 out = k < 2 ? u : v;
+      const vec3 at = middle + out * (k % 2 ? 5.125f : -5.125f);
+      Solids::Box b;
+      b.centre = {double(at.x), double(at.y), double(at.z)};
+      b.axes = {out, vec3(0, 1, 0), k < 2 ? v : u};
+      b.half = {0.125f, 20, 5.25f}; // nothing gets over
+      walls.push_back(b);
+    }
+    hw.setSolids(std::make_shared<Solids>(walls));
+    hw.pourSphere(vec3(-0.1f, height, -0.16f), 3.4f);
+    for (int t = 0; t < 10; ++t) {
+      hw.advance(20);
+      double in = 0, out = 0;
+      hw.swe().forEachTile([&](u32, const LayeredFlow::MeshTileView& tile) {
+        for (u32 col = 0; col < LayeredFlow::kTileCols; ++col)
+          for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+            const vec3 at = vec3(float(tile.tx * 16) + float(col % 16) + 0.5f, 0, float(tile.tz * 16) + float(col / 16) + 0.5f) - middle;
+            const double q = double((*tile.layers)[col * LayeredFlow::kMaxLayers + k].waterQ) * LayeredFlow::kQuantum;
+            (std::abs(float(hlslpp::dot(at, u))) < 5.3f && std::abs(float(hlslpp::dot(at, v))) < 5.3f ? in : out) += q;
+          }
+      });
+      std::printf("[yard] from %.0f m, %d s: %.2f in, %.2f out, %u particles\n", height, t + 1, in, out, unsigned(hw.stats().mpmParticles));
+      if (t == 9) {
+        EXPECT_NEAR(in, hw.added(), 1e-3);
+        EXPECT_LT(out, 1e-3);
+      }
+    }
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

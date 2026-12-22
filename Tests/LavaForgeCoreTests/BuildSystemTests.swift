@@ -338,4 +338,38 @@ final class BuildSystemTests: XCTestCase {
         XCTAssertEqual(valveEdge?.openFraction ?? 0, 0.4, accuracy: 1e-5)
         XCTAssertEqual(valveEdge?.checkValve, true)
     }
+
+    /// What the water is told: structural parts as boxes that cover exactly
+    /// their cells, wherever the construct stands and however it is turned.
+    func testSolidBoxesCoverTheCellsOfStructuralParts() throws {
+        let catalog = PartCatalog.default
+        var construct = Construct(
+            id: 1, origin: SIMD3(120.5, -40.25, 9_876.125),
+            orientation: Construct.planetOrientation(up: Vec3(0.3, 0.8, 0.52).normalized, yawRadians: 0.7)
+        )
+        for (k, rot) in Orientation24.allCases.enumerated() {
+            XCTAssertNotNil(construct.place(partId: "struct.foundation", at: Cell3(Int32(k) * 10, 0, 0), rot: rot, catalog: catalog))
+        }
+        XCTAssertNotNil(construct.place(partId: "pipe.straight.4", at: Cell3(0, 20, 0), rot: .identity, catalog: catalog))
+        XCTAssertNotNil(construct.place(partId: "pipe.tank.small", at: Cell3(0, 30, 0), rot: .identity, catalog: catalog))
+
+        let boxes = construct.solidBoxes(catalog: catalog)
+        XCTAssertEqual(boxes.count, 25, "the pipe lets water by")
+        func inside(_ p: SIMD3<Double>, _ b: Construct.SolidBox) -> Bool {
+            zip(b.axes, [b.half.x, b.half.y, b.half.z]).allSatisfy { axis, half in abs(((p - b.centre) * axis).sum()) < half }
+        }
+        for (part, box) in zip(construct.parts.filter { catalog[$0.partId]!.stopsWater }, boxes) {
+            let cells = construct.occupiedCells(of: part, catalog: catalog)
+            for cell in cells { XCTAssertTrue(inside(construct.cellCenterInHost(cell), box)) }
+            XCTAssertEqual(8 * box.half.x * box.half.y * box.half.z, Double(cells.count) * 0.25 * 0.25 * 0.25, accuracy: 1e-9)
+        }
+
+        // Catalogs from before the flag decode, and mean what they did.
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(catalog["pipe.pump"]!)) as? [String: Any])
+        XCTAssertNil(json["blocksWater"])
+        json["blocksWater"] = true
+        let part = try JSONDecoder().decode(PartDef.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertTrue(part.stopsWater)
+        XCTAssertFalse(catalog["pipe.pump"]!.stopsWater)
+    }
 }
