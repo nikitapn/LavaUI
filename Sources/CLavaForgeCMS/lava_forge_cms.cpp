@@ -820,7 +820,8 @@ LFCmsGround* lf_cms_planet_ground(const LFCmsPlanet* planet, uint32_t level, cha
 
 struct LFCmsRivers {
   cms::RiverNetwork network;
-  cms::RiverMesh mesh;
+  cms::RiverMesh mesh, waves;
+  std::vector<u32> waveReaches; // in `waves`, not in `mesh`; the mesh thread's
   // Its live stretches, on the caller's thread.
   cms::LiveRivers live;
   const LFCmsVolume* volume = nullptr; // whose edits they follow
@@ -848,7 +849,8 @@ LFCmsRivers* lf_cms_planet_rivers(const LFCmsPlanet* planet, double sea_level, c
 
 void lf_cms_rivers_destroy(LFCmsRivers* rivers) { delete rivers; }
 
-void lf_cms_rivers_mesh(LFCmsRivers* rivers, const float eye[3], float reach, const LFCmsVertex** out_vertices,
+void lf_cms_rivers_mesh(LFCmsRivers* rivers, const float eye[3], float reach, int32_t waves,
+                        const LFCmsVertex** out_vertices,
                         uint32_t* out_vertex_count, const uint32_t** out_indices, uint32_t* out_index_count) {
   *out_vertices = nullptr;
   *out_indices = nullptr;
@@ -859,11 +861,19 @@ void lf_cms_rivers_mesh(LFCmsRivers* rivers, const float eye[3], float reach, co
     std::lock_guard lock(rivers->changesMutex);
     changes = rivers->changes;
   }
-  rivers->mesh = rivers->network.mesh(vec3(eye[0], eye[1], eye[2]), reach, changes);
-  *out_vertices = reinterpret_cast<const LFCmsVertex*>(rivers->mesh.vertices.data());
-  *out_vertex_count = u32(rivers->mesh.vertices.size());
-  *out_indices = rivers->mesh.indices.data();
-  *out_index_count = u32(rivers->mesh.indices.size());
+  using Part = cms::RiverNetwork::Part;
+  if (!waves) {
+    rivers->waveReaches.clear();
+    for (const auto& l : changes.losses) rivers->waveReaches.push_back(l.reach);
+    std::sort(rivers->waveReaches.begin(), rivers->waveReaches.end());
+  }
+  auto& mesh = waves ? rivers->waves : rivers->mesh;
+  mesh = rivers->network.mesh(vec3(eye[0], eye[1], eye[2]), reach, changes, waves ? Part::only : Part::without,
+                              rivers->waveReaches);
+  *out_vertices = reinterpret_cast<const LFCmsVertex*>(mesh.vertices.data());
+  *out_vertex_count = u32(mesh.vertices.size());
+  *out_indices = mesh.indices.data();
+  *out_index_count = u32(mesh.indices.size());
 }
 
 LFCmsGround* lf_cms_ground_copy(const LFCmsGround* ground) {
@@ -2249,6 +2259,23 @@ int32_t lf_cms_rivers_follow(LFCmsRivers* rivers, const LFCmsVolume* vol) {
 
 void lf_cms_rivers_wake(LFCmsRivers* rivers) {
   if (rivers) rivers->live.wake();
+}
+
+uint32_t lf_cms_rivers_advance(LFCmsRivers* rivers, double seconds) {
+  if (!rivers) return 0;
+  const auto waves = rivers->live.advance(seconds);
+  rivers->due |= waves.due;
+  uint32_t state = waves.due ? LF_CMS_RIVERS_WAKE : 0u;
+  if (waves.redraw) {
+    auto changes = rivers->live.changes();
+    std::lock_guard lock(rivers->changesMutex);
+    // A river that joins the waves, or is done with them, changes meshes.
+    const bool same = std::equal(changes.losses.begin(), changes.losses.end(), rivers->changes.losses.begin(),
+                                 rivers->changes.losses.end(), [](const auto& a, const auto& b) { return a.reach == b.reach; });
+    state |= same ? LF_CMS_RIVERS_WAVES : LF_CMS_RIVERS_REDRAW;
+    rivers->changes = std::move(changes);
+  }
+  return state;
 }
 
 uint32_t lf_cms_rivers_run(LFCmsRivers* rivers, LFCmsFlood* flood) {

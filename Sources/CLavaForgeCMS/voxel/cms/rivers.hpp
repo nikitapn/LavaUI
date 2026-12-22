@@ -19,12 +19,13 @@ namespace cms {
 // How a river differs from its resting self, by reach: the part of it the
 // flood simulates is not drawn, and below a dam less water flows.
 struct RiverChanges {
-  struct Span {
-    u32 reach, first, last; // sections, both included
-    float lost = 0;         // m³/s that no longer arrive
-    bool hidden = false;    // or drawn by the flood
+  struct Hidden { u32 reach, first, last; }; // sections, both included
+  struct Loss {
+    u32 reach;
+    std::vector<float> lost; // m³/s that do not arrive, by section
   };
-  std::vector<Span> spans;
+  std::vector<Hidden> hidden;
+  std::vector<Loss> losses;
 };
 
 struct RiverMesh {
@@ -44,8 +45,12 @@ public:
   // at least `minArea` m². Empty without channels.
   RiverNetwork(const PlanetAsset& asset, double seaLevel, double minArea = 5e4);
 
-  // The rivers within `reach` metres of `eye` (planet space).
-  RiverMesh mesh(const vec3& eye, double reach, const RiverChanges& changes = {}) const;
+  // The rivers within `reach` metres of `eye` (planet space). All of them,
+  // or without or only the given reaches (ascending): the few that change
+  // several times a second are cheap to make again on their own.
+  enum class Part { all, without, only };
+  RiverMesh mesh(const vec3& eye, double reach, const RiverChanges& changes = {}, Part part = Part::all,
+                 const std::vector<u32>& reaches = {}) const;
 
   // One lattice vertex of a river. Nodes are ordered downstream first.
   static constexpr u32 none = ~u32(0);
@@ -74,11 +79,13 @@ public:
   static float halfWidth(float area);
   static float depth(float area);
   // The water a river carries, m³/s: about what the depths above hold at
-  // running speed. In proportion to its area, so that what
-  // flows into a confluence flows out of it.
+  // running speed. In proportion to its area, so that what flows into a
+  // confluence flows out of it.
   static double flow(float area) { return 8e-6 * area; }
   // How far the water stands under its resting level with `lost` m³/s less.
   static float drop(float area, float lost);
+  // How fast the water runs, m/s, by Manning's formula for a bouldery bed.
+  static double speed(const Section& section);
   // The water's surface at sample `k`, metres above the datum.
   static float surface(const Section& section, u32 k);
 

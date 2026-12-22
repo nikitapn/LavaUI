@@ -546,8 +546,14 @@ which part, and the engine carries its orders to the solver
   one leaves. The river mesh leaves these sections out. Flow is 8 m³/s per
   km² drained, about what the drawn depths hold at running speed.
 - **A dam.** Water that backs up to a spring moves the spring 100 m upstream.
-  What a drain no longer gets is missing from the river below it, down to the
-  sea or the next live stretch, so its bed runs dry.
+  What a drain no longer gets goes missing from the river below it, down to
+  the sea or the next live stretch, so its bed runs dry.
+- **The wave below.** The loss travels: `LiveRivers::advance` moves it at 5/3
+  of the water's speed, the pace of a flood wave in a channel, and adds up
+  what meets at confluences. The water returns the same way. It runs on while
+  the flood rests, and after the stretch is gone. The rivers it is in are a
+  mesh of their own (`waves` in `lf_cms_rivers_mesh`), made again up to four
+  times a second: 0.6 MB on the example, where all rivers near are 40 MB.
 - **Settling.** Every 5 s the water in each tile is compared with the last
   look. The total would not do: while a pit fills from a channel that
   empties, it stays the same. After three calm looks the flood stops
@@ -575,7 +581,9 @@ Known limits:
   it is simulated for as long as the scene is open.
 - Water led away from the river follows the ground, but does not join
   another river's drawn flow.
-- The river below a dam dries at once all the way down, not as a wave.
+- The wave starts again when a scene with a dam is loaded: the river below
+  is full at first.
+- Through a lake the wave passes slowly, but the lake's level stays.
 - Pulled toward the eye like the resting river, live water can show through
   a dam or bank thinner than 3% of the distance to it.
 

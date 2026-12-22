@@ -353,8 +353,13 @@ RiverNetwork::RiverNetwork(const PlanetAsset& asset, double seaLevel, double min
 float RiverNetwork::drop(float area, float lost) {
   if (!(lost > 0)) return 0;
   // Depth goes with the 3/5 power of the flow in a wide channel (Manning).
-  const double left = std::max(0.0, 1 - lost / flow(area));
-  return left < 0.03 ? 1.05f * depth(area) : depth(area) * float(1 - std::pow(left, 0.6));
+  // The last few percent are a film: the bed is drawn dry.
+  const double left = std::max(0.0, (1 - lost / flow(area) - 0.03) / 0.97);
+  return 1.05f * depth(area) * float(1 - std::pow(left, 0.6));
+}
+
+double RiverNetwork::speed(const Section& s) {
+  return std::clamp(std::pow(depth(s.area), 2.0 / 3) * std::sqrt(s.slope) / 0.05, 0.25, 6.0);
 }
 
 float RiverNetwork::surface(const Section& s, u32 k) {
@@ -368,17 +373,24 @@ float RiverNetwork::surface(const Section& s, u32 k) {
   return std::min(s.level, s.ground[k] + depth(s.area) * (1 - x * x));
 }
 
-RiverMesh RiverNetwork::mesh(const vec3& eye, double reach, const RiverChanges& changes) const {
+RiverMesh RiverNetwork::mesh(const vec3& eye, double reach, const RiverChanges& changes, Part part,
+                             const std::vector<u32>& chosen) const {
   RiverMesh out;
   const Direction at{double(eye.x), double(eye.y), double(eye.z)};
   const auto near = [&](const Section& s) {
     const auto d = along(at, -(radius_ + s.level), s.direction);
     return dot(d, d) < reach * reach;
   };
-  HashMap<u32, std::vector<const RiverChanges::Span*>> changed;
-  for (const auto& span : changes.spans) changed[span.reach].push_back(&span);
-  for (const Reach& r : reaches_) {
-    const auto spans = changed.empty() ? changed.end() : changed.find(u32(&r - reaches_.data()));
+  HashMap<u32, std::vector<const RiverChanges::Hidden*>> live;
+  for (const auto& span : changes.hidden) live[span.reach].push_back(&span);
+  HashMap<u32, const std::vector<float>*> losses;
+  for (const auto& l : changes.losses) losses[l.reach] = &l.lost;
+  for (size_t n = 0; n < (part == Part::only ? chosen.size() : reaches_.size()); ++n) {
+    const u32 index = part == Part::only ? chosen[n] : u32(n);
+    if (part == Part::without && std::binary_search(chosen.begin(), chosen.end(), index)) continue;
+    const Reach& r = reaches_[index];
+    const auto spans = live.empty() ? live.end() : live.find(index);
+    const auto loss = losses.empty() ? losses.end() : losses.find(index);
     bool open = false; // the previous section is in the mesh
     for (u32 i = 0; i < r.count; ++i) {
       const Section& s = sections_[r.first + i];
@@ -386,14 +398,13 @@ RiverMesh RiverNetwork::mesh(const vec3& eye, double reach, const RiverChanges& 
         open = false;
         continue;
       }
-      float lost = 0;
+      const float lost = loss != losses.end() ? (*loss->second)[i] : 0;
       bool ends = false, hidden = false; // the flood draws from here on, or here
-      if (spans != changed.end())
+      if (spans != live.end())
         for (const auto* span : spans->second) {
           if (i < span->first || i > span->last) continue;
-          lost += span->lost;
-          hidden |= span->hidden && i > span->first && i < span->last;
-          ends |= span->hidden && i == span->first;
+          hidden |= i > span->first && i < span->last;
+          ends |= i == span->first;
         }
       if (hidden) {
         open = false;
@@ -401,9 +412,9 @@ RiverMesh RiverNetwork::mesh(const vec3& eye, double reach, const RiverChanges& 
       }
       const float drop = RiverNetwork::drop(s.area, lost);
       const Direction side{double(s.side.x), double(s.side.y), double(s.side.z)};
-      // Downstream and downhill. Manning's formula, for a bouldery bed.
+      // Downstream and downhill.
       const auto flow = unit(along(cross(s.direction, side), -s.slope, s.direction));
-      const double speed = std::clamp(std::pow(depth(s.area), 2.0 / 3) * std::sqrt(s.slope) / 0.05, 0.25, 6.0);
+      const double speed = RiverNetwork::speed(s);
       // A tributary's last section lies in the middle of the river it joins.
       const bool last = i + 1 == r.count;
       const u32 base = u32(out.vertices.size());

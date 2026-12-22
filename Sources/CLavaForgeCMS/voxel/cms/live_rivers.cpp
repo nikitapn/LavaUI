@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace cms {
 namespace {
@@ -13,6 +14,8 @@ constexpr double kColumn = 0.6;  // between filled points, under a 1 m column
 constexpr double kBanks = 20;    // metres past the banks where its water may wander
 constexpr double kSettle = 5;    // seconds between looks at the balance
 constexpr double kSmooth = 4;    // seconds a drain's reading is averaged over
+constexpr double kRedraw = 0.25; // seconds between drawings of a wave, at least
+constexpr float kStep = 0.015f;  // metres of water level worth one
 
 double distance(const Direction& a, const Direction& b) {
   return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -28,6 +31,17 @@ LiveRivers::LiveRivers(const RiverNetwork& network) : network_(network) {
       b.radius = std::max(b.radius, distance(b.centre, position(network.sections()[r.first + i])));
     bounds_.push_back(b);
   }
+  joins_.resize(network.reaches().size());
+  for (const auto& r : network.reaches()) {
+    u32 hops = 0;
+    for (u32 into = r.into; into != RiverNetwork::none; into = network.reaches()[into].into) ++hops;
+    toMouth_.push_back(hops);
+  }
+  for (u32 k = 0; k < joins_.size(); ++k)
+    if (const auto& r = network.reaches()[k]; r.into != RiverNetwork::none) joins_[r.into].push_back({r.at, k});
+  for (auto& j : joins_) std::sort(j.begin(), j.end(), [](const Join& a, const Join& b) { return a.at < b.at; });
+  lost_.resize(network.sections().size());
+  drawn_ = lost_;
 }
 
 LiveRivers::Direction LiveRivers::position(const RiverNetwork::Section& s) const {
@@ -48,10 +62,11 @@ const LiveRivers::Run* LiveRivers::runAt(const std::vector<Run>& runs, u32 reach
   return nullptr;
 }
 
-double LiveRivers::lostAt(u32 reach, u32 section) const {
-  double lost = 0;
-  for (const auto& s : losses_)
-    if (s.reach == reach && s.first <= section && section <= s.last) lost += s.lost;
+double LiveRivers::arrivingLoss(u32 reach, u32 section) const {
+  const auto& reaches = network_.reaches();
+  double lost = section ? lost_[reaches[reach].first + section - 1] : 0;
+  for (const Join& j : joins_[reach])
+    if (j.at == section) lost += lost_[reaches[j.reach].first + reaches[j.reach].count - 1];
   return lost;
 }
 
@@ -60,7 +75,10 @@ void LiveRivers::clear() {
   live_.clear();
   sources_.clear();
   drains_.clear();
-  losses_.clear();
+  redraw_ |= !waves_.empty();
+  waves_.clear();
+  std::fill(lost_.begin(), lost_.end(), 0.0f);
+  drawn_ = lost_;
   tilesThen_.clear();
   wake();
 }
@@ -158,8 +176,9 @@ LiveRivers::Orders LiveRivers::update(const Lake& lake) {
     const auto& s = sections[reaches[run.reach].first + run.first];
     const double flow = std::min(RiverNetwork::flow(s.area), HybridWater::kMaxSpringFlow);
     Source source{run.reach, run.first, flow, s.level};
+    source.lost = std::min(flow, arrivingLoss(run.reach, run.first));
     for (const Source& old : sources_)
-      if (old.reach == source.reach && old.section == source.section) source = old;
+      if (old.reach == source.reach && old.section == source.section) source.over = old.over;
     sources.push_back(source);
   }
   // What each drain gets when all is well: every source upstream of it.
@@ -177,7 +196,7 @@ LiveRivers::Orders LiveRivers::update(const Lake& lake) {
       run = run->last + 1 == r.count && r.into != RiverNetwork::none ? runAt(runs, r.into, r.at) : nullptr;
     }
   for (Drain& d : drains) {
-    d.lost = std::min(d.flow, lostAt(d.reach, d.section));
+    d.lost = std::min(d.flow, double(lost_[reaches[d.reach].first + d.section]));
     d.arriving = d.flow - d.lost;
     for (const Drain& old : drains_)
       if (old.reach == d.reach && old.section == d.section)
@@ -221,7 +240,6 @@ LiveRivers::Orders LiveRivers::update(const Lake& lake) {
   live_ = std::move(runs);
   sources_ = std::move(sources);
   drains_ = std::move(drains);
-  spreadLosses();
   tilesThen_.clear();
   wake();
 
@@ -232,27 +250,91 @@ LiveRivers::Orders LiveRivers::update(const Lake& lake) {
   return out;
 }
 
-void LiveRivers::spreadLosses() {
-  losses_.clear();
-  for (Source& s : sources_) s.lost = 0;
+// A kinematic wave: what is missing moves on at 5/3 of the water's speed.
+// Upwind and implicit, so any step is stable, and it spreads a front with the
+// distance it has run, as a real channel does.
+LiveRivers::Waves LiveRivers::advance(double seconds) {
+  Waves out;
+  out.redraw = std::exchange(redraw_, false);
   const auto& reaches = network_.reaches();
-  for (const Drain& d : drains_) {
-    if (!(d.lost > 0)) continue;
-    for (u32 reach = d.reach, i = d.section; reach != RiverNetwork::none;) {
-      const auto& r = reaches[reach];
-      const Run* next = nullptr;
-      for (const Run& run : live_)
-        if (run.reach == reach && run.first > i && (!next || run.first < next->first)) next = &run;
-      losses_.push_back({reach, i, next ? next->first : r.count - 1, float(d.lost), false});
-      if (next) {
-        for (Source& s : sources_)
-          if (s.reach == reach && s.section == next->first) s.lost = std::min(s.flow, s.lost + d.lost);
-        break;
+  const auto& sections = network_.sections();
+  const auto touch = [&](u32 reach) {
+    const auto at = std::lower_bound(waves_.begin(), waves_.end(), reach, [&](u32 a, u32 b) {
+      return toMouth_[a] != toMouth_[b] ? toMouth_[a] > toMouth_[b] : a < b;
+    });
+    if (at == waves_.end() || *at != reach) waves_.insert(at, reach);
+  };
+  for (const Drain& d : drains_)
+    if (float(d.lost) != lost_[reaches[d.reach].first + d.section]) touch(d.reach), moving_ = true;
+  if (!moving_ || !(seconds > 0)) return out;
+
+  // `settle` puts everything where it is heading.
+  const auto sweep = [&](bool settle) {
+    double away = 0; // the furthest from where it is heading, of its flow
+    for (size_t n = 0; n < waves_.size(); ++n) { // touch() adds only later ones
+      const u32 k = waves_[n];
+      const auto& r = reaches[k];
+      for (u32 i = 0; i < r.count; ++i) {
+        const auto& s = sections[r.first + i];
+        const float flow = float(RiverNetwork::flow(s.area));
+        float& lost = lost_[r.first + i];
+        const Drain* drain = nullptr;
+        for (const Drain& d : drains_)
+          if (d.reach == k && d.section == i) drain = &d;
+        if (drain) {
+          lost = float(drain->lost);
+          continue;
+        }
+        double coming = i ? lost_[r.first + i - 1] : 0;
+        for (const Join& j : joins_[k])
+          if (j.at == i) coming += lost_[reaches[j.reach].first + reaches[j.reach].count - 1];
+        const float target = std::min(flow, float(coming));
+        if (settle) {
+          lost = target;
+          continue;
+        }
+        const double ds = i ? distance(position(s), position(sections[r.first + i - 1])) : 1;
+        const double c = 5.0 / 3 * RiverNetwork::speed(s) * seconds / std::max(ds, 0.1);
+        lost += float((target - lost) * c / (1 + c));
+        if (lost < 1e-6f * flow) lost = 0;
+        away = std::max(away, double(std::abs(target - lost)) / flow);
       }
-      if (r.into == RiverNetwork::none || runAt(live_, r.into, r.at)) break;
-      reach = r.into, i = r.at;
+      if (r.into != RiverNetwork::none && lost_[r.first + r.count - 1] > 0) touch(r.into);
+    }
+    return away;
+  };
+  if (sweep(false) < 2e-4) {
+    sweep(true); // the rest of the way; nothing shows
+    moving_ = false;
+  }
+
+  for (Source& s : sources_) {
+    const double lost = std::min(s.flow, arrivingLoss(s.reach, s.section));
+    if (std::abs(lost - s.lost) > (moving_ ? 0.05 : 1e-3) * s.flow) s.lost = lost, out.due = true;
+  }
+  if (out.due) wake();
+
+  sinceDrawn_ += seconds;
+  if (sinceDrawn_ >= kRedraw || !moving_) {
+    float step = 0;
+    for (const u32 k : waves_)
+      for (u32 at = reaches[k].first; at < reaches[k].first + reaches[k].count; ++at)
+        if (lost_[at] != drawn_[at])
+          step = std::max(step, std::abs(RiverNetwork::drop(sections[at].area, lost_[at]) -
+                                         RiverNetwork::drop(sections[at].area, drawn_[at])));
+    if (step > (moving_ ? kStep : 0)) {
+      for (const u32 k : waves_)
+        std::copy_n(lost_.begin() + reaches[k].first, reaches[k].count, drawn_.begin() + reaches[k].first);
+      sinceDrawn_ = 0;
+      out.redraw = true;
     }
   }
+  if (!moving_)
+    std::erase_if(waves_, [&](u32 k) {
+      const auto at = lost_.begin() + reaches[k].first;
+      return std::all_of(at, at + reaches[k].count, [](float v) { return v == 0; });
+    });
+  return out;
 }
 
 bool LiveRivers::observe(const Readings& r, const Edited& edited) {
@@ -284,14 +366,8 @@ bool LiveRivers::observe(const Readings& r, const Edited& edited) {
       Drain& d = drains_[k];
       const double now = std::min(d.flow, r.drained[k] / r.seconds);
       d.arriving += (now - d.arriving) * (1 - std::exp(-r.seconds / kSmooth));
-      // Some always soaks into the banks. In steps, as each redraws the rivers.
-      const double part = d.flow > 0 ? d.arriving / d.flow : 1;
-      const double lost = part > 0.85 ? 0 : part < 0.03 ? 1 : 1 - part;
-      if (std::abs(lost - d.lost / std::max(d.flow, 1e-9)) > 0.08 || (lost == 0) != (d.lost == 0) ||
-          (lost == 1 && d.lost < d.flow)) {
-        d.lost = lost * d.flow;
-        due = true;
-      }
+      // Some always soaks into the banks, and a trickle is none.
+      d.lost = d.flow > 0 ? d.flow * std::clamp((0.85 - d.arriving / d.flow) / 0.82, 0.0, 1.0) : 0;
     }
 
   clock_ += r.seconds;
@@ -324,12 +400,16 @@ bool LiveRivers::observe(const Readings& r, const Edited& edited) {
 }
 
 RiverChanges LiveRivers::changes() const {
-  RiverChanges out{losses_};
+  RiverChanges out;
+  for (const u32 k : waves_) {
+    const auto at = lost_.begin() + network_.reaches()[k].first;
+    out.losses.push_back({k, {at, at + network_.reaches()[k].count}});
+  }
   for (const Run& r : live_) {
     // The two surfaces overlap by a section, over the source's boil and the
     // drain's fall. At a shore or a confluence there is neither.
     const u32 first = r.first ? r.first + 1 : 0, last = r.drains ? r.last - 1 : r.last + 1;
-    if (last > first) out.spans.push_back({r.reach, first, last, 0, true});
+    if (last > first) out.hidden.push_back({r.reach, first, last});
   }
   return out;
 }
@@ -338,8 +418,8 @@ RiverChanges LiveRivers::changes() const {
 void LiveRivers::cover(u32 reach, u32 first, u32 last, std::vector<vec3>& out) const {
   const auto& r = network_.reaches()[reach];
   const auto &a = network_.sections()[r.first + first], &b = network_.sections()[r.first + last];
-  const float dropA = RiverNetwork::drop(a.area, float(lostAt(reach, first))),
-              dropB = RiverNetwork::drop(b.area, float(lostAt(reach, last)));
+  const float dropA = RiverNetwork::drop(a.area, lost_[r.first + first]),
+              dropB = RiverNetwork::drop(b.area, lost_[r.first + last]);
   const auto point = [&](const RiverNetwork::Section& s, double x, double h) {
     Direction p;
     const double side[3] = {double(s.side.x), double(s.side.y), double(s.side.z)};

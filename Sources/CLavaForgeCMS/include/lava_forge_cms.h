@@ -246,8 +246,11 @@ void lf_cms_rivers_destroy(LFCmsRivers *rivers);
 /// The rivers within `reach` metres of `eye`, both in planet space. In each
 /// vertex `normal` holds the water's velocity in m/s, `uv[0]` its depth
 /// (negative under a bank) and `uv[1]` runs from -1 to 1 across the river.
-/// Borrowed until the next call or the rivers' end; one thread at a time.
-void lf_cms_rivers_mesh(LFCmsRivers *rivers, const float eye[3], float reach,
+/// The rivers whose water is changing come apart, with `waves` set: make both
+/// meshes, that one second, and then it alone while they change. Borrowed
+/// until the next call with the same `waves` or the rivers' end; one thread
+/// at a time.
+void lf_cms_rivers_mesh(LFCmsRivers *rivers, const float eye[3], float reach, int32_t waves,
                         const LFCmsVertex **out_vertices, uint32_t *out_vertex_count,
                         const uint32_t **out_indices, uint32_t *out_index_count);
 
@@ -262,11 +265,17 @@ int32_t lf_cms_rivers_follow(LFCmsRivers *rivers, const LFCmsVolume *vol);
 /// Runs the live stretches on `flood`: call before every lf_cms_flood_step.
 /// Does nothing during a step, and before the flood has its lakes.
 enum {
-  LF_CMS_RIVERS_REDRAW = 1, ///< the rivers' mesh is to be made again
+  LF_CMS_RIVERS_REDRAW = 1, ///< the rivers' meshes are to be made again
   LF_CMS_RIVERS_LIVE = 2,   ///< some stretch is live
   LF_CMS_RIVERS_STEADY = 4, ///< and settled: stepping on changes nothing
+  LF_CMS_RIVERS_WAKE = 8,   ///< the flood is to run again
+  LF_CMS_RIVERS_WAVES = 16, ///< only the mesh with `waves` is
 };
 uint32_t lf_cms_rivers_run(LFCmsRivers *rivers, LFCmsFlood *flood);
+/// Runs the river below a dam dry, or full again, as a wave that takes its
+/// time to the sea. Call every tick, also while the flood rests or is gone.
+/// LF_CMS_RIVERS_REDRAW or _WAVES, and _WAKE.
+uint32_t lf_cms_rivers_advance(LFCmsRivers *rivers, double seconds);
 /// Something else disturbed the flood: it is not steady any more.
 void lf_cms_rivers_wake(LFCmsRivers *rivers);
 

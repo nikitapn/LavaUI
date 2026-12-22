@@ -499,6 +499,23 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    /// Moves the waves running down the rivers below dams.
+    private func advanceRivers(_ delta: Double) {
+        for (id, state) in rivers {
+            guard let network = state.network else { continue }
+            let change = lf_cms_rivers_advance(network.handle, delta)
+            if change & UInt32(LF_CMS_RIVERS_REDRAW) != 0 {
+                rivers[id]?.stale = true
+                dirty = true
+            }
+            if change & UInt32(LF_CMS_RIVERS_WAVES) != 0 {
+                rivers[id]?.wavesStale = true
+                dirty = true
+            }
+            if change & UInt32(LF_CMS_RIVERS_WAKE) != 0 { wakeFlood(id) }
+        }
+    }
+
     /// Gives each voxel node's flood the springs its scene has now, making
     /// the flood when a node first gets one. Compared every tick rather than
     /// sent by each edit: undo, a loaded scene and a rebuilt volume all
@@ -753,6 +770,9 @@ final class Engine: @unchecked Sendable {
         var network: Rivers?
         var busy = false
         var mesh: UInt32 = 0 // 0 without rivers near
+        /// The rivers a wave runs down, made again as it moves.
+        var waves: UInt32 = 0
+        var wavesStale = false
         /// The eye the mesh was built around, in planet space.
         var center: Vec3?
         /// A stretch went live or back to rest, or carries less water, since.
@@ -768,53 +788,66 @@ final class Engine: @unchecked Sendable {
     private static let riverSlack: Float = 1000
 
     private func destroyRivers(_ id: Int32) {
-        guard let old = rivers.removeValue(forKey: id), old.mesh != 0, let renderer else { return }
-        lf_renderer_destroy_mesh(renderer, old.mesh)
+        guard let old = rivers.removeValue(forKey: id), let renderer else { return }
+        for mesh in [old.mesh, old.waves] where mesh != 0 { lf_renderer_destroy_mesh(renderer, mesh) }
     }
 
-    /// The mesh of the node's rivers near `eye` (planet space), or 0 until
-    /// there is one. Asks for the network and for a new mesh as needed.
-    private func riverMesh(for node: SceneNode, seaLevel: Float, eye: Vec3) -> UInt32 {
-        guard Self.drawsRivers, let path = node.voxel?.planetFile, let planet = planets[path] else { return 0 }
+    /// The meshes of the node's rivers near `eye` (planet space), 0 until
+    /// there are any. Asks for the network and for new meshes as needed.
+    private func riverMeshes(for node: SceneNode, seaLevel: Float, eye: Vec3) -> (rest: UInt32, waves: UInt32) {
+        guard Self.drawsRivers, let path = node.voxel?.planetFile, let planet = planets[path] else { return (0, 0) }
         let id = node.id
         if let old = rivers[id], old.planet != path || old.seaLevel != seaLevel { destroyRivers(id) }
         let state = rivers[id] ?? NodeRivers(planet: path, seaLevel: seaLevel)
         rivers[id] = state
-        guard !state.busy else { return state.mesh }
+        let current = (rest: state.mesh, waves: state.waves)
+        guard !state.busy else { return current }
         let generation = state.generation
         if let network = state.network {
-            if !state.stale, let center = state.center, (center - eye).length < Self.riverSlack { return state.mesh }
+            var center = eye
+            var parts: [Int32] = [0, 1]
+            if !state.stale, let last = state.center, (last - eye).length < Self.riverSlack {
+                guard state.wavesStale else { return current }
+                (center, parts) = (last, [1])
+            }
             rivers[id]?.busy = true
             rivers[id]?.stale = false
-            DispatchQueue.global(qos: .utility).async { [self] in
-                var vertices: UnsafePointer<LFCmsVertex>?
-                var indices: UnsafePointer<UInt32>?
-                var vertexCount: UInt32 = 0
-                var indexCount: UInt32 = 0
-                lf_cms_rivers_mesh(network.handle, [eye.x, eye.y, eye.z], Self.riverReach + Self.riverSlack,
-                                   &vertices, &vertexCount, &indices, &indexCount)
+            rivers[id]?.wavesStale = false
+            DispatchQueue.global(qos: .utility).async { [self, center, parts] in
                 // Borrowed from `network`, which no other job touches while
                 // this one is `busy`.
-                nonisolated(unsafe) let (v, n) = (vertices, indices)
-                let (vCount, iCount) = (vertexCount, indexCount)
+                var made: [(UnsafePointer<LFCmsVertex>?, UInt32, UnsafePointer<UInt32>?, UInt32)] = []
+                for part in parts {
+                    var vertices: UnsafePointer<LFCmsVertex>?
+                    var indices: UnsafePointer<UInt32>?
+                    var vertexCount: UInt32 = 0
+                    var indexCount: UInt32 = 0
+                    lf_cms_rivers_mesh(network.handle, [center.x, center.y, center.z], Self.riverReach + Self.riverSlack,
+                                       part, &vertices, &vertexCount, &indices, &indexCount)
+                    made.append((vertices, vertexCount, indices, indexCount))
+                }
+                nonisolated(unsafe) let meshes = made
                 loop.post { [self] in
                     guard rivers[id]?.generation == generation else { return }
                     rivers[id]?.busy = false
                     guard let renderer else { return }
-                    var mesh: UInt32 = 0
-                    if let v, let n, iCount > 0 {
-                        var error = [CChar](repeating: 0, count: 256)
-                        lf_renderer_begin_mesh_batch(renderer)
-                        mesh = v.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) {
-                            lf_renderer_create_raster_mesh(renderer, $0, vCount, n, iCount, &error, error.count)
+                    for (part, (vertices, vertexCount, indices, indexCount)) in zip(parts, meshes) {
+                        var mesh: UInt32 = 0
+                        if let vertices, let indices, indexCount > 0 {
+                            var error = [CChar](repeating: 0, count: 256)
+                            lf_renderer_begin_mesh_batch(renderer)
+                            mesh = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
+                                lf_renderer_create_raster_mesh(renderer, $0, vertexCount, indices, indexCount, &error, error.count)
+                            }
+                            if lf_renderer_submit_mesh_batch(renderer) == 0 { mesh = 0 }
+                            if mesh == 0 { log("river upload: \(cText(error))") }
                         }
-                        if lf_renderer_submit_mesh_batch(renderer) == 0 { mesh = 0 }
-                        if mesh == 0 { log("river upload: \(cText(error))") }
+                        let field = part == 0 ? \NodeRivers.mesh : \NodeRivers.waves
+                        if let old = rivers[id]?[keyPath: field], old != 0 { lf_renderer_destroy_mesh(renderer, old) }
+                        rivers[id]?[keyPath: field] = mesh
                     }
                     _ = network
-                    if let old = rivers[id]?.mesh, old != 0 { lf_renderer_destroy_mesh(renderer, old) }
-                    rivers[id]?.mesh = mesh
-                    rivers[id]?.center = eye
+                    rivers[id]?.center = center
                     dirty = true
                 }
             }
@@ -838,7 +871,7 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
-        return state.mesh
+        return current
     }
 
     /// The node's water map for this frame: follows the volume's edits, asks
@@ -1124,6 +1157,7 @@ final class Engine: @unchecked Sendable {
         wantedWaterMaps = [:]
         for id in rivers.keys {
             rivers[id]?.mesh = 0
+            rivers[id]?.waves = 0
             rivers[id]?.center = nil
         }
         scripts.renderer = fresh
@@ -3273,6 +3307,7 @@ final class Engine: @unchecked Sendable {
         }
         syncSprings()
         followRivers()
+        if !paused { advanceRivers(delta) }
         if !floods.isEmpty {
             stepFloods(delta: paused ? 0 : delta)
             if floods.values.contains(where: { !$0.sleeping }) { dirty = true }
@@ -3548,7 +3583,9 @@ final class Engine: @unchecked Sendable {
                         if o.water_progress < 1 { dirty = true }
                     }
                     if let seaLevel, let localEye = w.inverse?.transformPoint(eye) {
-                        o.rivers = riverMesh(for: node, seaLevel: seaLevel, eye: localEye)
+                        let meshes = riverMeshes(for: node, seaLevel: seaLevel, eye: localEye)
+                        o.rivers = meshes.rest
+                        o.river_waves = meshes.waves
                         o.river_reach = Self.riverReach * scale
                     }
                     o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))

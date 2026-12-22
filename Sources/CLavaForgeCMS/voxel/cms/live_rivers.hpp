@@ -7,7 +7,8 @@
 // reach of one, the sections around the edit go live: the flood gets the
 // channel's water, a source where each river comes in and a drain where it
 // leaves. Water backing up to a source moves it further upstream. What a
-// drain no longer gets is missing from the river below it, down to the sea.
+// drain no longer gets goes missing from the river below it: a wave that runs
+// down to the sea at the speed a flood would, and so does its return.
 //
 // This class only decides. HybridWater holds the water, and the host carries
 // Orders to it and Readings back.
@@ -55,14 +56,21 @@ public:
     std::vector<float> tiles;     // the water in each of the flood's tiles, m³
     bool splashing = false;
   };
-  // Whether update() is due: the water reached a source, a river below a
-  // drain changed, or a stretch nobody edits any more has calmed down.
+  // Whether update() is due: the water reached a source, or a stretch nobody
+  // edits any more has calmed down.
   bool observe(const Readings& r, const Edited& edited);
   // In and out have balanced for a while: simulating on changes nothing.
   bool steady() const { return calm_ >= 3; }
   void wake() { calm_ = 0, clock_ = 0; }
 
-  // How the network is to be drawn, as of the last update.
+  // Runs the waves below the drains, whether or not anything is live still.
+  struct Waves {
+    bool redraw = false; // changes() look different now
+    bool due = false;    // one reached a source: wake the flood and update()
+  };
+  Waves advance(double seconds);
+
+  // How the network is to be drawn.
   RiverChanges changes() const;
 
   struct Source { u32 reach, section; double flow; float level; double lost = 0, over = 0; };
@@ -87,7 +95,16 @@ private:
   std::vector<Run> live_;
   std::vector<Source> sources_;
   std::vector<Drain> drains_;
-  std::vector<RiverChanges::Span> losses_;
+  // m³/s missing at each section of the network, and in what was last asked
+  // to be drawn; only the reaches in `waves_` have any. Those are
+  // in the order the water runs: a river after all that join it.
+  std::vector<float> lost_, drawn_;
+  std::vector<u32> waves_;
+  struct Join { u32 at, reach; };
+  std::vector<u32> toMouth_; // by reach, the rivers it passes on its way down
+  std::vector<std::vector<Join>> joins_; // by reach, from its source down
+  double sinceDrawn_ = 0;
+  bool moving_ = false, redraw_ = false;
   double clock_ = 0;
   std::vector<float> tilesThen_; // at the last look at the balance
   int calm_ = 0;
@@ -95,8 +112,7 @@ private:
   Direction position(const RiverNetwork::Section& s) const;
   bool inside(const Direction& p) const;
   const Run* runAt(const std::vector<Run>& runs, u32 reach, u32 section) const;
-  double lostAt(u32 reach, u32 section) const;
-  void spreadLosses();
+  double arrivingLoss(u32 reach, u32 section) const; // from upstream
   void cover(u32 reach, u32 first, u32 last, std::vector<vec3>& out) const;
   HybridWater::Drain drainLine(const Drain& d) const;
 };

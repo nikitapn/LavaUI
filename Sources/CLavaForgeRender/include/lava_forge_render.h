@@ -440,6 +440,8 @@ typedef struct {
   /// far from the eye the mesh reaches, in world units: they fade out there.
   uint32_t rivers;
   float river_reach;
+  /// Those of them whose water is changing, apart from the rest; 0 for none.
+  uint32_t river_waves;
   /// How far the water has changed from where it started to where it
   /// settles (lf_cms_ground_water with a previous water), eased, 0 to 1. At
   /// 1 or more only the map's first layer is read; below, `water_map` must

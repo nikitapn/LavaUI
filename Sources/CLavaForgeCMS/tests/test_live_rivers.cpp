@@ -130,6 +130,7 @@ struct Host {
     for (double t = 0; t < seconds; t += 0.25) {
       water.advance(5);
       const auto& s = water.stats();
+      if (live.advance(0.25).due) update();
       if (live.observe({0.25, water.springLevels(), water.takeDrained(), water.swe().tileWater(), s.mpmParticles > 0},
                        [&](const vec3& p) { return std::abs(density(p) - w.ground(p)) > 0.05f; }))
         update();
@@ -224,11 +225,40 @@ TEST(CmsLiveRivers, ReadingsMoveSourcesAndDryTheRiverBelow) {
   r.levels.clear();
   for (const auto& q : live.sources()) r.levels.push_back(q.level);
   r.drained.assign(live.drains().size(), 0);
-  for (int i = 0; i < 60; ++i)
-    if (live.observe(r, {})) EXPECT_TRUE(live.update({}).fill.empty()) << "nothing new to fill";
+  for (int i = 0; i < 60; ++i) EXPECT_FALSE(live.observe(r, {})) << "the flood goes on as it was";
   double flow = 0, lost = 0;
   for (const auto& d : live.drains()) flow += d.flow, lost += d.lost;
   EXPECT_DOUBLE_EQ(lost, flow);
+
+  // The river below dries from the drain down, at the pace of a flood wave.
+  const auto drain = *std::find_if(live.drains().begin(), live.drains().end(), [&](const auto& d) { return d.reach == w.reach; });
+  const auto& reach = w.network->reaches()[w.reach];
+  const auto dryTo = [&] { // the first section below with over half its water
+    for (const auto& l : live.changes().losses)
+      if (l.reach == w.reach)
+        for (u32 i = drain.section; i < reach.count; ++i)
+          if (l.lost[i] < 0.5 * drain.flow) return i;
+    return drain.section;
+  };
+  const auto metres = [&](u32 from, u32 to) {
+    double sum = 0;
+    for (u32 i = from; i < to; ++i) sum += hlslpp::length(w.point(w.at(w.reach, i + 1)) - w.point(w.at(w.reach, i)));
+    return sum;
+  };
+  u32 redraws = 0;
+  for (int i = 0; i < 32; ++i) redraws += live.advance(0.25).redraw;
+  const u32 early = dryTo();
+  u32 ideal = drain.section;
+  for (double t = 0; t < 8 && ideal + 1 < reach.count; ++ideal)
+    t += metres(ideal, ideal + 1) / (5.0 / 3 * RiverNetwork::speed(w.at(w.reach, ideal + 1)));
+  std::printf("[live] after 8 s the river is dry for %.0f m, of %.0f m to its end; ideally %.0f m; %u redraws\n",
+              metres(drain.section, early), metres(drain.section, reach.count - 1), metres(drain.section, ideal), redraws);
+  EXPECT_GT(early, drain.section);
+  EXPECT_LT(ideal, reach.count - 1) << "the river is long enough to tell";
+  EXPECT_NEAR(metres(drain.section, early), metres(drain.section, ideal), 0.25 * metres(drain.section, ideal) + 10);
+  EXPECT_LE(redraws, 32u);
+  for (int i = 0; i < 40000; ++i) live.advance(0.25);
+  EXPECT_FALSE(live.advance(0.25).redraw) << "it has arrived";
   // Down to the sea, drawn at the bottom of its bed.
   const auto changes = live.changes();
   const vec3 eye = w.point(s);
@@ -237,6 +267,15 @@ TEST(CmsLiveRivers, ReadingsMoveSourcesAndDryTheRiverBelow) {
     return std::count_if(m.vertices.begin(), m.vertices.end(), [](const auto& v) { return v.depth > 0; });
   };
   EXPECT_LT(wet(dry), wet(rest));
+
+  // The water comes back the same way, and leaves nothing behind.
+  r.drained.clear();
+  for (const auto& d : live.drains()) r.drained.push_back(d.flow * r.seconds);
+  for (int i = 0; i < 200; ++i) live.observe(r, {});
+  for (int i = 0; i < 80; ++i) live.advance(0.25);
+  EXPECT_FALSE(live.changes().losses.empty()) << "still on its way";
+  for (int i = 0; i < 40000; ++i) live.advance(0.25);
+  EXPECT_TRUE(live.changes().losses.empty());
 }
 
 TEST(CmsLiveRivers, APitSwallowsTheRiverUntilItIsFilledIn) {
@@ -267,7 +306,8 @@ TEST(CmsLiveRivers, APitSwallowsTheRiverUntilItIsFilledIn) {
               host.water.stored());
   EXPECT_LT(host.arriving(), 0.5 * host.expected());
   double lost = 0;
-  for (const auto& span : host.live.changes().spans) lost = std::max(lost, double(span.lost));
+  for (const auto& l : host.live.changes().losses)
+    for (const float v : l.lost) lost = std::max(lost, double(v));
   EXPECT_GT(lost, 0) << "the river below runs dry";
 
   host.dig(std::nullopt);
@@ -275,7 +315,7 @@ TEST(CmsLiveRivers, APitSwallowsTheRiverUntilItIsFilledIn) {
   std::printf("[live] filled in: at rest after %.1f s, %s, %.1f m^3 left\n", seconds,
               host.live.active() ? "still live" : "a resting river again", host.water.stored());
   EXPECT_FALSE(host.live.active());
-  EXPECT_TRUE(host.live.changes().spans.empty());
+  EXPECT_TRUE(host.live.changes().hidden.empty());
   const auto& hw = host.water;
   EXPECT_EQ(i64(hw.addedQuanta()) + hw.exchangedQuanta(),
             i64(hw.storedQuanta() + hw.pendingQuanta() + hw.dispersedQuanta()));

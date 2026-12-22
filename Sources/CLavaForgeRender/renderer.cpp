@@ -327,6 +327,10 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
         tris += m->indexCount / 3;
         calls += 1;
       }
+      if (const Mesh *m = r->ocean.river_waves ? r->meshes.find(r->ocean.river_waves) : nullptr) {
+        tris += m->indexCount / 3;
+        calls += 1;
+      }
       if (const Mesh *m = r->ocean.flood ? r->meshes.find(r->ocean.flood) : nullptr) {
         tris += m->indexCount / 3;
         calls += 1;
