@@ -569,6 +569,12 @@ which part, and the engine carries its orders to the solver
   river's ripples, foam and colour from the shared `stream.glsl`. This holds
   for any flood, not only a river's. Foam counts a slope of 0.2 at most:
   a drop within one row of cells was a solid white line.
+  It is pulled toward the eye like the resting river, but only as far as the
+  ground in the optical map leaves clear, so a pool does not show through its
+  dam.
+- **Steep water.** The four quads at a corner find the same sheets around it
+  (`cornerSheets`) and share their mean height; each guessing for itself tore
+  steep water into diamonds. Beyond 3 m per metre it is a fall, not a sheet.
 - **Saving.** Nothing extra is stored. On loading, the saved edits bring
   their stretches to life again.
 
@@ -584,8 +590,6 @@ Known limits:
 - The wave starts again when a scene with a dam is loaded: the river below
   is full at first.
 - Through a lake the wave passes slowly, but the lake's level stays.
-- Pulled toward the eye like the resting river, live water can show through
-  a dam or bank thinner than 3% of the distance to it.
 
 ### Level 3: gullies
 

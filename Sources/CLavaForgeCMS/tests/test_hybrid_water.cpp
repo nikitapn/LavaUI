@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -815,15 +816,18 @@ struct MapReader {
     u = float(hlslpp::dot(p, t1)) / w, v = float(hlslpp::dot(p, t2)) / w, hgt = len;
     return true;
   }
-  double cell(i64 ix, i64 iz, double hgt, double margin) const {
+  double cell(i64 ix, i64 iz, double hgt, double margin, double& sheet) const {
     if (ix < 0 || iz < 0 || ix >= i64(g.cells[0]) || iz >= i64(g.cells[2])) return 0.0;
     const u32 x = u32(4 * ix), y = u32(iz + 1);
     const double f0 = texel(x, y), s0 = texel(x + 1, y), f1 = texel(x + 2, y), s1 = texel(x + 3, y);
-    if (hgt < s0 && hgt >= f0) return s0 - hgt;
-    if (hgt < s1 && hgt >= f1) return s1 - hgt;
-    if (hgt < s0 && hgt >= f0 - margin) return s0 - hgt;
-    if (hgt < s1 && hgt >= f1 - margin) return s1 - hgt;
-    return 0.0;
+    bool in0 = hgt < s0 && hgt >= f0, in1 = hgt < s1 && hgt >= f1;
+    if (!in0 && !in1) in0 = hgt < s0 && hgt >= f0 - margin, in1 = hgt < s1 && hgt >= f1 - margin;
+    if (in0 || in1) {
+      sheet = std::max(sheet, in0 ? s0 - f0 : s1 - f1);
+      return (in0 ? s0 : s1) - hgt;
+    }
+    const double under = std::max(f0 <= s0 ? s0 - hgt : -1e30, f1 <= s1 ? s1 - hgt : -1e30);
+    return under > -margin ? std::min(under, 0.0) : 0.0;
   }
   double depth(const vec3& p) const {
     double u, v, hgt;
@@ -832,14 +836,15 @@ struct MapReader {
     const double cu = (u - double(g.origin[0]) * h) / h - 0.5, cv = (v - double(g.origin[2]) * h) / h - 0.5;
     const i64 i = i64(std::floor(cu)), j = i64(std::floor(cv));
     const double fx = cu - double(i), fz = cv - double(j), m = 1.0 + h;
-    const double a = cell(i, j, hgt, m) * (1 - fx) + cell(i + 1, j, hgt, m) * fx;
-    const double b = cell(i, j + 1, hgt, m) * (1 - fx) + cell(i + 1, j + 1, hgt, m) * fx;
-    return a * (1 - fz) + b * fz;
+    double sheet = 0.0;
+    const double a = cell(i, j, hgt, m, sheet) * (1 - fx) + cell(i + 1, j, hgt, m, sheet) * fx;
+    const double b = cell(i, j + 1, hgt, m, sheet) * (1 - fx) + cell(i + 1, j + 1, hgt, m, sheet) * fx;
+    return std::clamp(a * (1 - fz) + b * fz, 0.0, sheet);
   }
   size_t wetCells() const {
     size_t n = 0;
     for (u32 z = 0; z < g.cells[2]; ++z)
-      for (u32 x = 0; x < g.cells[0]; ++x) n += texel(4 * x + 1, z + 1) > -1e30f;
+      for (u32 x = 0; x < g.cells[0]; ++x) n += std::abs(texel(4 * x, z + 1)) < 1e30f; // not empty, nor dry ground
     return n;
   }
 };
@@ -1061,6 +1066,79 @@ TEST(CmsHybridWater, GpuMeshCarriesTheWatersVelocity) {
     EXPECT_EQ(open, sheets); // nothing overhead
     EXPECT_LT(fastest, 12.1f);
   }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// Quads that meet at a corner agree on its height, on both mesh paths. Each
+// used to put its own surface in place of a neighbour that was dry or more
+// than 2 m away, so steep running water came apart into tilted diamonds. Nor
+// does the ground under it look deeper under water than it is.
+TEST(CmsHybridWater, SteepWaterIsOneSheet) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Down a diagonal, steeper than 45 degrees, with bumps that part the water.
+  const auto ground = [](const vec3& p) {
+    const float x = p.x, z = p.z;
+    const float top = 60.0f - 1.25f * (x + z) + 0.4f * std::sin(1.3f * x) * std::cos(1.7f * z);
+    return (float(p.y) - std::max(top, 0.0f)) * 0.5f;
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 80.0;
+  s.meshLodNear = 0.0f;
+  HybridWater hw(ground, s, &test::headless().ctx);
+  for (int i = 0; i < 6; ++i) hw.fillBox({4.0 + i, 20.0, 9.0 - i}, {8.0 + i, 50.0, 13.0 - i});
+  hw.advance(12);
+  auto draw = hw.buildDraw(vec3(16, 20, 16), VK_QUEUE_FAMILY_IGNORED);
+  ASSERT_TRUE(draw);
+  std::vector<SurfaceVertex> gv, cv;
+  std::vector<u32> gi, ci;
+  std::vector<u8> grid;
+  hw.gpuSwe()->readDraw(*draw, gv, gi, grid);
+  hw.buildSurfaceInto(cv, ci, nullptr);
+  {
+    // A film alone: a few centimetres laid down a bare slope.
+    const auto bare = [](const vec3& p) { return (float(p.y) - std::max(60.0f - 1.25f * (float(p.x) + float(p.z)), 0.0f)) * 0.5f; };
+    HybridWater film(bare, s, &test::headless().ctx);
+    std::vector<vec3> laid;
+    for (float x = 4; x < 20; x += 0.5f)
+      for (float z = 4; z < 20; z += 0.5f) laid.push_back(vec3(x, 60.0f - 1.25f * (std::floor(x) + std::floor(z) + 1.0f) + 0.05f, z));
+    film.fillTo(laid);
+    film.advance(1);
+    const VolumeGrid g = film.buildGrid(vec3(12, 30, 12), 256);
+    const MapReader map(g, g.rgba);
+    double seen = 0, held = film.stored() / 256;
+    size_t n = 0;
+    for (float x = 6.2f; x < 18; x += 0.6f)
+      for (float z = 6.2f; z < 18; z += 0.6f, ++n) seen += map.depth(vec3(x, 60.0f - 1.25f * (x + z) - 0.2f, z)); // drawn 20 cm low
+    std::printf("[steep] a film of %.3f m on average reads as %.3f m\n", held, seen / n);
+    EXPECT_GT(held, 0.01);
+    EXPECT_LT(seen / n, 3 * held);
+  }
+  const auto torn = [&](const std::vector<SurfaceVertex>& v, const std::vector<u32>& idx, const char* name) {
+    std::map<std::pair<int, int>, std::vector<float>> corners;
+    for (const u32 i : idx) {
+      const auto& p = v[i].position;
+      const float x = std::round(p[0]), z = std::round(p[2]);
+      if (std::abs(p[0] - x) > 1e-3f || std::abs(p[2] - z) > 1e-3f || std::abs(v[i].normal[1]) < 1e-3f) continue;
+      corners[{int(x), int(z)}].push_back(p[1]);
+    }
+    size_t apart = 0;
+    float worst = 0;
+    for (auto& [at, y] : corners) {
+      std::sort(y.begin(), y.end());
+      float gap = 0;
+      for (size_t k = 1; k < y.size(); ++k) gap = std::max(gap, y[k] - y[k - 1]);
+      apart += gap > 0.01f;
+      worst = std::max(worst, gap);
+    }
+    std::printf("[steep] %s: %zu of %zu corners torn, by up to %.2f m\n", name, apart, corners.size(), worst);
+    EXPECT_GT(corners.size(), 100u) << name;
+    return double(apart) / double(corners.size());
+  };
+  EXPECT_LT(torn(gv, gi, "GPU"), 0.05);
+  EXPECT_LT(torn(cv, ci, "CPU"), 0.05);
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 

@@ -24,9 +24,10 @@ vec4 carried(vec3 p, vec3 velocity, float time, float size) {
 // water: the fragment's depth pulled toward the eye by `amount` (0..1) of
 // about as much. `dist`: world units to the eye. For a far plane this
 // distant, 1 - z is the near plane over the view depth.
+float streamPull(float dist) { return min(0.04 + 0.03 * dist, 0.5 / gl_FragCoord.w); }
 float streamDepth(float dist, float amount) {
   float w = 1.0 / gl_FragCoord.w;
-  float pull = min(0.04 + 0.03 * dist, 0.5 * w) * amount;
+  float pull = streamPull(dist) * amount;
   return clamp(1.0 - (1.0 - gl_FragCoord.z) * w / (w - pull), 0.0, 1.0);
 }
 

@@ -182,20 +182,32 @@ bool floodMapCoord(vec3 p, out vec3 m) {
 // whose floor lies within `margin` above it, since the ground under a coarse
 // cell's column dips below the column's floor on a slope. Ground further
 // down is under rock, a dry cave beneath the water.
-float floodMapCell(ivec2 i, float hgt, float margin) {
+// `sheet` grows to that layer's own thickness.
+float floodMapCell(ivec2 i, float hgt, float margin, inout float sheet) {
   if (any(lessThan(i, ivec2(0))) || i.x >= int(floodCells.x) || i.y >= int(floodCells.z)) return 0.0;
   ivec2 at = ivec2(4 * i.x, i.y + 1);
   float f0 = floodTexel(at), s0 = floodTexel(at + ivec2(1, 0));
   float f1 = floodTexel(at + ivec2(2, 0)), s1 = floodTexel(at + ivec2(3, 0));
-  if (hgt < s0 && hgt >= f0) return s0 - hgt;
-  if (hgt < s1 && hgt >= f1) return s1 - hgt;
-  if (hgt < s0 && hgt >= f0 - margin) return s0 - hgt;
-  if (hgt < s1 && hgt >= f1 - margin) return s1 - hgt;
-  return 0.0;
+  bool in0 = hgt < s0 && hgt >= f0, in1 = hgt < s1 && hgt >= f1;
+  if (!in0 && !in1) {
+    in0 = hgt < s0 && hgt >= f0 - margin;
+    in1 = hgt < s1 && hgt >= f1 - margin;
+  }
+  if (in0 || in1) {
+    sheet = max(sheet, in0 ? s0 - f0 : s1 - f1);
+    return (in0 ? s0 : s1) - hgt;
+  }
+  // Below zero over water less than `margin` down.
+  float under = max(f0 <= s0 ? s0 - hgt : -1e30, f1 <= s1 ? s1 - hgt : -1e30);
+  return under > -margin ? min(under, 0.0) : 0.0;
 }
 
 // Metres of water above `p` (planet space, unscaled), bilinear between cell
-// centres so shorelines and sloping sheets are smooth.
+// centres so shorelines and sloping sheets are smooth. Cells lower down the
+// slope count against those higher up: without them a film on a steep bank
+// read as deep as the bank drops from one cell to the next. And no deeper than
+// the sheets there are thick: the ground is drawn a little above or below the
+// columns' beds, which is much more than a film.
 float floodMapDepth(vec3 p) {
   vec3 m;
   if (!floodMapCoord(p, m)) return 0.0;
@@ -203,12 +215,12 @@ float floodMapDepth(vec3 p) {
   vec2 c = (m.xy - floodOrigin.xz) / h - 0.5;
   ivec2 i = ivec2(floor(c));
   vec2 f = c - vec2(i);
-  float margin = 1.0 + h;
-  float d00 = floodMapCell(i, m.z, margin);
-  float d10 = floodMapCell(i + ivec2(1, 0), m.z, margin);
-  float d01 = floodMapCell(i + ivec2(0, 1), m.z, margin);
-  float d11 = floodMapCell(i + ivec2(1, 1), m.z, margin);
-  return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
+  float margin = 1.0 + h, sheet = 0.0;
+  float d00 = floodMapCell(i, m.z, margin, sheet);
+  float d10 = floodMapCell(i + ivec2(1, 0), m.z, margin, sheet);
+  float d01 = floodMapCell(i + ivec2(0, 1), m.z, margin, sheet);
+  float d11 = floodMapCell(i + ivec2(1, 1), m.z, margin, sheet);
+  return clamp(mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y), 0.0, sheet);
 }
 
 // How deep the sheet is whose surface `p` lies on, bilinear between cells.
@@ -226,11 +238,36 @@ float floodMapColumn(vec3 p) {
     float s0 = floodTexel(at + ivec2(1, 0)), s1 = floodTexel(at + ivec2(3, 0));
     bool lower = abs(s1 - m.z) < abs(s0 - m.z);
     float top = lower ? s1 : s0;
-    if (abs(top - m.z) > 2.0) continue; // another sheet, or none
+    float bed = floodTexel(at + ivec2(lower ? 2 : 0, 0));
+    if (abs(top - m.z) > 2.0 || bed > top) continue; // another sheet, or none
     vec2 w = mix(1.0 - f, f, vec2(o));
-    sum += w.x * w.y * (top - floodTexel(at + ivec2(lower ? 2 : 0, 0)));
+    sum += w.x * w.y * (top - bed);
   }
   return sum;
+}
+
+// The ground's height in the cell under `m` (floodMapCoord), as far as the map
+// knows it: a sheet's bed, or dry ground (layered_mesh.comp's kDryGround).
+float floodMapGround(vec3 m) {
+  ivec2 i = ivec2(floor((m.xy - floodOrigin.xz) / floodOrigin.w));
+  if (any(lessThan(i, ivec2(0))) || i.x >= int(floodCells.x) || i.y >= int(floodCells.z)) return -1e30;
+  ivec2 at = ivec2(4 * i.x, i.y + 1);
+  float f0 = floodTexel(at), f1 = floodTexel(at + ivec2(2, 0));
+  if (f0 > 1e38) f0 = floodTexel(at + ivec2(1, 0));
+  if (f1 > 1e38) f1 = floodTexel(at + ivec2(3, 0));
+  return max(f0, f1);
+}
+
+// How much of the way `toEye` (planet space) from `p`, up to 1, is clear of
+// that ground.
+float floodMapClear(vec3 p, vec3 toEye) {
+  const int steps = 5;
+  for (int k = 1; k <= steps; ++k) {
+    vec3 m;
+    if (!floodMapCoord(p + toEye * (float(k) / float(steps)), m)) return 1.0;
+    if (floodMapGround(m) > m.z + 0.3) return float(k - 1) / float(steps);
+  }
+  return 1.0;
 }
 
 // Whether a sheet with packFlow's `uv` lies under the open sky.
@@ -254,7 +291,8 @@ bool floodMapInside(vec3 p) {
   vec3 m;
   if (!floodMapCoord(p, m)) return false;
   ivec2 i = ivec2(floor((m.xy - floodOrigin.xz) / floodOrigin.w));
-  return floodMapCell(i, m.z, 0.0) > 0.0;
+  float sheet = 0.0;
+  return floodMapCell(i, m.z, 0.0, sheet) > 0.0;
 }
 
 float floodCell(ivec3 i) {

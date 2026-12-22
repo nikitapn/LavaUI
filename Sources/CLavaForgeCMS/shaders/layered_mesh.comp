@@ -130,14 +130,17 @@ bool resolve(inout int tid, inout int lx, inout int lz) {
   return tid >= 0;
 }
 
-// The water surface in a neighbouring column nearest refY (within 2 m), or
-// fallback: HybridWater::buildSurfaceInto's sampleSurf.
-float sampleSurf(int tid, int lx, int lz, float refY, float fallback) {
-  if (!resolve(tid, lx, lz)) return fallback;
+// The water surface in a neighbouring column nearest refY, or kNone if
+// it is steeper to it than a sheet is drawn (kSteepest, about 72 degrees): HybridWater::buildSurfaceInto's sampleSurf.
+const float kNone = -1e30;
+const float kSteepest = 3.0;
+
+float sampleSurf(int tid, int lx, int lz, float refY) {
+  if (refY == kNone || !resolve(tid, lx, lz)) return kNone;
   const int c = lz * kSide + lx;
   const float area = colArea[uint(tid) * kCols + uint(c)];
-  float best = fallback;
-  float bestDist = 2.0;
+  float best = kNone;
+  float bestDist = kSteepest * meta[tid].metric.x;
   for (uint k = 0u; k < kMaxLayers; ++k) {
     const uint li = layerIndex(tid, c, k);
     const vec4 g = layerGeo[li];
@@ -152,6 +155,46 @@ float sampleSurf(int tid, int lx, int lz, float refY, float fallback) {
     }
   }
   return best;
+}
+
+// The sheets around the corner on side `to` (0 or 1 along u and v) of a column
+// whose own surface is `own`: a: -u-v, b: +u-v, c: -u+v, d: +u+v, kNone where
+// dry. Followed around the corner from one column to the next, so that all
+// four find the same ones however steep the water is: nearest to its own
+// surface alone, the far one can be out of reach. `eu` and `ev` are the
+// columns beside this one on those sides (sampleSurf).
+vec4 cornerSheets(int tid, int lx, int lz, ivec2 to, float own, float eu, float ev) {
+  const ivec2 s = 2 * to - 1;
+  float far = sampleSurf(tid, lx + s.x, lz + s.y, eu != kNone ? eu : ev);
+  if (eu == kNone) eu = sampleSurf(tid, lx + s.x, lz, far);
+  if (ev == kNone) ev = sampleSurf(tid, lx, lz + s.y, far);
+  vec4 q;
+  q[(1 - to.y) * 2 + 1 - to.x] = own;
+  q[(1 - to.y) * 2 + to.x] = eu;
+  q[to.y * 2 + 1 - to.x] = ev;
+  q[to.y * 2 + to.x] = far;
+  return q;
+}
+
+// Their mean, the corner's height. Only of those with water: a dry column has
+// no height the others would agree on.
+float cornerHeight(vec4 q) {
+  float sum = 0.0, count = 0.0;
+  for (int i = 0; i < 4; ++i)
+    if (q[i] != kNone) sum += q[i], count += 1.0;
+  return sum / count;
+}
+
+// For the slope there: a dry column goes on level from the one beside it.
+vec4 cornerFilled(vec4 q) {
+  const float mean = cornerHeight(q);
+  vec4 r = q;
+  for (int i = 0; i < 4; ++i)
+    if (q[i] == kNone) {
+      const float u = q[i ^ 1], v = q[i ^ 2];
+      r[i] = u != kNone && v != kNone ? 0.5 * (u + v) : u != kNone ? u : v != kNone ? v : mean;
+    }
+  return r;
 }
 
 // No open interval of the neighbour reaches the surface: the quad runs on
@@ -231,7 +274,7 @@ vec2 columnFlow(int tid, int lx, int lz, float refY) {
   if (!resolve(tid, lx, lz)) return kNoFlow;
   const int col = lz * kSide + lx;
   const float area = colArea[uint(tid) * kCols + uint(col)];
-  float depth = 0.0, bestDist = 2.0;
+  float depth = 0.0, bestDist = kSteepest * meta[tid].metric.x;
   uint sheet = kMaxLayers;
   for (uint k = 0u; k < kMaxLayers; ++k) {
     const uint li = layerIndex(tid, col, k);
@@ -310,7 +353,8 @@ shared uint sBlock;        // LOD block side in columns (1: full detail)
 
 // A corner's normal from the four columns around it (a: -u-v, b: +u-v,
 // c: -u+v, d: +u+v), in the surface's tangent frame there.
-vec3 cornerNormal(ivec4 key, float cx, float cz, float a, float b, float c, float d) {
+vec3 cornerNormal(ivec4 key, float cx, float cz, vec4 q) {
+  const float a = q.x, b = q.y, c = q.z, d = q.w;
   const vec3 cu0 = worldPos(key, cx - 0.5, cz, 0.0);
   const vec3 cu1 = worldPos(key, cx + 0.5, cz, 0.0);
   const vec3 cv0 = worldPos(key, cx, cz - 0.5, 0.0);
@@ -327,15 +371,16 @@ vec3 cornerNormal(ivec4 key, float cx, float cz, float a, float b, float c, floa
 vec2 flowNear(int tid, int lx, int lz, float refY) {
   if (lx < 0 || lz < 0 || lx >= kSide || lz >= kSide) return columnFlow(tid, lx, lz, refY);
   const int i = lz * kSide + lx;
-  return abs(sSurf[i] - refY) < 2.0 ? sFlow[i] : kNoFlow;
+  return abs(sSurf[i] - refY) < kSteepest * meta[tid].metric.x ? sFlow[i] : kNoFlow;
 }
 
-// A corner's velocity from the four columns around it, in planet space.
-vec2 cornerFlow(int tid, ivec4 key, int cx, int cz, float refY, bool open) {
+// A corner's velocity from the sheets around it (cornerSheets).
+vec2 cornerFlow(int tid, ivec4 key, int cx, int cz, vec4 q, bool open) {
   vec2 sum = vec2(0.0);
   float count = 0.0;
   for (int i = 0; i < 4; ++i) {
-    const vec2 f = flowNear(tid, cx - (i & 1), cz - (i >> 1), refY);
+    if (q[i] == kNone) continue;
+    const vec2 f = flowNear(tid, cx - 1 + (i & 1), cz - 1 + (i >> 1), q[i]);
     if (f.x > 1e8) continue;
     sum += f;
     count += 1.0;
@@ -447,17 +492,21 @@ void meshTile(int tid) {
   columnRay(key, float(lx) + 0.5, float(lz) + 0.5, datumC, upC);
 
   if (blockOwner) {
-    const float hC = sSurf[lane];
     const int b = int(block);
+    vec4 q4[4];
     vec3 p[4];
     vec3 n[4];
     const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
     for (int i = 0; i < 4; ++i) {
       const int cx = lx + corner[i].x * b, cz = lz + corner[i].y * b;
-      const float a = sampleSurf(tid, cx - 1, cz - 1, hC, hC), bb = sampleSurf(tid, cx, cz - 1, hC, hC);
-      const float c = sampleSurf(tid, cx - 1, cz, hC, hC), d = sampleSurf(tid, cx, cz, hC, hC);
-      p[i] = worldPos(key, float(cx), float(cz), 0.25 * (a + bb + c + d));
-      n[i] = cornerNormal(key, float(cx), float(cz), a, bb, c, d);
+      // From the block's own column there.
+      const int ox = cx - corner[i].x, oz = cz - corner[i].y;
+      const ivec2 s = 2 * corner[i] - 1;
+      const float own = sSurf[oz * kSide + ox];
+      q4[i] = cornerSheets(tid, ox, oz, corner[i], own, sampleSurf(tid, ox + s.x, oz, own),
+                           sampleSurf(tid, ox, oz + s.y, own));
+      p[i] = worldPos(key, float(cx), float(cz), cornerHeight(q4[i]));
+      n[i] = cornerNormal(key, float(cx), float(cz), cornerFilled(q4[i]));
     }
     vec3 datumB, upB;
     columnRay(key, float(lx) + 0.5 * float(b), float(lz) + 0.5 * float(b), datumB, upB);
@@ -465,7 +514,7 @@ void meshTile(int tid) {
     const uint v = sBaseV + q * 4u;
     for (int i = 0; i < 4; ++i) {
       putVertex(v + uint(i), p[i], n[i]);
-      putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x * b, lz + corner[i].y * b, hC, sOpen[lane] != 0u));
+      putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x * b, lz + corner[i].y * b, q4[i], sOpen[lane] != 0u));
     }
     putQuad(sBaseI + q * 6u, v, ccw);
     ++q;
@@ -474,11 +523,10 @@ void meshTile(int tid) {
   for (uint k = 0u; k < kMaxLayers && !coarse; ++k) {
     float hC;
     if (!surfaceQuad(tid, col, k, area, hC)) continue;
-    // s[dz + 1][dx + 1]: this sheet's surface in the 3x3 columns around.
-    float s[3][3];
-    for (int dz = -1; dz <= 1; ++dz)
-      for (int dx = -1; dx <= 1; ++dx)
-        s[dz + 1][dx + 1] = (dx == 0 && dz == 0) ? hC : sampleSurf(tid, lx + dx, lz + dz, hC, hC);
+    const vec2 beside[2] = vec2[2]( // -u, -v; +u, +v
+        vec2(sampleSurf(tid, lx - 1, lz, hC), sampleSurf(tid, lx, lz - 1, hC)),
+        vec2(sampleSurf(tid, lx + 1, lz, hC), sampleSurf(tid, lx, lz + 1, hC)));
+    vec4 q4[4];
     const float padXm = isRockWall(tid, lx - 1, lz, hC) ? 0.35 : 0.0;
     const float padXp = isRockWall(tid, lx + 1, lz, hC) ? 0.35 : 0.0;
     const float padZm = isRockWall(tid, lx, lz - 1, hC) ? 0.35 : 0.0;
@@ -489,29 +537,18 @@ void meshTile(int tid) {
     const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
     for (int i = 0; i < 4; ++i) {
       const int cx = corner[i].x, cz = corner[i].y;
-      const float a = s[cz][cx], b = s[cz][cx + 1], c = s[cz + 1][cx], d = s[cz + 1][cx + 1];
-      const float y = 0.25 * (a + b + c + d);
+      q4[i] = cornerSheets(tid, lx, lz, corner[i], hC, beside[cx].x, beside[cz].y);
+      const float y = cornerHeight(q4[i]);
       const float ux = float(lx + cx) + (cx == 0 ? -padXm : padXp);
       const float uz = float(lz + cz) + (cz == 0 ? -padZm : padZp);
       p[i] = worldPos(key, ux, uz, y);
-      // Normal from the corner's four columns, in the surface's tangent frame.
-      const vec3 cu0 = worldPos(key, float(lx + cx) - 0.5, float(lz + cz), 0.0);
-      const vec3 cu1 = worldPos(key, float(lx + cx) + 0.5, float(lz + cz), 0.0);
-      const vec3 cv0 = worldPos(key, float(lx + cx), float(lz + cz) - 0.5, 0.0);
-      const vec3 cv1 = worldPos(key, float(lx + cx), float(lz + cz) + 0.5, 0.0);
-      const float lu = max(length(cu1 - cu0), 1e-6), lv = max(length(cv1 - cv0), 1e-6);
-      const float dhdu = ((b + d) - (a + c)) / (2.0 * lu);
-      const float dhdv = ((c + d) - (a + b)) / (2.0 * lv);
-      vec3 up;
-      vec3 datum;
-      columnRay(key, float(lx + cx), float(lz + cz), datum, up);
-      n[i] = normalize(up - ((cu1 - cu0) / lu) * dhdu - ((cv1 - cv0) / lv) * dhdv);
+      n[i] = cornerNormal(key, float(lx + cx), float(lz + cz), cornerFilled(q4[i]));
     }
     const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upC) >= 0.0;
     const uint v = sBaseV + q * 4u;
     for (int i = 0; i < 4; ++i) {
       putVertex(v + uint(i), p[i], n[i]);
-      putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x, lz + corner[i].y, hC,
+      putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x, lz + corner[i].y, q4[i],
                                         layerGeo[layerIndex(tid, col, k)].y >= kSkyCeil));
     }
     putQuad(sBaseI + q * 6u, v, ccw);
@@ -553,10 +590,14 @@ void meshTile(int tid) {
 // the cell is the spacing times 2^shift. Planet: the cube-face cell of each
 // candidate cell's centre direction, which every invocation computes alike.
 const float kNoWater = -3.4028234e38;
+// In a floor's place: no sheet, but dry ground under the open sky, at the
+// surface's height. No water is ever above such a floor. flood.frag asks
+// where the ground stands between the eye and running water.
+const float kDryGround = 3e38;
 
 void mapValues(int tid, int col, float area, float lift, out vec4 vals) {
   vals = vec4(kNoWater);
-  float best0 = kNoWater, best1 = kNoWater;
+  float best0 = kNoWater, best1 = kNoWater, ground = kNoWater;
   for (uint k = 0u; k < kMaxLayers; ++k) {
     const uint li = layerIndex(tid, col, k);
     const vec4 g = layerGeo[li];
@@ -564,7 +605,10 @@ void mapValues(int tid, int col, float area, float lift, out vec4 vals) {
     if ((fl & kLayerValid) == 0u) break;
     if ((fl & kLayerBoundary) != 0u) continue;
     const float depth = u64ToFloat(layerState[li].xy) * quantum / area;
-    if (depth <= 0.005) continue;
+    if (depth <= 0.005) {
+      if (g.y >= kSkyCeil) ground = g.x + lift;
+      continue;
+    }
     const float f = g.x + lift;
     const float s = min(g.x + depth, g.y) + lift;
     if (f > best0) {
@@ -577,6 +621,9 @@ void mapValues(int tid, int col, float area, float lift, out vec4 vals) {
       vals.zw = vec2(f, s);
     }
   }
+  if (ground == kNoWater) return;
+  if (best0 == kNoWater) vals.xy = vec2(kDryGround, ground);
+  else if (best1 == kNoWater) vals.zw = vec2(kDryGround, ground);
 }
 
 void putMap(int ix, int iz, vec4 vals) {

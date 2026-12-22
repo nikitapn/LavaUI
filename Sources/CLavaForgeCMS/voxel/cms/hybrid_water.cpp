@@ -610,7 +610,9 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
     swe_->forEachTile([&](u32, const LayeredFlow::MeshTileView& v) { tiles.push_back(v); }, false);
 
     const bool planet = swe_->isPlanet();
-    const auto sampleSurf = [&](u32 tid, i32 lx, i32 lz, float refY, float fallback) -> float {
+    constexpr float kNone = -1e30f, kSteepest = 3.0f; // as layered_mesh.comp
+    const auto sampleSurf = [&](u32 tid, i32 lx, i32 lz, float refY) -> float {
+      if (refY == kNone) return kNone;
       if (lx < 0) {
         tid = tiles[tid].near[1];
         lx = LayeredFlow::kTileSide - 1;
@@ -618,7 +620,7 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
         tid = tiles[tid].near[0];
         lx = 0;
       }
-      if (tid == LayeredFlow::kNone) return fallback;
+      if (tid == LayeredFlow::kNone) return kNone;
       if (lz < 0) {
         tid = tiles[tid].near[3];
         lz = LayeredFlow::kTileSide - 1;
@@ -626,13 +628,13 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
         tid = tiles[tid].near[2];
         lz = 0;
       }
-      if (tid == LayeredFlow::kNone) return fallback;
+      if (tid == LayeredFlow::kNone) return kNone;
       const auto& v = tiles[tid];
-      if (!v.hasWater && !v.hasBoundary) return fallback;
+      if (!v.hasWater && !v.hasBoundary) return kNone;
       const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
       const double area = double((*v.area)[c]);
-      float best = fallback;
-      float bestDist = 2.0f;
+      float best = kNone;
+      float bestDist = kSteepest * float(v.spacing);
       for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
         const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
         if (!(L.flags & LayeredFlow::kLayerValid)) continue;
@@ -646,6 +648,21 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
         }
       }
       return best;
+    };
+
+    // A corner's height: the mean of the sheets around it, as layered_mesh.comp's
+    // cornerSheets finds them, the same from each of its four columns.
+    const auto cornerHeight = [&](u32 tid, i32 lx, i32 lz, i32 sx, i32 sz, float own, float eu, float ev) {
+      const float far = sampleSurf(tid, lx + sx, lz + sz, eu != kNone ? eu : ev);
+      if (eu == kNone) eu = sampleSurf(tid, lx + sx, lz, far);
+      if (ev == kNone) ev = sampleSurf(tid, lx, lz + sz, far);
+      // Summed in the grid's order, so that rounding agrees too.
+      const float q[4] = {sz > 0 ? (sx > 0 ? own : eu) : (sx > 0 ? ev : far), sz > 0 ? (sx > 0 ? eu : own) : (sx > 0 ? far : ev),
+                          sz > 0 ? (sx > 0 ? ev : far) : (sx > 0 ? own : eu), sz > 0 ? (sx > 0 ? far : ev) : (sx > 0 ? eu : own)};
+      float sum = 0, count = 0;
+      for (const float v : q)
+        if (v != kNone) sum += v, count += 1;
+      return sum / count;
     };
 
     const auto isRockWall = [&](u32 tid, i32 lx, i32 lz, float refSurf) -> bool {
@@ -798,15 +815,14 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
             if ((L.flags & LayeredFlow::kLayerRoofed) && surf >= L.ceilY - 0.02f) continue;
 
             const float hC = surf;
-            const float hXm = sampleSurf(tid, lx - 1, lz, hC, hC);
-            const float hXp = sampleSurf(tid, lx + 1, lz, hC, hC);
-            const float hZm = sampleSurf(tid, lx, lz - 1, hC, hC);
-            const float hZp = sampleSurf(tid, lx, lz + 1, hC, hC);
-
-            const float y00 = 0.25f * (hC + hXm + hZm + sampleSurf(tid, lx - 1, lz - 1, hC, hC));
-            const float y10 = 0.25f * (hC + hXp + hZm + sampleSurf(tid, lx + 1, lz - 1, hC, hC));
-            const float y01 = 0.25f * (hC + hXm + hZp + sampleSurf(tid, lx - 1, lz + 1, hC, hC));
-            const float y11 = 0.25f * (hC + hXp + hZp + sampleSurf(tid, lx + 1, lz + 1, hC, hC));
+            const float eXm = sampleSurf(tid, lx - 1, lz, hC), eXp = sampleSurf(tid, lx + 1, lz, hC);
+            const float eZm = sampleSurf(tid, lx, lz - 1, hC), eZp = sampleSurf(tid, lx, lz + 1, hC);
+            const float y00 = cornerHeight(tid, lx, lz, -1, -1, hC, eXm, eZm);
+            const float y10 = cornerHeight(tid, lx, lz, 1, -1, hC, eXp, eZm);
+            const float y01 = cornerHeight(tid, lx, lz, -1, 1, hC, eXm, eZp);
+            const float y11 = cornerHeight(tid, lx, lz, 1, 1, hC, eXp, eZp);
+            const auto orOwn = [&](float e) { return e != kNone ? e : hC; };
+            const float hXm = orOwn(eXm), hXp = orOwn(eXp), hZm = orOwn(eZm), hZp = orOwn(eZp);
 
             // Extrapolate water quad slightly (0.35 cells) into adjacent solid rock walls
             // so the terrain depth buffer clips crisp, gap-free shorelines.
@@ -1225,13 +1241,17 @@ i64 floorDiv(i64 a, i64 b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 template <class Layers>
 void columnMapValues(const Layers& layers, u32 c, double area, double lift, float out[4]) {
   out[0] = out[1] = out[2] = out[3] = -std::numeric_limits<float>::max();
-  float best[2] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
+  constexpr float none = -std::numeric_limits<float>::max();
+  float best[2] = {none, none}, ground = none;
   for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
     const auto& L = layers[c * LayeredFlow::kMaxLayers + k];
     if (!(L.flags & LayeredFlow::kLayerValid)) break;
     if (L.flags & LayeredFlow::kLayerBoundary) continue;
     const double depth = double(L.waterQ) * LayeredFlow::kQuantum / area;
-    if (depth <= 0.005) continue;
+    if (depth <= 0.005) {
+      if (L.ceilY >= LayeredFlow::kSkyCeil) ground = float(double(L.floorY) + lift);
+      continue;
+    }
     const float floor = float(double(L.floorY) + lift);
     const float surf = float(std::min(double(L.floorY) + depth, double(L.ceilY)) + lift);
     if (floor > best[0]) {
@@ -1241,6 +1261,10 @@ void columnMapValues(const Layers& layers, u32 c, double area, double lift, floa
       best[1] = floor, out[2] = floor, out[3] = surf;
     }
   }
+  // Dry ground under the open sky (layered_mesh.comp's kDryGround).
+  if (ground == none) return;
+  if (best[0] == none) out[0] = 3e38f, out[1] = ground;
+  else if (best[1] == none) out[2] = 3e38f, out[3] = ground;
 }
 
 } // namespace

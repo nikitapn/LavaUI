@@ -106,8 +106,13 @@ void main() {
   // Along the surface: the level velocity, falling or rising with it.
   // Not a cave's stream, which would show through its roof, nor a flat
   // volume's, whose ground is not drawn coarser.
-  if (floodOpen(vUv) && !oceanFlat())
-    gl_FragDepth = min(gl_FragDepth, streamDepth(length(hit - pc.eye.xyz), running));
+  // And no further than the ground lets the eye see: a dam's pool showed
+  // through the dam.
+  if (floodOpen(vUv) && !oceanFlat()) {
+    float dist = length(hit - pc.eye.xyz);
+    vec3 toEye = normalize(floodEye.xyz - vLocal) * (streamPull(dist) / oceanMap.w);
+    gl_FragDepth = min(gl_FragDepth, streamDepth(dist, running * floodMapClear(vLocal, toEye)));
+  }
   vec3 normal = normalize(vNormal), up = oceanUpLocal(vLocal);
   vec3 velocity = level - up * (dot(level, normal) / max(dot(up, normal), 0.2));
   // A drop within one row of cells is as steep as the row is short: uncapped,
