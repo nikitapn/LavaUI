@@ -3200,6 +3200,7 @@ void lf_cms_flood_set_pipes(LFCmsFlood *flood,
     e.pumpEnabled = edges[i].pump_enabled != 0;
     e.pumpMaxHead = edges[i].pump_max_head;
     e.pumpMaxFlow = edges[i].pump_max_flow;
+    e.share = edges[i].share;
     es.push_back(e);
   }
   flood->pipes->setTopology(std::move(ns), std::move(es));
@@ -3214,6 +3215,19 @@ void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt) {
     return vol ? vol->field.sample(p) : float(p.y);
   };
   flood->pipes->step(dt, *flood->hybrid, dens, hs.planet, hs.planetRadius);
+}
+
+uint32_t lf_cms_flood_turbines(const LFCmsFlood *flood, LFCmsTurbine *out, uint32_t max) {
+  if (!flood) return 0;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return 0;
+  uint32_t n = 0;
+  for (const auto& e : flood->pipes->edges()) {
+    if (e.kind != cms::PipeNetwork::EdgeKind::Turbine) continue;
+    if (out && n < max) out[n] = {e.id, float(e.flowM3s), float(e.headM)};
+    ++n;
+  }
+  return n;
 }
 
 void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats) {

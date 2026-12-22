@@ -46,6 +46,12 @@ void PipeNetwork::setTopology(std::vector<Node> nodes, std::vector<Edge> edges) 
       n.head = n.elev;
     }
   }
+  // A turbine keeps turning while something else is built.
+  for (auto& e : edges) {
+    if (e.kind != EdgeKind::Turbine) continue;
+    for (const auto& was : edges_)
+      if (was.id == e.id && was.kind == e.kind) e.flowM3s = was.flowM3s, e.headM = was.headM;
+  }
   nodes_ = std::move(nodes);
   edges_ = std::move(edges);
   streams_.clear();
@@ -90,6 +96,7 @@ double PipeNetwork::edgeResistance(const Edge& e) const {
 }
 
 double PipeNetwork::edgeFlow(const Edge& e, double hU, double hV) const {
+  if (e.kind == EdgeKind::Turbine) return 0.0;
   if (e.kind == EdgeKind::Valve && e.openFraction <= 1e-4) return 0.0;
 
   if (e.kind == EdgeKind::Pump && e.pumpEnabled && e.pumpMaxHead > 0.0 && e.pumpMaxFlow > 1e-6) {
@@ -118,6 +125,7 @@ double PipeNetwork::edgeFlow(const Edge& e, double hU, double hV) const {
 }
 
 double PipeNetwork::edgeConductance(const Edge& e, double dH) const {
+  if (e.kind == EdgeKind::Turbine) return 0.0;
   if (e.kind == EdgeKind::Valve && e.openFraction <= 1e-4) return 0.0;
   const double R = edgeResistance(e);
   const double rLin = 0.05 * R;
@@ -187,9 +195,50 @@ void PipeNetwork::traceBallisticStream(const Node& outlet, double flowM3s,
   out.active = out.points.size() >= 2;
 }
 
+void PipeNetwork::stepTurbines(double dt, HybridWater& water, bool planet, double planetRadius) {
+  std::vector<vec3> ends;
+  for (const auto& e : edges_)
+    if (e.kind == EdgeKind::Turbine && e.u < nodes_.size() && e.v < nodes_.size())
+      ends.push_back(nodes_[e.u].pos), ends.push_back(nodes_[e.v].pos);
+  if (ends.empty()) return;
+  water.swe().syncTilesUnder(ends);
+  for (auto& e : edges_) {
+    if (e.kind != EdgeKind::Turbine || e.u >= nodes_.size() || e.v >= nodes_.size()) continue;
+    const Node &in = nodes_[e.u], &out = nodes_[e.v];
+    const double bore = std::max(0.1, in.nozzleDiameter), area = 0.25 * kPi * bore * bore * e.share;
+    double above = -1e30, below = -1e30;
+    u64 avail = 0, unused = 0;
+    bool lake = false;
+    water.swe().ensurePipeIntakeTile3D(in.pos);
+    const bool wet = water.swe().queryWaterSurface3D(in.pos, above, avail, lake) && avail > 0;
+    if (!water.swe().queryWaterSurface3D(out.pos, below, unused, lake)) below = -1e30;
+    // Into the open it falls from the middle of the bore.
+    below = std::max(below, computeElevation(out.pos, planet, planetRadius));
+    e.headM = wet ? std::max(0.0, above - below) : 0.0;
+    // It shuts itself as the water falls to the top of the bore, before it
+    // draws air. That also settles it on a river: it passes what comes and
+    // holds the level, instead of emptying the pool and stopping.
+    const double top = computeElevation(in.pos, planet, planetRadius) + 0.5 * bore;
+    const double cover = std::clamp((above - top) / 0.35, 0.0, 1.0);
+    const double target = wet && e.pumpEnabled
+        ? kTurbinePassage * area * cover * std::sqrt(2.0 * kGravity * e.headM) : 0.0;
+    // Tonnes of water do not start or stop at once.
+    e.flowM3s += (target - e.flowM3s) * (1.0 - std::exp(-dt / 0.8));
+    if (target <= 0.0 && e.flowM3s < 1e-3) e.flowM3s = 0.0;
+    const u64 taken = wet ? water.swe().withdrawToPipe3D(in.pos, u64(e.flowM3s * dt / kQuantum)) : 0;
+    e.flowM3s = double(taken) * kQuantum / dt;
+    if (taken) water.swe().depositFromMpm3D(out.pos, out.nozzleDir * float(e.flowM3s / area), taken);
+  }
+}
+
 void PipeNetwork::step(double dt, HybridWater& water, const DensityFn& density,
                        bool planet, double planetRadius) {
   if (dt <= 0.0 || nodes_.empty() || edges_.empty()) {
+    streams_.clear();
+    return;
+  }
+  stepTurbines(dt, water, planet, planetRadius);
+  if (std::all_of(edges_.begin(), edges_.end(), [](const Edge& e) { return e.kind == EdgeKind::Turbine; })) {
     streams_.clear();
     return;
   }
@@ -298,6 +347,7 @@ void PipeNetwork::step(double dt, HybridWater& water, const DensityFn& density,
   // 3. Evaluate final edge flows and compute net boundary demand at each Intake, Outlet, and Tank.
   std::vector<double> nodeNetOutM3s(N, 0.0); // positive = water leaving network into world/tank
   for (auto& e : edges_) {
+    if (e.kind == EdgeKind::Turbine) continue;
     if (e.u >= N || e.v >= N) { e.flowM3s = 0.0; continue; }
     e.flowM3s = edgeFlow(e, nodes_[e.u].head, nodes_[e.v].head);
     nodeNetOutM3s[e.u] -= e.flowM3s;
@@ -351,7 +401,8 @@ void PipeNetwork::step(double dt, HybridWater& water, const DensityFn& density,
   if (transferQ == 0) {
     // No net water transferred this tick; zero reported edge flows if dry.
     if (totalSupplyQ == 0) {
-      for (auto& e : edges_) e.flowM3s = 0.0;
+      for (auto& e : edges_)
+        if (e.kind != EdgeKind::Turbine) e.flowM3s = 0.0;
     }
     return;
   }

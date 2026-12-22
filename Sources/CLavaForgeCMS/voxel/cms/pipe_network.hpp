@@ -29,6 +29,10 @@ public:
     Pipe = 0,
     Valve = 1,
     Pump = 2,
+    // Through a dam, from the Intake `u` to the Outlet `v`, whose
+    // nozzleDiameter is the bore's. Not part of the pipes' pressures: it has
+    // open water at both ends, and as much of it as its head pushes.
+    Turbine = 3,
   };
 
   struct Node {
@@ -68,6 +72,10 @@ public:
     double   pumpMaxFlow = 1.5;   // Free-delivery flow Q_max (m^3/s)
     // Live solved flow (m^3/s, positive from u -> v)
     double   flowM3s = 0.0;
+    // Turbine only: between the water levels (m), and the share of the bore
+    // this edge has, as one is drawn from several columns.
+    double   headM = 0.0;
+    double   share = 1.0;
   };
 
   // Visual ballistic water stream emitted from an open-air Outlet node.
@@ -116,7 +124,13 @@ public:
   const std::vector<BallisticStream>& streams() const { return streams_; }
   Stats stats() const;
 
+  // What a turbine passes of the free fall through its bore: the rest of the
+  // section is blades, and the wake behind them.
+  static constexpr double kTurbinePassage = 0.4;
+
 private:
+  void stepTurbines(double dt, HybridWater& water, bool planet, double planetRadius);
+
   std::vector<Node> nodes_;
   std::vector<Edge> edges_;
   std::vector<BallisticStream> streams_;

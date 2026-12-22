@@ -19,7 +19,7 @@ final class Engine: @unchecked Sendable {
     /// CPU mesh data survives Vulkan device replacement, including imported assets.
     var meshes = MeshLibrary()
     var meshHandles: [Int32: UInt32] = [:]
-    private var meshData: [Int32: MeshData] = [:]
+    private(set) var meshData: [Int32: MeshData] = [:]
     let cubeMesh: Int32
     let sphereMesh: Int32
     let planeMesh: Int32
@@ -972,9 +972,20 @@ final class Engine: @unchecked Sendable {
     /// The gate under the cursor in Operate mode, and the one being dragged.
     var buildGateHover: ConstructPartHit?
     var gateDrag: (hit: ConstructPartHit, opening: Float, height: Double, before: Authoring)?
-    var buildPartMeshIDs: [String: Int32] = [:]
+    var buildPartPieces: [String: [PartPiece]] = [:]
+    var pipesTold: (volumes: [Int32: OpaquePointer], constructs: [Construct]) = ([:], [])
+    /// The electricity (PowerController), and the turbines' rotors: how far
+    /// round each is, and how fast it turns, in radians.
+    var power = PowerState()
+    var powerWait = 0.0
+    var turbines: [PartRef: (flow: Double, head: Double)] = [:]
+    var rotorAt: [PartRef: (angle: Double, speed: Double)] = [:]
+    /// The Cable mode: the part a cable starts at, and the one it would go to.
+    var cableFrom: PartRef?
+    var cableHover: PartRef?
+    var cableMesh: Int32?
     var buildActive = false
-    /// 0 = Place, 1 = Route, 2 = Delete, 3 = Operate gates.
+    /// 0 = Place, 1 = Route, 2 = Delete, 3 = Operate, 4 = Cable.
     var buildMode: UInt8 = 0
     var buildPartId: String = "pipe.straight.4"
     var buildSnapCells: UInt8 = 1
@@ -2211,6 +2222,7 @@ final class Engine: @unchecked Sendable {
             }
         }
         playing.constructs = authored.constructs
+        playing.cables = authored.cables
         scene = playing
         syncConstructPipesToFloods()
         func bindings(_ s: Scene) -> [Int32: ScriptBinding] {
@@ -2725,7 +2737,11 @@ final class Engine: @unchecked Sendable {
             waterStoredM3: waterStoredM3,
             waterMaxSpeed: waterMaxSpeed,
             waterCoarseBricks: waterCoarseBricks,
-            waterKibPerCell: waterKibPerCell
+            waterKibPerCell: waterKibPerCell,
+            powerActive: !turbines.isEmpty,
+            powerMadeKw: power.madeWatts / 1000,
+            powerUsedKw: power.usedWatts / 1000,
+            turbineFlow: Float(turbines.values.reduce(0) { $0 + $1.flow })
         )
         outbox.sendUnreliable { $0.perfStats(stats: msg) }
     }
@@ -3224,6 +3240,7 @@ final class Engine: @unchecked Sendable {
             playing.adopt(node)
         }
         playing.constructs = authored.constructs
+        playing.cables = authored.cables
         scene = playing
         syncConstructPipesToFloods()
         scripts.bind(scene)
@@ -3336,6 +3353,7 @@ final class Engine: @unchecked Sendable {
             stepFloods(delta: paused ? 0 : delta)
             if floods.values.contains(where: { !$0.sleeping }) { dirty = true }
         }
+        if !paused { advancePower(delta) }
         if !paused {
             time += delta
             // Drive flow even if the camera is in orbit. Publish at most
@@ -3767,7 +3785,8 @@ final class Engine: @unchecked Sendable {
         } else {
             lf_renderer_set_ocean(renderer, nil)
         }
-        let lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
+        var lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
+        appendLampLights(relative: relative, origin: origin, into: &lights)
         lights.withUnsafeBufferPointer { buf in
             lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))
         }

@@ -1260,6 +1260,8 @@ if haveNprpc {
                                                        condition: .when(platforms: [.linux])),
                                                .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),
                                                .product(name: "NPRPC", package: "nprpc_swift")],
+                                // The build parts' models (tools/forge-parts).
+                                resources: [.copy("Resources/Parts")],
                                 swiftSettings: interopCxx
                                     + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])),
         // LavaClient for the process's one NPRPC runtime, which the viewport

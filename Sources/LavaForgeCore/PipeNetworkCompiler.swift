@@ -22,7 +22,7 @@ public struct CompiledPipeNetwork: Equatable, Sendable {
         public var id: UInt32
         public var u: UInt32
         public var v: UInt32
-        /// 0 = Pipe, 1 = Valve, 2 = Pump
+        /// 0 = Pipe, 1 = Valve, 2 = Pump, 3 = Turbine
         public var kind: UInt8
         public var length: Double
         public var diameter: Double
@@ -33,6 +33,8 @@ public struct CompiledPipeNetwork: Equatable, Sendable {
         public var pumpEnabled: Bool
         public var pumpMaxHead: Double
         public var pumpMaxFlow: Double
+        /// Turbine: how much of its bore this edge is.
+        public var share: Double = 1
     }
 
     public var nodes: [Node]
@@ -45,6 +47,11 @@ public struct CompiledPipeNetwork: Equatable, Sendable {
 /// unified 1D `CompiledPipeNetwork` by fusing face-to-face water ports via union-find.
 public enum PipeNetworkCompiler {
     private static let kQuantum: Double = 1.0 / 65536.0
+
+    /// The edge ids of a turbine's two halves.
+    public static func turbineEdge(_ construct: UInt32, _ part: UInt32, _ lane: Int) -> UInt32 {
+        ((construct << 16) ^ part) | (lane == 0 ? 0 : 0x4000_0000)
+    }
 
     public static func compile(
         constructs: [Construct],
@@ -149,6 +156,32 @@ public enum PipeNetworkCompiler {
             let cs = Double(construct.cellSize)
             for part in construct.parts {
                 guard let def = catalog[part.partId], let hyd = def.hydraulic else { continue }
+                if case .turbine(let bore, let height, let depth) = hyd {
+                    // From two columns of water, half the bore each, and far
+                    // enough out that both are clear of the dam's.
+                    let out = Double(depth) / 2 + 0.75
+                    let d = construct.rotateToHost(part.rot.rotate(SIMD3<Double>(0, 0, 1)))
+                    for lane in 0..<2 {
+                        let first = UInt32(nodes.count)
+                        for (kind, z) in [(UInt8(2), -out), (3, out)] {
+                            let p = construct.hostPoint(of: part, def, SIMD3(lane == 0 ? -0.5 : 0.5, Double(height), z))
+                            nodes.append(CompiledPipeNetwork.Node(
+                                id: turbineEdge(construct.id, part.id, lane), kind: kind,
+                                pos: Vec3(Float(p.x), Float(p.y), Float(p.z)),
+                                nozzleDir: Vec3(Float(d.x), Float(d.y), Float(d.z)),
+                                tankArea: 1.0, tankBaseElev: 0, tankTopElev: 0,
+                                capQuanta: 0, nozzleDiameter: Double(bore)
+                            ))
+                        }
+                        edges.append(CompiledPipeNetwork.Edge(
+                            id: turbineEdge(construct.id, part.id, lane), u: first, v: first + 1, kind: 3,
+                            length: Double(depth), diameter: Double(bore), roughness: 0, minorLossK: 0,
+                            openFraction: 1.0, checkValve: true,
+                            pumpEnabled: part.state?.enabled ?? true, pumpMaxHead: 0, pumpMaxFlow: 0, share: 0.5
+                        ))
+                    }
+                    continue
+                }
                 let waterPorts = construct.resolvedPorts(of: part, catalog: catalog).filter { $0.kind == .water }
                 guard !waterPorts.isEmpty else { continue }
 
@@ -261,6 +294,7 @@ public enum PipeNetworkCompiler {
                     nodes[Int(idx)].tankArea = Double(capacityM3) / height
                     nodes[Int(idx)].capQuanta = UInt64((Double(capacityM3) / kQuantum).rounded())
 
+                case .turbine: break // above
                 case .junction:
                     _ = nodeIndex(for: PortEndpoint(constructId: construct.id, partId: part.id, portId: waterPorts[0].portId))
                 }

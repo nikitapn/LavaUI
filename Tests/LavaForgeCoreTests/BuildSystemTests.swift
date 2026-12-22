@@ -52,7 +52,7 @@ final class BuildSystemTests: XCTestCase {
 
     func testBuiltInCatalogAndProceduralMeshesAreValid() {
         let catalog = PartCatalog.default
-        XCTAssertEqual(catalog.allParts.count, 17)
+        XCTAssertEqual(catalog.allParts.count, 20)
 
         for part in catalog.allParts {
             XCTAssertFalse(part.footprint.isEmpty, "Empty footprint for \(part.id)")
@@ -63,6 +63,8 @@ final class BuildSystemTests: XCTestCase {
                 }
                 XCTAssertTrue(mesh.isValid, "Invalid mesh for \(key)")
                 XCTAssertNotNil(mesh.bounds, "Empty bounds for \(key)")
+            } else if case .model = part.mesh {
+                XCTAssertNotNil(part.power) // PowerGridTests reads the files
             } else {
                 XCTFail("Expected procedural mesh for built-in part \(part.id)")
             }

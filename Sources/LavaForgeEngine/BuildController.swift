@@ -4,45 +4,92 @@ import Foundation
 import LavaForgeCore
 import LavaForgeMath
 
+/// One mesh of a build part, and how it moves.
+struct PartPiece {
+    enum Motion: Equatable {
+        case none
+        /// Slides up the part's +Y by the opening times this many metres.
+        case panel(Float)
+        /// Turns about its own Z.
+        case rotor
+        /// Shines with the power the part gets.
+        case glow
+    }
+
+    var mesh: Int32
+    /// Its place in the part's frame.
+    var local: Mat4
+    var motion: Motion
+    var color: [Float]
+    var metallic: Float
+    var roughness: Float
+}
+
 // MARK: - Build Mode Controller (Engine Extension)
 
 extension Engine {
-    /// Lazily upload and cache the GPU mesh handle for a catalog part.
-    func ensureBuildPartMeshHandle(_ partId: String) -> UInt32? {
-        guard let def = buildCatalog[partId] else { return nil }
-        return ensureBuildMeshHandle(partId, def.mesh)
-    }
-
-    private func ensureBuildMeshHandle(_ partId: String, _ mesh: PartMeshSource) -> UInt32? {
-        if let meshId = buildPartMeshIDs[partId], let handle = meshHandles[meshId] {
-            return handle
+    /// The meshes a part is drawn with, uploaded when first asked for.
+    func partPieces(_ def: PartDef) -> [PartPiece] {
+        if let known = buildPartPieces[def.id] { return known }
+        var pieces: [PartPiece] = []
+        func add(_ name: String, _ data: MeshData, at local: Mat4 = .identity, _ motion: PartPiece.Motion = .none,
+                 color: [Float], metallic: Float, roughness: Float) {
+            guard let mesh = try? addMesh("build:\(def.id)\(name)", data) else { return }
+            pieces.append(PartPiece(mesh: mesh, local: local, motion: motion, color: color, metallic: metallic, roughness: roughness))
         }
-        switch mesh {
-        case .procedural(let key):
-            guard let data = ProceduralPartMeshes.generate(key) else { return nil }
-            guard let meshId = try? addMesh("build:\(partId)", data) else { return nil }
-            buildPartMeshIDs[partId] = meshId
-            return meshHandles[meshId]
-        case .gltf(let path, let index):
-            let url = path.hasPrefix("/")
-                ? URL(fileURLWithPath: path)
-                : (sceneBaseDir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
-                    .appendingPathComponent("Parts", isDirectory: true)
-                    .appendingPathComponent(path)
-            guard let loaded = try? GLTFModel.load(contentsOf: url),
-                  index >= 0, index < loaded.meshes.count,
-                  let meshId = try? addMesh("build:\(partId)", loaded.meshes[index].data)
-            else { return nil }
-            buildPartMeshIDs[partId] = meshId
-            return meshHandles[meshId]
+        let parts = (sceneBaseDir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            .appendingPathComponent("Parts", isDirectory: true)
+        func addSource(_ name: String, _ source: PartMeshSource, _ motion: PartPiece.Motion, color: [Float], metallic: Float, roughness: Float) {
+            switch source {
+            case .procedural(let key):
+                guard let data = ProceduralPartMeshes.generate(key) else { return }
+                add(name, data, motion, color: color, metallic: metallic, roughness: roughness)
+            case .gltf(let path, let index):
+                let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : parts.appendingPathComponent(path)
+                guard let model = try? GLTFModel.load(contentsOf: url), model.meshes.indices.contains(index) else { return }
+                add(name, model.meshes[index].data, motion, color: color, metallic: metallic, roughness: roughness)
+            case .model(let file):
+                // The scene's own Parts folder first, so that a part can be
+                // given another look; then the ones that come with the engine.
+                let own = parts.appendingPathComponent(file)
+                guard let url = FileManager.default.fileExists(atPath: own.path) ? own
+                    : Bundle.module.url(forResource: file, withExtension: nil, subdirectory: "Parts") else {
+                    log("no model \(file) for \(def.displayName)")
+                    return
+                }
+                let model: GLTFModel
+                do { model = try GLTFModel.load(contentsOf: url) } catch {
+                    log("\(file): \(error)")
+                    return
+                }
+                let o = def.modelOrigin * kDefaultBuildCellSize
+                var worlds: [Mat4] = []
+                for node in model.nodes {
+                    let world = (node.parent >= 0 ? worlds[node.parent] : .translation(Vec3(o.x, o.y, o.z))) * node.transform.matrix
+                    worlds.append(world)
+                    guard let mesh = node.mesh.map({ model.meshes[$0] }) else { continue }
+                    let motion: PartPiece.Motion = node.name.hasPrefix("rotor") ? .rotor : node.name.hasPrefix("glow") ? .glow : .none
+                    add("/" + node.name, mesh.data, at: world, motion,
+                        color: [mesh.color.x, mesh.color.y, mesh.color.z, 1], metallic: mesh.metallic, roughness: mesh.roughness)
+                }
+            }
         }
+        addSource("", def.mesh, .none, color: def.defaultColor, metallic: def.metallic, roughness: def.roughness)
+        if let panel = def.panel {
+            addSource("#panel", panel.mesh, .panel(Float(panel.travel) * kDefaultBuildCellSize),
+                      color: panel.color, metallic: panel.metallic, roughness: panel.roughness)
+        }
+        buildPartPieces[def.id] = pieces
+        return pieces
     }
 
     func setBuildTool(active: Bool, mode: UInt8, partId: String,
                       snapCells: UInt8, rot: UInt8, portIndex: UInt8) {
         buildActive = active
-        buildMode = min(mode, 3)
+        buildMode = min(mode, 4)
         buildGateHover = nil
+        cableFrom = nil
+        cableHover = nil
         if !partId.isEmpty, buildCatalog[partId] != nil {
             buildPartId = partId
         }
@@ -63,6 +110,8 @@ extension Engine {
             buildPreview = nil
             buildDeleteHover = nil
             buildGateHover = nil
+            cableFrom = nil
+            cableHover = nil
             buildRouteStart = nil
             buildRoutePlan = nil
         }
@@ -102,7 +151,9 @@ extension Engine {
                 return (
                     hostNodeId: nodeId,
                     hostPoint: SIMD3<Double>(Double(hit.local.x), Double(hit.local.y), Double(hit.local.z)),
-                    isPlanet: voxel.isPlanet
+                    // `voxel.isPlanet` is any generated world, flat ones too,
+                    // where "up" is not away from the middle.
+                    isPlanet: cmsVolumes[nodeId].map { lf_cms_planet_radius($0.vol) > 0 } ?? voxel.isPlanet
                 )
             }
         }
@@ -174,11 +225,16 @@ extension Engine {
         buildDeleteHover = nil
         if buildMode == 3 {
             buildPreview = nil
-            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil ? nil : $0 }
+            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil && !isTurbine($0) ? nil : $0 }
             if hit != buildGateHover {
                 buildGateHover = hit
                 dirty = true
             }
+            return
+        }
+        if buildMode == 4 {
+            buildPreview = nil
+            hoverCable(buildPartHit(worldRay))
             return
         }
         let terrain = buildTerrainHit(x: x, y: y)
@@ -210,7 +266,16 @@ extension Engine {
             return
         }
 
+        if buildMode == 4 {
+            clickCable()
+            return
+        }
+
         if buildMode == 3 {
+            if let hit = buildGateHover, isTurbine(hit) {
+                toggleTurbine(PartRef(construct: hit.constructId, part: hit.partInstanceId))
+                return
+            }
             guard let hit = buildGateHover, let (construct, part, _) = gate(hit) else { return }
             gateDrag = (hit, construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
                         heightAtGate(hit, x: x, y: y) ?? 0, Authoring(scene: authored, selected: selected))
@@ -227,7 +292,9 @@ extension Engine {
             if let idx = authored.constructIndex(of: hit.constructId), authored.constructs[idx].parts.isEmpty {
                 authored.removeConstruct(hit.constructId)
             }
+            authored.pruneCables()
             scene.constructs = authored.constructs
+            scene.cables = authored.cables
             syncConstructPipesToFloods()
             history.record(
                 before: before,
@@ -282,128 +349,110 @@ extension Engine {
         into instances: inout [LFInstance]
     ) {
         let eye = relative ? origin : .zero
-        for construct in scene.constructs {
+        func placed(_ part: PlacedPart, in construct: Construct) -> Mat4 {
             let hostMat = construct.hostNodeId >= 0 ? (worldMatrix(of: construct.hostNodeId) ?? .identity) : .identity
-            let hostIsIdentity = construct.hostNodeId < 0 || hostMat == .identity
-            for part in construct.parts {
-                guard let def = buildCatalog[part.partId],
-                      let handle = ensureBuildPartMeshHandle(part.partId)
-                else { continue }
-                let model: Mat4
-                if hostIsIdentity {
-                    model = construct.partMatrixRelative(to: eye, part: part)
-                } else {
-                    let localModel = construct.partMatrixRelative(to: .zero, part: part)
-                    let full = hostMat * localModel
-                    model = relative ? full.relative(to: eye) : full
-                }
-                var inst = LFInstance()
-                let floats = model.floats
-                withUnsafeMutableBytes(of: &inst.model) { dst in
-                    floats.withUnsafeBytes { src in dst.copyMemory(from: src) }
-                }
-                let isDeleteTarget = buildActive && buildMode == 2
-                    && buildDeleteHover?.constructId == construct.id
-                    && buildDeleteHover?.partInstanceId == part.id
-                let col: [Float]
-                if isDeleteTarget {
-                    col = [0.95, 0.22, 0.18, 1.0]
-                } else if let custom = part.state?.color, custom.count == 4 {
-                    col = custom
-                } else {
-                    col = def.defaultColor
-                }
-                inst.color = (col[0], col[1], col[2], col[3])
-                inst.mesh = handle
-                inst.selected = isDeleteTarget ? 1 : 0
-                inst.emissive = isDeleteTarget ? 0.35 : 0
-                inst.metallic = def.metallic
-                inst.roughness = def.roughness
-                instances.append(inst)
+            if construct.hostNodeId < 0 || hostMat == .identity { return construct.partMatrixRelative(to: eye, part: part) }
+            let full = hostMat * construct.partMatrixRelative(to: .zero, part: part)
+            return relative ? full.relative(to: eye) : full
+        }
+        func add(_ piece: PartPiece, _ model: Mat4, _ change: (inout LFInstance) -> Void) {
+            guard let handle = meshHandles[piece.mesh] else { return }
+            var inst = LFInstance()
+            setModel(&inst, model)
+            inst.mesh = handle
+            inst.color = (piece.color[0], piece.color[1], piece.color[2], piece.color[3])
+            inst.metallic = piece.metallic
+            inst.roughness = piece.roughness
+            change(&inst)
+            instances.append(inst)
+        }
 
-                if let panel = def.panel, let mesh = ensureBuildMeshHandle(part.partId + "#panel", panel.mesh) {
-                    let at = gatesAt[construct.id]?[part.id] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0
-                    let raised = (model * Mat4.translation(Vec3(0, at * Float(panel.travel) * construct.cellSize, 0))).floats
-                    withUnsafeMutableBytes(of: &inst.model) { dst in
-                        raised.withUnsafeBytes { src in dst.copyMemory(from: src) }
+        for construct in scene.constructs {
+            for part in construct.parts {
+                guard let def = buildCatalog[part.partId] else { continue }
+                let ref = PartRef(construct: construct.id, part: part.id)
+                let base = placed(part, in: construct)
+                func isAt(_ hit: ConstructPartHit?, _ mode: UInt8) -> Bool {
+                    buildActive && buildMode == mode && hit?.constructId == construct.id && hit?.partInstanceId == part.id
+                }
+                let isDeleteTarget = isAt(buildDeleteHover, 2)
+                let isHeld = isAt(buildGateHover, 3) || (buildActive && buildMode == 4 && (cableFrom == ref || cableHover == ref))
+                for piece in partPieces(def) {
+                    var model = base * piece.local
+                    var shine: Float = 0
+                    switch piece.motion {
+                    case .none: break
+                    case .panel(let travel):
+                        let at = gatesAt[construct.id]?[part.id] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0
+                        model = base * Mat4.translation(Vec3(0, at * travel, 0)) * piece.local
+                    case .rotor: model = model * Mat4.rotationZ(Float(rotorAt[ref]?.angle ?? 0))
+                    case .glow: shine = lampGlow(ref)
                     }
-                    if !isDeleteTarget {
-                        let c = panel.color
-                        inst.color = (c[0], c[1], c[2], c[3])
+                    add(piece, model) { inst in
+                        if isDeleteTarget {
+                            inst.color = (0.95, 0.22, 0.18, 1.0)
+                            inst.selected = 1
+                            inst.emissive = 0.35
+                            return
+                        }
+                        if piece.motion == .none, let custom = part.state?.color, custom.count == 4 {
+                            inst.color = (custom[0], custom[1], custom[2], custom[3])
+                        }
+                        // Of a gate only its panel lights up, which is what moves.
+                        let shows: Bool = if case .panel = piece.motion { true } else { def.panel == nil }
+                        inst.emissive = max(shine, isHeld && shows ? 0.3 : 0)
                     }
-                    let isHeld = buildActive && buildMode == 3
-                        && buildGateHover?.constructId == construct.id && buildGateHover?.partInstanceId == part.id
-                    if isHeld { inst.emissive = 0.35 }
-                    inst.mesh = mesh
-                    inst.metallic = panel.metallic
-                    inst.roughness = panel.roughness
-                    instances.append(inst)
                 }
             }
         }
+        appendCables(eye: eye, relative: relative, into: &instances)
 
         // Translucent / highlighted ghost mesh preview while placing.
-        if buildActive, buildMode == 0, let preview = buildPreview,
-           let handle = ensureBuildPartMeshHandle(preview.partId) {
-            let pos = preview.hostPreviewCenter - eye
+        if buildActive, buildMode == 0, let preview = buildPreview, let def = buildCatalog[preview.partId] {
+            let hostId: Int32 = switch preview.anchor {
+            case .existingConstruct(let cid): scene.constructs.first { $0.id == cid }?.hostNodeId ?? -1
+            case .newConstruct(let id, _, _): id
+            }
+            let hostMat = hostId >= 0 ? (worldMatrix(of: hostId) ?? .identity) : .identity
             let q = (preview.hostConstructOrientation * preview.rot.quat).normalized
-            var model = Mat4.translation(Vec3(Float(pos.x), Float(pos.y), Float(pos.z))) * q.matrix
-            if case .existingConstruct(let cid) = preview.anchor,
-               let c = scene.constructs.first(where: { $0.id == cid }),
-               c.hostNodeId >= 0, let hostMat = worldMatrix(of: c.hostNodeId), hostMat != .identity {
-                let absPos = preview.hostPreviewCenter
-                let localM = Mat4.translation(Vec3(Float(absPos.x), Float(absPos.y), Float(absPos.z))) * q.matrix
-                let full = hostMat * localM
-                model = relative ? full.relative(to: eye) : full
-            } else if case .newConstruct(let hostId, _, _) = preview.anchor,
-                      hostId >= 0, let hostMat = worldMatrix(of: hostId), hostMat != .identity {
-                let absPos = preview.hostPreviewCenter
-                let localM = Mat4.translation(Vec3(Float(absPos.x), Float(absPos.y), Float(absPos.z))) * q.matrix
-                let full = hostMat * localM
-                model = relative ? full.relative(to: eye) : full
+            let pos = hostMat == .identity ? preview.hostPreviewCenter - eye : preview.hostPreviewCenter
+            var base = Mat4.translation(Vec3(Float(pos.x), Float(pos.y), Float(pos.z))) * q.matrix
+            if hostMat != .identity {
+                base = hostMat * base
+                if relative { base = base.relative(to: eye) }
             }
-            var inst = LFInstance()
-            let floats = model.floats
-            withUnsafeMutableBytes(of: &inst.model) { dst in
-                floats.withUnsafeBytes { src in dst.copyMemory(from: src) }
+            for piece in partPieces(def) {
+                add(piece, base * piece.local) { inst in
+                    inst.color = preview.isValid ? (0.25, 0.88, 0.52, 0.85) : (0.95, 0.25, 0.22, 0.85)
+                    inst.emissive = 0.25
+                    inst.metallic = 0.1
+                    inst.roughness = 0.5
+                }
             }
-            inst.color = preview.isValid ? (0.25, 0.88, 0.52, 0.85) : (0.95, 0.25, 0.22, 0.85)
-            inst.mesh = handle
-            inst.emissive = 0.25
-            inst.metallic = 0.1
-            inst.roughness = 0.5
-            instances.append(inst)
         }
 
         // Multi-segment ghost preview while Auto-Routing pipes.
         if buildActive, buildMode == 1, let plan = buildRoutePlan, plan.isValid,
            let construct = scene.constructs.first(where: { $0.id == plan.constructId }) {
-            let hostMat = construct.hostNodeId >= 0 ? (worldMatrix(of: construct.hostNodeId) ?? .identity) : .identity
-            let hostIsIdentity = construct.hostNodeId < 0 || hostMat == .identity
-            let allPlanned = plan.placements + plan.upgrades.flatMap(\.replacements)
-            for p in allPlanned {
-                guard let handle = ensureBuildPartMeshHandle(p.partId) else { continue }
-                let dummy = PlacedPart(id: 0, partId: p.partId, cell: p.cell, rot: p.rot)
-                let model: Mat4
-                if hostIsIdentity {
-                    model = construct.partMatrixRelative(to: eye, part: dummy)
-                } else {
-                    let localM = construct.partMatrixRelative(to: .zero, part: dummy)
-                    let full = hostMat * localM
-                    model = relative ? full.relative(to: eye) : full
+            for p in plan.placements + plan.upgrades.flatMap(\.replacements) {
+                guard let def = buildCatalog[p.partId] else { continue }
+                let base = placed(PlacedPart(id: 0, partId: p.partId, cell: p.cell, rot: p.rot), in: construct)
+                for piece in partPieces(def) {
+                    add(piece, base * piece.local) { inst in
+                        inst.color = (0.22, 0.85, 0.95, 0.85)
+                        inst.emissive = 0.28
+                        inst.metallic = 0.15
+                        inst.roughness = 0.45
+                    }
                 }
-                var inst = LFInstance()
-                let floats = model.floats
-                withUnsafeMutableBytes(of: &inst.model) { dst in
-                    floats.withUnsafeBytes { src in dst.copyMemory(from: src) }
-                }
-                inst.color = (0.22, 0.85, 0.95, 0.85)
-                inst.mesh = handle
-                inst.emissive = 0.28
-                inst.metallic = 0.15
-                inst.roughness = 0.45
-                instances.append(inst)
             }
+        }
+    }
+
+    func setModel(_ inst: inout LFInstance, _ model: Mat4) {
+        let floats = model.floats
+        withUnsafeMutableBytes(of: &inst.model) { dst in
+            floats.withUnsafeBytes { src in dst.copyMemory(from: src) }
         }
     }
 
@@ -749,6 +798,14 @@ extension Engine {
     func followStructures() {
         guard Self.hybridWater else { return }
         let gates = gatesInWater
+        // Pipes and turbines too: opening a scene or an agent's edit built
+        // them without anyone telling the water. (Not by `structuresTold`:
+        // a volume is told of its structures as it loads, before its flood.)
+        let volumes = cmsVolumes.filter { !$0.value.loadFailed }.mapValues(\.vol)
+        if pipesTold.volumes != volumes || pipesTold.constructs != scene.constructs {
+            pipesTold = (volumes, scene.constructs)
+            syncConstructPipesToFloods()
+        }
         for (id, entry) in cmsVolumes where !entry.loadFailed {
             guard structuresTold[id]?.vol != entry.vol || structuresTold[id]?.constructs != scene.constructs
                 || structuresTold[id]?.gates != gates else { continue }
@@ -828,7 +885,8 @@ extension Engine {
                     check_valve: e.checkValve ? 1 : 0,
                     pump_enabled: e.pumpEnabled ? 1 : 0,
                     pump_max_head: e.pumpMaxHead,
-                    pump_max_flow: e.pumpMaxFlow
+                    pump_max_flow: e.pumpMaxFlow,
+                    share: e.share
                 )
             }
             cNodes.withUnsafeBufferPointer { nb in

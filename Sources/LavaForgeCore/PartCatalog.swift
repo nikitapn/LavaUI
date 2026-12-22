@@ -53,7 +53,7 @@ public struct PartCatalog: Sendable {
     ]
     static let sluicePanel = CellBox(Cell3(2, 4, 1), Cell3(9, 11, 2))
 
-    /// The 17 built-in starter parts calibrated to the 0.25 m build grid.
+    /// The 20 built-in starter parts calibrated to the 0.25 m build grid.
     public static let builtInParts: [PartDef] = [
         // MARK: Pipes (Ø0.20 m inner, fits cleanly inside 1×1 = 0.25 m cross-section)
         PartDef(
@@ -301,6 +301,43 @@ public struct PartCatalog: Sendable {
                 color: [0.62, 0.30, 0.13, 1.0], metallic: 0.45, roughness: 0.55
             ),
             footing: 4
+        ),
+        // MARK: Power (tools/forge-parts/make_parts.py models these)
+        PartDef(
+            id: "power.turbine",
+            displayName: "Turbine",
+            category: .power,
+            footprint: PartDef.boxFootprint(12, 17, 4),
+            ports: [],
+            hydraulic: .turbine(bore: 1.32, height: 0.86, depth: 1.0),
+            mesh: .model("turbine.glb"),
+            allowsTerrainOverlap: true,
+            blocksWater: true,
+            solids: [CellBox(.zero, Cell3(11, 11, 3)), CellBox(Cell3(4, 12, 0), Cell3(7, 15, 3))],
+            footing: 4,
+            power: PowerSpec(.turbine(volts: 400, maxWatts: 50_000, efficiency: 0.85), terminal: Vec3(0.6, 2.88, 0))
+        ),
+        PartDef(
+            id: "power.pole",
+            displayName: "Cable Pole",
+            category: .power,
+            footprint: PartDef.boxFootprint(1, 23, 1),
+            ports: [],
+            mesh: .model("pole.glb"),
+            allowsTerrainOverlap: true,
+            footing: 2,
+            power: PowerSpec(.pole, terminal: Vec3(0, 5.17, 0))
+        ),
+        PartDef(
+            id: "power.lamp",
+            displayName: "Lamp",
+            category: .power,
+            footprint: PartDef.boxFootprint(1, 14, 1),
+            ports: [],
+            mesh: .model("lamp.glb"),
+            allowsTerrainOverlap: true,
+            footing: 1,
+            power: PowerSpec(.load(volts: 400, watts: 1000), terminal: Vec3(0, 3.15, 0))
         ),
         PartDef(
             id: "prop.gauge",

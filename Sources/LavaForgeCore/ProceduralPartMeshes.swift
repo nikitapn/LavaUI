@@ -383,6 +383,13 @@ public enum ProceduralPartMeshes {
         return b.finish()
     }
 
+    /// A unit of cable: 1 thick in radius and 1 long up +Y, to be scaled.
+    public static func cable() -> MeshData? {
+        var b = Builder()
+        b.addCylinder(from: Vec3(0, 0, 0), to: Vec3(0, 1, 0), radiusA: 1, sides: 6, capA: false, capB: false)
+        return b.finish()
+    }
+
     /// Boxes of cells, as they are: walls meet without a seam.
     private static func makeBoxes(_ boxes: [CellBox], cs: Float) -> MeshData {
         var b = Builder()

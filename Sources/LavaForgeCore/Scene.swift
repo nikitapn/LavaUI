@@ -469,6 +469,8 @@ public struct Scene: Equatable, Sendable {
     private var nextID: Int32 = 1
     /// Modular build grids (`0.25 m` local constructs) anchored to world space or a voxel/planet node.
     public var constructs: [Construct] = []
+    /// Power cables between the constructs' parts.
+    public var cables: [PowerCable] = []
     private var nextConstructID: UInt32 = 1
 
     public init() {}

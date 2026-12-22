@@ -182,6 +182,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
     public var parameters: [ParameterRecord]?
     public var nodes: [NodeRecord]
     public var constructs: [Construct]?
+    public var cables: [PowerCable]?
 
     public init(
         version: Int = 1,
@@ -212,6 +213,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         self.environment = environment
         self.parameters = parameters
         self.constructs = scene.constructs.isEmpty ? nil : scene.constructs
+        self.cables = scene.cables.isEmpty ? nil : scene.cables
         let prefix: String? = baseDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         self.nodes = scene.nodes.map { node in
             let source: MeshSource? = meshes.source(of: node.mesh).map { src in
@@ -307,6 +309,8 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         for construct in constructs ?? [] {
             scene.adoptConstruct(construct)
         }
+        scene.cables = cables ?? []
+        scene.pruneCables()
         return scene
     }
 }

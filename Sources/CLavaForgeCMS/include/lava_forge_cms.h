@@ -688,7 +688,7 @@ typedef struct LFCmsPipeEdge {
   uint32_t id;
   uint32_t u;
   uint32_t v;
-  uint8_t  kind;          ///< 0 = Pipe, 1 = Valve, 2 = Pump
+  uint8_t  kind;          ///< 0 = Pipe, 1 = Valve, 2 = Pump, 3 = Turbine
   double   length;
   double   diameter;
   double   roughness;
@@ -698,7 +698,16 @@ typedef struct LFCmsPipeEdge {
   uint8_t  pump_enabled;
   double   pump_max_head;
   double   pump_max_flow;
+  double   share;         ///< Turbine: how much of its bore this edge is, 0...1
 } LFCmsPipeEdge;
+
+/// A turbine edge as of the last step: what goes through it, and between
+/// which levels it falls.
+typedef struct LFCmsTurbine {
+  uint32_t edge;
+  float    flow;  ///< m^3/s
+  float    head;  ///< m
+} LFCmsTurbine;
 
 typedef struct LFCmsPipeStats {
   uint32_t node_count;
@@ -731,6 +740,9 @@ void lf_cms_flood_set_pipes(LFCmsFlood *flood,
 /// Steps the flood's 1D pipe network by `dt` seconds, exchanging exact 2^-16 m^3
 /// quanta with HybridWater and updating open-air ballistic outlet streams.
 void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt);
+
+/// Writes up to `max` of the flood's turbine edges and returns how many it has.
+uint32_t lf_cms_flood_turbines(const LFCmsFlood *flood, LFCmsTurbine *out, uint32_t max);
 
 /// Reads live hydraulic telemetry from the flood's pipe network.
 void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats);

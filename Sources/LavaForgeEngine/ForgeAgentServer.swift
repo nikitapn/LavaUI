@@ -228,7 +228,9 @@ extension Engine {
                 removed = c.remove(partInstanceId: UInt32(pid)) != nil
             }
             guard removed else { return ["ok": false, "error": "part not found"] }
+            authored.pruneCables()
             scene.constructs = authored.constructs
+            scene.cables = authored.cables
             history.record(
                 before: before,
                 after: Authoring(scene: authored, selected: selected),
@@ -252,6 +254,23 @@ extension Engine {
                 now: ProcessInfo.processInfo.systemUptime
             )
             return ["ok": true]
+
+        case "connect_cable":
+            guard let ac = params["constructA"] as? Int, let ap = params["partA"] as? Int,
+                  let bc = params["constructB"] as? Int, let bp = params["partB"] as? Int else {
+                return ["ok": false, "error": "missing constructA, partA, constructB or partB"]
+            }
+            if let error = tieCable(PartRef(construct: UInt32(ac), part: UInt32(ap)), PartRef(construct: UInt32(bc), part: UInt32(bp))) {
+                return ["ok": false, "error": error]
+            }
+            return ["ok": true, "cables": authored.cables.count]
+
+        case "power_status":
+            return [
+                "ok": true, "madeWatts": Double(power.madeWatts), "usedWatts": Double(power.usedWatts),
+                "turbines": turbines.map { ["construct": Int($0.construct), "part": Int($0.part), "flow": $1.flow, "head": $1.head] },
+                "levels": power.level.map { ["construct": Int($0.construct), "part": Int($0.part), "level": Double($1)] },
+            ]
 
         case "route_pipe":
             guard let cid = params["construct"] as? Int,

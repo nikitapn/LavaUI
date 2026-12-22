@@ -296,6 +296,7 @@ public enum PartCategory: String, CaseIterable, Codable, Hashable, Sendable {
     case machine
     case storage
     case structural
+    case power
     case prop
 }
 
@@ -334,12 +335,20 @@ public enum HydraulicSpec: Equatable, Codable, Sendable {
     case intake(maxFlowM3s: Float, diameter: Float)
     case outlet(nozzleDiameter: Float)
     case tank(capacityM3: Float, baseHeight: Float, topHeight: Float)
+    /// Through a dam `depth` thick along +Z, by a bore whose middle is
+    /// `height` over the ground. It has no pipes: it takes from the water on
+    /// one side and gives to the other.
+    case turbine(bore: Float, height: Float, depth: Float)
 }
 
 /// Where a part's visual mesh comes from.
 public enum PartMeshSource: Equatable, Codable, Sendable {
     case procedural(String)
     case gltf(path: String, index: Int)
+    /// Every mesh of a glTF file where its node puts it, in its own
+    /// material, the origin at `PartDef.modelOrigin`. Nodes named "rotor…"
+    /// turn about their own Z, "glow…" shine with the part's power.
+    case model(String)
 }
 
 /// A box of cells, both corners included, in part-local coordinates.
@@ -405,6 +414,7 @@ public struct PartDef: Equatable, Codable, Sendable {
     /// How many of its lowest cells go into the ground it is put on. Water
     /// finds every dip under a wall that only stands on it.
     public var footing: Int32?
+    public var power: PowerSpec?
 
     public var stopsWater: Bool { blocksWater ?? (category == .structural) }
 
@@ -423,7 +433,8 @@ public struct PartDef: Equatable, Codable, Sendable {
         blocksWater: Bool? = nil,
         solids: [CellBox]? = nil,
         panel: SlidingPanel? = nil,
-        footing: Int32? = nil
+        footing: Int32? = nil,
+        power: PowerSpec? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -440,6 +451,7 @@ public struct PartDef: Equatable, Codable, Sendable {
         self.solids = solids
         self.panel = panel
         self.footing = footing
+        self.power = power
     }
 
     /// Helper to build a solid box footprint `0..<sx, 0..<sy, 0..<sz`.
@@ -461,7 +473,7 @@ public struct PartDef: Equatable, Codable, Sendable {
 
 /// Mutable per-instance configuration (pump power/head, valve openness, custom tint).
 public struct PartState: Equatable, Codable, Sendable {
-    /// Pump enabled or disabled.
+    /// Whether a pump or a turbine runs (it does when unset).
     public var enabled: Bool?
     /// Pump target head in meters (overrides catalog default when set).
     public var headMeters: Float?

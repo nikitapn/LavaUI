@@ -86,6 +86,74 @@ TEST(CmsPipeNetwork, GravitySiphonAndExactConservation) {
   EXPECT_EQ(lhs, rhs);
 }
 
+// A turbine in a dam between two basins: it passes what its head pushes, stops
+// before it draws air, loses nothing, and on a river settles at passing just
+// what comes, with the pool still up.
+TEST(CmsPipeNetwork, ATurbineRunsOnItsHeadAndHoldsThePool) {
+  for (const double river : {0.0, 0.8}) {
+    HybridWater::Settings hs{};
+    hs.scanMinY = -2.0;
+    hs.scanMaxY = 16.0;
+    // A trough 8 m wide with a dam a metre thick across it and a deep end.
+    const DensityFn dens = [](const vec3& p) -> float {
+      const float x = float(p.x), y = float(p.y), z = float(p.z);
+      const bool in = z > 0 && z < 8 && x > 0 && x < 60;
+      if (!in) return y - 8;
+      if (x > 20 && x < 21) return y - 2;
+      return y - (x > 24 ? -1.5f : 0.0f);
+    };
+    HybridWater water(dens, hs, nullptr);
+    water.fillBox({0, 0, 0}, {20, 1.9, 8});
+    const double pool = water.stored();
+    PipeNetwork net;
+    std::vector<PipeNetwork::Node> nodes(4);
+    std::vector<PipeNetwork::Edge> edges(2);
+    for (int lane = 0; lane < 2; ++lane) {
+      auto &in = nodes[lane * 2], &out = nodes[lane * 2 + 1];
+      in.kind = PipeNetwork::NodeKind::Intake;
+      out.kind = PipeNetwork::NodeKind::Outlet;
+      in.pos = vec3(19.25f, 0.86f, 3.5f + float(lane));
+      out.pos = vec3(21.75f, 0.86f, 3.5f + float(lane));
+      out.nozzleDir = vec3(1, 0, 0);
+      in.nozzleDiameter = out.nozzleDiameter = 1.32;
+      auto& e = edges[lane];
+      e.id = 7 + lane;
+      e.u = lane * 2;
+      e.v = lane * 2 + 1;
+      e.kind = PipeNetwork::EdgeKind::Turbine;
+      e.share = 0.5;
+    }
+    net.setTopology(nodes, edges);
+    if (river > 0) water.setSprings({{vec3(3, 0.5f, 4), river}});
+    double most = 0, flow = 0, last = 0;
+    const int seconds = river > 0 ? 400 : 120;
+    for (int t = 0; t < seconds * 4; ++t) {
+      net.step(0.25, water, dens);
+      water.advance(5);
+      flow = net.edges()[0].flowM3s + net.edges()[1].flowM3s;
+      most = std::max(most, flow);
+      if (t >= (seconds - 40) * 4) last += flow / 160;
+    }
+    double level = 0;
+    u64 avail = 0;
+    bool lake = false;
+    ASSERT_TRUE(water.swe().queryWaterSurface3D(vec3(10.5f, 0.5f, 4.5f), level, avail, lake));
+    std::printf("[turbine] river %.1f: %.2f m3/s at most, %.2f at the end, pool at %.2f m, head %.2f m, %.1f kW of water\n",
+                river, most, last, level, net.edges()[0].headM, 9.81 * last * net.edges()[0].headM);
+    EXPECT_GT(most, 1.2);
+    EXPECT_LT(most, 3.0);
+    EXPECT_NEAR(last, river, 0.05);
+    EXPECT_GT(level, 1.45) << "the top of the bore is at 1.52";
+    EXPECT_NEAR(water.stored() + water.pending(), water.added(), 1e-6 * pool);
+    // Shut, it stops, and keeps on through other building.
+    for (auto& e : edges) e.pumpEnabled = false;
+    net.setTopology(nodes, edges);
+    EXPECT_NEAR(net.edges()[0].flowM3s + net.edges()[1].flowM3s, flow, 1e-12);
+    for (int t = 0; t < 40; ++t) net.step(0.25, water, dens), water.advance(5);
+    EXPECT_EQ(net.edges()[0].flowM3s, 0.0);
+  }
+}
+
 TEST(CmsPipeNetwork, UphillPumpAndValveClosureAndTankCheckpoint) {
   // Lower pool at y = 0..2, pumping UP to an elevated tank at y = 12..13.5!
   HybridWater::Settings hs{};

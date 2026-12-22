@@ -596,14 +596,16 @@ private struct Viewport: View {
                     .cornerRadius(7)
                     if session.buildActive {
                         HStack(padding: 3, alignment: .center, spacing: 2) {
-                            let modeLabels = ["Place", "Route", "Delete", "Operate"]
-                            let modeLabel = modeLabels[Int(session.buildMode) % 4]
+                            let modeLabels = ["Place", "Route", "Delete", "Operate", "Cable"]
+                            let modeLabel = modeLabels[Int(session.buildMode) % 5]
                             Button(modeLabel, style: gizmoActive) {
-                                session.setBuild(mode: (session.buildMode + 1) % 4)
+                                session.setBuild(mode: (session.buildMode + 1) % 5)
                             }
                             .agentId("build-mode")
-                            if session.buildMode == 3 {
-                                Text("Click a gate to open or shut it, drag to set it", color: Theme.current.textSecondary)
+                            if session.buildMode >= 3 {
+                                Text(session.buildMode == 3
+                                        ? "Click a gate or turbine to open or shut it, drag a gate to set it"
+                                        : "Click two power parts to tie a cable, or to take it away", color: Theme.current.textSecondary)
                                     .padding(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
                             } else {
                                 let cats = PartCategory.allCases

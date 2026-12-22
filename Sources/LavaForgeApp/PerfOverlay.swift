@@ -156,6 +156,15 @@ struct PerfOverlay: View {
                         )
                     }
                 }
+                if st.powerActive {
+                    separator()
+                    HStack(alignment: .center, spacing: 6) {
+                        Text("POWER", color: dim, font: font, lineLimit: 1)
+                        Text(String(format: "%.2f kW used", st.powerUsedKw), color: fg, font: font, lineLimit: 1)
+                        Spacer()
+                        Text(String(format: "%.2f m³/s", st.turbineFlow), color: muted, font: font, lineLimit: 1)
+                    }
+                }
             } else {
                 Text("Waiting for telemetry…", color: muted, font: font, lineLimit: 1)
             }
