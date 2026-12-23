@@ -230,27 +230,7 @@ struct LaptopOverlay: View {
             HStack(alignment: .center, spacing: 8) {
                 Text("Engineer Laptop · PLC IDE", color: Theme.current.textPrimary, font: titleFont)
 
-                // Controller tabs
-                HStack(spacing: 4) {
-                    ForEach(state.controllers) { c in
-                        let active = c.id == state.activeControllerId
-                        let dot = !c.powered ? "⚡ " : (c.running ? "● " : "○ ")
-                        Button(dot + c.name, style: active ? tabActive : tabBtn) {
-                            state.selectController(c.id)
-                        }
-                    }
-                }
-
                 Spacer()
-
-                // Live status badge
-                Text(
-                    isRunning
-                        ? "\(statusLabel) · \(ctrl?.scanCount ?? 0) scans · \(ctrl?.lastSteps ?? 0) insns"
-                        : statusLabel,
-                    color: statusColor,
-                    font: smallFont
-                )
 
                 Button(state.busy ? "Compiling…" : "▶ Run", style: runBtn) {
                     onDeploy()
@@ -275,6 +255,34 @@ struct LaptopOverlay: View {
                 .agentId("plc-close")
             }
             .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            .background(Color(r: 0.11, g: 0.13, b: 0.17))
+
+            // A row of their own: beside the buttons, a running program's
+            // counters pushed the close button out of a narrow viewport.
+            HStack(alignment: .center, spacing: 8) {
+                // Controller tabs
+                HStack(spacing: 4) {
+                    ForEach(state.controllers) { c in
+                        let active = c.id == state.activeControllerId
+                        let dot = !c.powered ? "⚡ " : (c.running ? "● " : "○ ")
+                        Button(dot + c.name, style: active ? tabActive : tabBtn) {
+                            state.selectController(c.id)
+                        }
+                    }
+                }
+
+                Spacer()
+
+                // Live status badge
+                Text(
+                    isRunning
+                        ? "\(statusLabel) · \(ctrl?.scanCount ?? 0) scans · \(ctrl?.lastSteps ?? 0) insns"
+                        : statusLabel,
+                    color: statusColor,
+                    font: smallFont
+                )
+            }
+            .padding(EdgeInsets(top: 0, leading: 12, bottom: 8, trailing: 12))
             .background(Color(r: 0.11, g: 0.13, b: 0.17))
 
             // ── Main Content: Editor + Console (left) | Hardware Sidebar (right) ──
@@ -342,6 +350,7 @@ struct LaptopOverlay: View {
                     .padding(EdgeInsets(top: 6, leading: 10, bottom: 8, trailing: 10))
                     .background(Color(r: 0.07, g: 0.08, b: 0.11))
                 }
+                .frame(width: .pt(580))
                 .flexShrink(1)
 
                 // Right column: Connected Devices & Quick API Reference
@@ -365,9 +374,16 @@ struct LaptopOverlay: View {
                                          color: Theme.current.textSecondary, font: smallFont)
                                 } else {
                                     ForEach(state.devices) { dev in
-                                        Button("\(dev.name)\n\(dev.value)", style: tabBtn) {
-                                            insertSnippet(dev.snippet)
+                                        // Two lines, which a Button's one label cannot draw.
+                                        VStack(spacing: 2, onClick: { insertSnippet(dev.snippet) }) {
+                                            Text(dev.name, color: tabBtn.foreground, font: bodyFont)
+                                            Text(dev.value, color: Theme.current.textSecondary, font: smallFont)
                                         }
+                                        .padding(EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8))
+                                        .background(tabBtn.background)
+                                        .hoverBackground(tabBtn.hover)
+                                        .cornerRadius(tabBtn.cornerRadius)
+                                        .agentId("plc-device-\(dev.id)")
                                     }
                                 }
                             }
@@ -391,7 +407,9 @@ struct LaptopOverlay: View {
                 .background(Color(r: 0.10, g: 0.11, b: 0.15))
             }
         }
-        .frame(width: .pt(820), height: .pt(540))
+        // As wide as its columns, 820, or as the viewport where that is
+        // narrower: a width set here would stop the overlay narrowing it.
+        .frame(height: .pt(540))
         .background(Color(r: 0.09, g: 0.10, b: 0.13))
         .cornerRadius(8)
         .border(Theme.current.accent.opacity(0.65), width: 1.5)
