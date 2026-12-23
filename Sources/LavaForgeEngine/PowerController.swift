@@ -112,6 +112,10 @@ extension Engine {
         scene.part(PartRef(construct: hit.constructId, part: hit.partInstanceId)).map { turbineSpec($0.1) } ?? false
     }
 
+    func isPLC(_ hit: ConstructPartHit) -> Bool {
+        scene.part(PartRef(construct: hit.constructId, part: hit.partInstanceId)).map { $0.1.partId == "logic.plc" } ?? false
+    }
+
     func toggleTurbine(_ ref: PartRef) {
         editPower("Switch Turbine") { scene in
             scene.updateConstruct(ref.construct) { c in

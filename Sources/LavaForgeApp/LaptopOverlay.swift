@@ -8,6 +8,7 @@ struct PLCControllerSnapshot: Identifiable, Equatable {
     var id: String
     var name: String
     var running: Bool
+    var powered: Bool
     var status: String
     var scanCount: Int
     var lastSteps: Int
@@ -87,6 +88,7 @@ final class LaptopState {
                     id: id,
                     name: (c["name"] as? String) ?? id,
                     running: (c["running"] as? Bool) ?? false,
+                    powered: (c["powered"] as? Bool) ?? true,
                     status: (c["status"] as? String) ?? "STOPPED",
                     scanCount: (c["scanCount"] as? Int) ?? 0,
                     lastSteps: (c["lastSteps"] as? Int) ?? 0,
@@ -178,12 +180,16 @@ struct LaptopOverlay: View {
     var body: some View {
         let ctrl = state.activeController
         let isRunning = ctrl?.running ?? false
+        let isPowered = ctrl?.powered ?? true
         let statusLabel = ctrl?.status ?? "STOPPED"
-        let statusColor: Color = isRunning
-            ? Color(r: 0.28, g: 0.82, b: 0.46)
-            : (statusLabel.hasPrefix("FAULT") || statusLabel.hasPrefix("COMPILE")
-                ? Color(r: 0.92, g: 0.34, b: 0.32)
-                : Theme.current.textSecondary)
+        let statusColor: Color = !isPowered
+            ? Color(r: 0.92, g: 0.62, b: 0.24)
+            : (isRunning
+                ? Color(r: 0.28, g: 0.82, b: 0.46)
+                : (statusLabel.hasPrefix("FAULT") || statusLabel.hasPrefix("COMPILE")
+                    ? Color(r: 0.92, g: 0.34, b: 0.32)
+                    : Theme.current.textSecondary))
+        let errorDecorations = Self.parseDecorations(diagnostics: ctrl?.diagnostics ?? "", in: state.source)
 
         let titleFont = FontStore.default.map { FontStore.derived(from: $0, pixelSize: 13.5) }
         let bodyFont = FontStore.default.map { FontStore.derived(from: $0, pixelSize: 12) }
@@ -228,7 +234,7 @@ struct LaptopOverlay: View {
                 HStack(spacing: 4) {
                     ForEach(state.controllers) { c in
                         let active = c.id == state.activeControllerId
-                        let dot = c.running ? "● " : "○ "
+                        let dot = !c.powered ? "⚡ " : (c.running ? "● " : "○ ")
                         Button(dot + c.name, style: active ? tabActive : tabBtn) {
                             state.selectController(c.id)
                         }
@@ -282,6 +288,7 @@ struct LaptopOverlay: View {
                         style: Self.makeCodeStyle(),
                         showLineNumbers: true,
                         visibleLines: 17,
+                        decorations: errorDecorations,
                         onKey: { event in
                             if event.control && event.key == KeyCode.enter {
                                 onDeploy()
@@ -396,5 +403,41 @@ struct LaptopOverlay: View {
         } else {
             state.source += "\n    \(snippet)\n"
         }
+    }
+
+    /// Parses `program.st:<line>:<col>: error|warning: <msg>` compiler diagnostics into
+    /// `EditorDecoration` underlines + gutter icons.
+    private static func parseDecorations(diagnostics: String, in text: String) -> [EditorDecoration] {
+        guard !diagnostics.isEmpty else { return [] }
+        // Build 1-based line -> character offset table.
+        var lineStarts: [Int] = [0]
+        var offset = 0
+        for ch in text {
+            offset += 1
+            if ch == "\n" { lineStarts.append(offset) }
+        }
+        let totalChars = offset
+        var out: [EditorDecoration] = []
+
+        for rawLine in diagnostics.split(separator: "\n") {
+            let parts = rawLine.split(separator: ":", maxSplits: 4, omittingEmptySubsequences: false)
+            guard parts.count >= 4,
+                  let lineNum = Int(parts[1].trimmingCharacters(in: .whitespaces)),
+                  lineNum >= 1, lineNum <= lineStarts.count
+            else { continue }
+
+            let colNum = max(1, Int(parts[2].trimmingCharacters(in: .whitespaces)) ?? 1)
+            let kind = parts[3].trimmingCharacters(in: .whitespaces).lowercased()
+            let severity: DiagnosticSeverity = kind.contains("warning") ? .warning : .error
+            let msg = parts.count >= 5 ? String(parts[4]).trimmingCharacters(in: .whitespaces) : String(rawLine)
+
+            let lineStart = lineStarts[lineNum - 1]
+            let lineEnd = lineNum < lineStarts.count ? max(lineStart, lineStarts[lineNum] - 1) : totalChars
+            let start = min(lineEnd, lineStart + max(0, colNum - 1))
+            let end = min(totalChars, max(start + 1, lineEnd))
+            guard start < end else { continue }
+            out.append(EditorDecoration(range: start..<end, severity: severity, underline: .wavy, message: msg))
+        }
+        return out
     }
 }

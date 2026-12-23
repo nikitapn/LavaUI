@@ -18,6 +18,8 @@ final class PlacedParts {
         var opening: Float = 0
         /// Of its lamp, in steps: a change too small to see is none.
         var glow: Float = 0
+        /// Of a `logic.plc` status LED: 0 = off, 1 = amber, 2 = green, 3 = red.
+        var plcLed: UInt8 = 0
         /// Drawn every frame, by itself.
         var apart = false
     }
@@ -66,6 +68,7 @@ final class PlacedParts {
     var hosts: [Int32: Mat4] = [:]
     var gates: Engine.GateOpenings = [:]
     var levels: [PartRef: Float] = [:]
+    var plcLeds: [PartRef: UInt8] = [:]
     var apart: Set<PartRef> = []
 
     /// The parts to draw by themselves, and the lamps that shine.
@@ -106,10 +109,13 @@ extension Engine {
         let moved = placed.hosts.contains { id, at in (worldMatrix(of: id) ?? .identity) != at }
         let edited = moved || placed.constructs != scene.constructs
         let relit = placed.levels != power.level
+        let plcLeds = plc.ledStates()
+        let plcChanged = placed.plcLeds != plcLeds
         if edited { placeParts(renderer) }
-        if edited || relit || placed.gates != gatesAt || placed.apart != apart {
+        if edited || relit || plcChanged || placed.gates != gatesAt || placed.apart != apart {
             placed.gates = gatesAt
             placed.levels = power.level
+            placed.plcLeds = plcLeds
             placed.apart = apart
             updateLooks(renderer)
         }
@@ -197,7 +203,7 @@ extension Engine {
             guard let def = buildCatalog[part.partId] else { continue }
             let pieces = partPieces(def)
             if pieces.contains(where: { isLoose($0, of: part) }) { out.loose.append(i) }
-            if pieces.contains(where: { if case .panel = $0.motion { true } else { $0.motion == .glow } }) { out.changeable.append(i) }
+            if pieces.contains(where: { if case .panel = $0.motion { true } else { $0.motion == .glow || $0.motion == .plcLed } }) { out.changeable.append(i) }
             guard case .load = def.power?.role else { continue }
             for piece in pieces where piece.motion == .glow {
                 let bulb = meshData[piece.mesh]?.bounds ?? Box(min: .zero, max: .zero)
@@ -239,9 +245,11 @@ extension Engine {
                 var looks: [Int: PlacedParts.Look] = [:]
                 for i in cluster.changeable {
                     let part = cluster.parts[i]
+                    let ref = PartRef(construct: id, part: part.id)
                     looks[i] = .init(
                         opening: openings?[part.id] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
-                        glow: (lampGlow(PartRef(construct: id, part: part.id)) * 32).rounded() / 32
+                        glow: (lampGlow(ref) * 32).rounded() / 32,
+                        plcLed: placed.plcLeds[ref] ?? 0
                     )
                 }
                 if let here = apart[id] {
@@ -392,9 +400,28 @@ extension Engine {
         case .glow:
             setModel(&inst, base * piece.local)
             inst.emissive = look.glow
+            inst.color = color(piece, of: part)
+        case .plcLed:
+            setModel(&inst, base * piece.local)
+            switch look.plcLed {
+            case 2: // RUNNING: bright green
+                inst.color = (0.16, 0.94, 0.40, 1.0)
+                inst.emissive = 1.0
+            case 3: // FAULT / COMPILE ERROR: bright red
+                inst.color = (0.96, 0.22, 0.20, 1.0)
+                inst.emissive = 1.0
+            case 1: // STOPPED (powered): amber
+                inst.color = (0.95, 0.68, 0.14, 1.0)
+                inst.emissive = 0.85
+            default: // NO POWER: dark
+                inst.color = (0.14, 0.15, 0.18, 1.0)
+                inst.emissive = 0
+            }
         }
         inst.mesh = handle
-        inst.color = color(piece, of: part)
+        if piece.motion != .glow && piece.motion != .plcLed {
+            inst.color = color(piece, of: part)
+        }
         inst.metallic = piece.metallic
         inst.roughness = piece.roughness
         instances.append(inst)
@@ -417,7 +444,8 @@ extension Engine {
             let base = partMatrix(part, in: construct, relativeTo: eye)
             let look = PlacedParts.Look(
                 opening: gatesAt[ref.construct]?[ref.part] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
-                glow: lampGlow(ref)
+                glow: lampGlow(ref),
+                plcLed: placed.plcLeds[ref] ?? 0
             )
             for piece in partPieces(def) {
                 let k = instances.count

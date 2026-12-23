@@ -35,6 +35,7 @@ final class PLCManager {
         var name: String
         var source: String
         var running: Bool = false
+        var powered: Bool = true
         var statusText: String = "STOPPED"
         var diagnostics: String = ""
         var console: [String] = []
@@ -209,20 +210,58 @@ final class PLCManager {
 
     // MARK: - Scene Sync & Scan Loop
 
+    /// Returns the visual LED state per placed `logic.plc` part:
+    /// 0 = off (no power), 1 = amber (stopped), 2 = green (running), 3 = red (fault/error).
+    func ledStates() -> [PartRef: UInt8] {
+        var out: [PartRef: UInt8] = [:]
+        for inst in instances.values {
+            let parts = inst.id.split(separator: ":")
+            guard parts.count == 2, let cid = UInt32(parts[0]), let pid = UInt32(parts[1]) else { continue }
+            let ref = PartRef(construct: cid, part: pid)
+            if !inst.powered {
+                out[ref] = 0
+            } else if inst.statusText.hasPrefix("FAULT") || inst.statusText.hasPrefix("COMPILE") || inst.statusText.hasPrefix("LOAD") {
+                out[ref] = 3
+            } else if inst.running {
+                out[ref] = 2
+            } else {
+                out[ref] = 1
+            }
+        }
+        return out
+    }
+
     /// Ensures every placed `logic.plc` part has a matching `Instance` (and auto-starts saved ones).
     func syncControllers(engine: Engine) {
         var activeIds: Set<String> = ["laptop"]
+        var ledChanged = false
         for construct in engine.scene.constructs {
             for part in construct.parts where part.partId == "logic.plc" {
                 let cid = "\(construct.id):\(part.id)"
                 activeIds.insert(cid)
+                let ref = PartRef(construct: construct.id, part: part.id)
+                let isPowered = (engine.power.level[ref] ?? 0) >= 0.5
                 let label = part.state?.controllerName ?? "PLC #\(part.id)"
                 if let existing = instances[cid] {
                     existing.name = label
+                    if existing.powered != isPowered {
+                        existing.powered = isPowered
+                        if !isPowered {
+                            existing.statusText = "NO POWER"
+                        } else if existing.running {
+                            existing.statusText = "RUNNING"
+                        } else if existing.statusText == "NO POWER" {
+                            existing.statusText = "STOPPED"
+                        }
+                        ledChanged = true
+                    }
                 } else {
                     let src = part.state?.program ?? Self.defaultSampleProgram
                     let inst = Instance(id: cid, name: label, source: src)
+                    inst.powered = isPowered
+                    if !isPowered { inst.statusText = "NO POWER" }
                     instances[cid] = inst
+                    ledChanged = true
                     if part.state?.programRunning == true {
                         _ = deploy(engine: engine, controllerId: cid, source: src, persist: false)
                     }
@@ -231,18 +270,20 @@ final class PLCManager {
         }
         for key in Array(instances.keys) where !activeIds.contains(key) {
             instances.removeValue(forKey: key)
+            ledChanged = true
         }
         syncedPartIds = activeIds
+        if ledChanged { engine.dirty = true }
     }
 
-    /// Ticks all running PLC controllers at 10 Hz.
+    /// Ticks all running & powered PLC controllers at 10 Hz.
     func advance(engine: Engine, delta: Double) {
         syncControllers(engine: engine)
         scanAccum += delta
         guard scanAccum >= Self.scanInterval else { return }
         scanAccum = min(scanAccum - Self.scanInterval, Self.scanInterval)
 
-        for inst in instances.values where inst.running && inst.hasLoadedModule {
+        for inst in instances.values where inst.running && inst.powered && inst.hasLoadedModule {
             runOneScan(engine: engine, instance: inst)
         }
     }
@@ -255,12 +296,13 @@ final class PLCManager {
         // Build lookup map of all published signals across controllers.
         var signalMap: [String: (word: stvm_word_t, quality: UInt32)] = [:]
         for other in instances.values {
-            let q: UInt32 = other.running ? UInt32(STVM_Q_GOOD) : UInt32(STVM_Q_BAD_NO_COMMUNICATION)
+            let online = other.running && other.powered
+            let q: UInt32 = online ? UInt32(STVM_Q_GOOD) : UInt32(STVM_Q_BAD_NO_COMMUNICATION)
             for (ch, val) in other.publishedReals {
                 var w = stvm_word_t(u: 0); w.f = val
                 signalMap["\(other.id).ch\(ch)"] = (w, q)
                 signalMap["\(other.name).ch\(ch)"] = (w, q)
-                if signalMap["ch\(ch)"] == nil || other.running {
+                if signalMap["ch\(ch)"] == nil || online {
                     signalMap["ch\(ch)"] = (w, q)
                 }
             }
@@ -268,7 +310,7 @@ final class PLCManager {
                 var w = stvm_word_t(u: 0); w.i = val ? 1 : 0
                 signalMap["\(other.id).ch\(ch)"] = (w, q)
                 signalMap["\(other.name).ch\(ch)"] = (w, q)
-                if signalMap["ch\(ch)"] == nil || other.running {
+                if signalMap["ch\(ch)"] == nil || online {
                     signalMap["ch\(ch)"] = (w, q)
                 }
             }
@@ -365,14 +407,17 @@ final class PLCManager {
                 return (false, msg)
             }
             inst.running = true
-            inst.statusText = "RUNNING"
+            inst.statusText = inst.powered ? "RUNNING" : "NO POWER"
             inst.scanCount = 0
             inst.console.removeAll()
             inst.publishedReals.removeAll()
             inst.publishedBools.removeAll()
             if persist { persistPartState(engine: engine, controllerId: controllerId, source: source, running: true) }
-            // Execute one immediate scan so the player sees console output & actuator response right away.
-            runOneScan(engine: engine, instance: inst)
+            engine.dirty = true
+            // Execute one immediate scan if powered so the player sees console output & actuator response right away.
+            if inst.powered {
+                runOneScan(engine: engine, instance: inst)
+            }
             return (inst.running, inst.running ? nil : inst.statusText)
         }
     }
@@ -380,8 +425,9 @@ final class PLCManager {
     private func stop(engine: Engine, controllerId: String) {
         guard let inst = instances[controllerId] else { return }
         inst.running = false
-        inst.statusText = "STOPPED"
+        inst.statusText = inst.powered ? "STOPPED" : "NO POWER"
         persistPartState(engine: engine, controllerId: controllerId, source: inst.source, running: false)
+        engine.dirty = true
     }
 
     private func persistPartState(engine: Engine, controllerId: String, source: String, running: Bool) {
@@ -411,6 +457,7 @@ final class PLCManager {
                 "id": inst.id,
                 "name": inst.name,
                 "running": inst.running,
+                "powered": inst.powered,
                 "status": inst.statusText,
                 "scanCount": Int(inst.scanCount),
                 "lastSteps": Int(inst.lastSteps),

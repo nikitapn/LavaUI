@@ -76,6 +76,8 @@ final class EngineLink: @unchecked Sendable {
     var onPerfStats: ((ForgePerfStats) -> Void)?
     /// A stamp bake finished: path, error (empty on success), half-size.
     var onSculptStamp: ((String, String, Float) -> Void)?
+    /// Player clicked a placed `logic.plc` cabinet in Operate mode.
+    var onOpenPlc: ((String) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -628,6 +630,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onSculptStamp?(path, error, size) }
     }
 
+    fileprivate func openPlc(controllerId: String, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onOpenPlc?(controllerId) }
+    }
+
     fileprivate func notice(_ message: String) {
         MainQueue.async { [self] in onNotice?(message) }
     }
@@ -781,5 +788,9 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func sculptStampLoaded(path: String, error: String, size: Float) {
         link?.sculptStampLoaded(path: path, error: error, size: size, instance: epoch)
+    }
+
+    override func openPlc(controllerId: String) {
+        link?.openPlc(controllerId: controllerId, instance: epoch)
     }
 }

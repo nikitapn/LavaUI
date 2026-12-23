@@ -100,6 +100,7 @@ final class ForgeSession: @unchecked Sendable {
     var buildPortIndex: UInt8 = 0
     @ObservationIgnored let buildCatalogState = BuildCatalogState()
     @ObservationIgnored let laptopState = LaptopState()
+    @ObservationIgnored private var lastPlcPollAt: Double = 0
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
     /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 or
@@ -289,9 +290,19 @@ final class ForgeSession: @unchecked Sendable {
                     waterTickHistory.removeFirst(waterTickHistory.count - Self.perfHistoryLimit)
                 }
             }
+            if showsLaptop && !laptopState.busy {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastPlcPollAt >= 0.45 {
+                    lastPlcPollAt = now
+                    plcRefresh(adoptSource: false)
+                }
+            }
         }
         link.onSculptStamp = { [unowned self] path, error, size in
             stampLoaded(path: path, error: error, size: size)
+        }
+        link.onOpenPlc = { [unowned self] controllerId in
+            openLaptop(controllerId: controllerId)
         }
         link.onNotice = { [unowned self] in notice = $0 }
         link.onRate = { [unowned self] in framesPerSecond = $0 }

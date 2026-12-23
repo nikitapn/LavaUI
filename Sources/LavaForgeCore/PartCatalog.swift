@@ -507,8 +507,9 @@ public struct PartCatalog: Sendable {
             defaultColor: [0.24, 0.32, 0.40, 1.0],
             metallic: 0.52,
             roughness: 0.38,
+            power: PowerSpec(.load(volts: 400, watts: 50), terminals: [[Vec3(0.125, 0.38, 0)]]),
             hierarchyPath: ["Power", "Automation"],
-            summary: "Programmable Logic Controller cabinet running deterministic IEC 61131-3 Structured Text at 10 Hz. Open your Laptop (L) to program gates, turbines, and remote signals."
+            summary: "400 V (50 W) Programmable Logic Controller cabinet running IEC 61131-3 Structured Text at 10 Hz. Wire power in Cable mode; click in Operate mode (or press L) to program."
         ),
         PartDef(
             id: "prop.person",

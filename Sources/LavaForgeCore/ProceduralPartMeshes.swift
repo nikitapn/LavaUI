@@ -34,6 +34,7 @@ public enum ProceduralPartMeshes {
         case "struct.gate.sluice": return makeBoxes(PartCatalog.sluiceFrame, cs: cs)
         case "struct.gate.sluice.panel": return makeSluicePanel(cs: cs)
         case "logic.plc":       return makePLCCabinet(cs: cs)
+        case "logic.plc.led":   return makePLCStatusLed(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
         default:                return nil
@@ -446,6 +447,17 @@ public enum ProceduralPartMeshes {
             to: Vec3(1.15 * cs, 1.5 * cs + cs * 0.35, 0),
             radiusA: cs * 0.04,
             sides: 8
+        )
+        return b.finish()
+    }
+
+    /// Emissive status LED bar mounted on the upper front bezel of `logic.plc`.
+    private static func makePLCStatusLed(cs: Float) -> MeshData {
+        var b = Builder()
+        let half = cs * 0.5
+        b.addBox(
+            min: Vec3(-half + cs * 0.24, 1.5 * cs - cs * 0.36, half - cs * 0.02),
+            max: Vec3(1.5 * cs - cs * 0.24, 1.5 * cs - cs * 0.24, half + cs * 0.04)
         )
         return b.finish()
     }

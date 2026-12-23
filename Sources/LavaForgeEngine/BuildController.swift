@@ -14,6 +14,8 @@ struct PartPiece {
         case rotor
         /// Shines with the power the part gets.
         case glow
+        /// Emissive status indicator bar on `logic.plc` (off / amber / green / red).
+        case plcLed
     }
 
     var mesh: Int32
@@ -85,6 +87,10 @@ extension Engine {
         if let panel = def.panel {
             addSource("#panel", panel.mesh, .panel(Float(panel.travel) * kDefaultBuildCellSize),
                       color: panel.color, metallic: panel.metallic, roughness: panel.roughness)
+        }
+        if def.id == "logic.plc" {
+            addSource("#led", .procedural("logic.plc.led"), .plcLed,
+                      color: [0.15, 0.15, 0.18, 1], metallic: 0.1, roughness: 0.2)
         }
         buildPartPieces[def.id] = pieces
         return pieces
@@ -258,7 +264,7 @@ extension Engine {
         buildDeleteHover = nil
         if buildMode == 3 {
             buildPreview = nil
-            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil && !isTurbine($0) ? nil : $0 }
+            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil && !isTurbine($0) && !isPLC($0) ? nil : $0 }
             if hit != buildGateHover {
                 buildGateHover = hit
                 dirty = true
@@ -306,6 +312,11 @@ extension Engine {
         }
 
         if buildMode == 3 {
+            if let hit = buildGateHover, isPLC(hit) {
+                let cid = "\(hit.constructId):\(hit.partInstanceId)"
+                outbox?.sendUnreliable { $0.openPlc(controllerId: cid) }
+                return
+            }
             if let hit = buildGateHover, isTurbine(hit) {
                 toggleTurbine(PartRef(construct: hit.constructId, part: hit.partInstanceId))
                 return
