@@ -1,0 +1,4 @@
+build/
+*.stvm
+compile_commands.json
+.cache/

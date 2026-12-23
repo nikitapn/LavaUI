@@ -20,6 +20,7 @@ build-tracy
 # scripts/prebuild-wasmkit.sh: WasmKit's release build and what is copied out of it.
 /third-party/wasmkit-prebuilt/.build
 /third-party/wasmkit-prebuilt/out
+/third-party/llvm-opt-prebuilt
 /third-party/wlroots
 /third-party/wlroots-system
 /third-party/packagecache
