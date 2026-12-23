@@ -55,11 +55,18 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   vec4 floodOrigin;
   vec4 floodCells;
   vec4 floodEye;
+#include "sky_fields.glsl"
   Light lights[];
 };
 
 layout(set = 0, binding = 2) uniform samplerCubeArray shadowCubes;
 #endif
+
+#include "sky.glsl"
+
+// Whether a light is the sun or a moon of the sky (LFLight's position is 1
+// along x): it sets, and the air colours it.
+bool skyLit(Light light) { return skyOn() && light.posKind.w < 0.5 && light.posKind.x > 0.5; }
 
 vec3 toLinear(vec3 c) {
   return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
@@ -111,7 +118,12 @@ vec2 dirToEquirectUV(vec3 d) {
               acos(clamp(n.y, -1.0, 1.0)) / PI);
 }
 
+// Where the thing being lit is, in the world, for a sky whose light depends on
+// it: every main sets it before it asks for light.
+vec3 gSkyAt = vec3(0.0);
+
 vec3 evalEnvironment(vec3 dir, float roughness) {
+  if (skyOn()) return skyEnvironment(gSkyAt - skyFrame.xyz, normalize(dir), clamp(roughness, 0.0, 1.0));
   if (envTexIndex == -2) {
     float lod = clamp(roughness, 0.0, 1.0) * envMaxLod;
     return textureLod(skyboxCube, normalize(dir), lod).rgb;
@@ -173,6 +185,7 @@ bool evalLightVectors(Light light, vec3 worldPos, out int kind, out vec3 L,
     }
   }
   radiance = light.colorInt.rgb * light.colorInt.w * attenuation;
+  if (skyLit(light)) radiance *= skySunlight(worldPos - skyFrame.xyz, L);
   return dot(radiance, radiance) >= 1e-8;
 }
 

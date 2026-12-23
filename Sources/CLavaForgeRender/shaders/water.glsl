@@ -115,7 +115,12 @@ vec3 oceanInscatter(vec3 up, float ambientScale) {
   for (uint i = 0u; i < count; ++i) {
     Light l = lights[i];
     if (int(l.posKind.w + 0.5) != 0) continue;
-    light += l.colorInt.rgb * l.colorInt.w * max(dot(up, normalize(-l.dirRange.xyz)), 0.0) * 0.25;
+    vec3 falls = l.colorInt.rgb * l.colorInt.w * max(dot(up, normalize(-l.dirRange.xyz)), 0.0) * 0.25;
+    if (skyLit(l)) {
+      light += falls * skySunlight(gSkyAt - skyFrame.xyz, -l.dirRange.xyz);
+      continue; // the sun, and the moons
+    }
+    light += falls;
     break;
   }
   return oceanColor.rgb * light;

@@ -471,6 +471,8 @@ public struct Scene: Equatable, Sendable {
     public var constructs: [Construct] = []
     /// Power cables between the constructs' parts.
     public var cables: [PowerCable] = []
+    /// The sun, moons and planets over the scene's planet; nil for none.
+    public var sky: SkySystem?
     private var nextConstructID: UInt32 = 1
 
     public init() {}

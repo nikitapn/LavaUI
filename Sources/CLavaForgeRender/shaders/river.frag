@@ -30,6 +30,7 @@ void main() {
 
   vec3 q = oceanWorldOffset(vLocal);
   vec3 hit = oceanSphere.xyz + q;
+  gSkyAt = hit;
   vec3 toHit = hit - pc.eye.xyz;
   float dist = length(toHit);
   vec3 d = toHit / max(dist, 1e-6);

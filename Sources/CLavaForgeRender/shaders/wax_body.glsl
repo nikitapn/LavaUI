@@ -84,6 +84,7 @@ vec3 waxBumpNormal(vec3 N, vec3 p) {
 }
 
 void main() {
+  gSkyAt = vWorld;
   if (handleDebugViews(vNormal, pc.debug, outColor)) return;
 
   Material mat = materials[vMaterialIndex];

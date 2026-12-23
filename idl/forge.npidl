@@ -121,6 +121,17 @@ message ForgeSpring {
   flow: f32;
 }
 
+/// The sun, moons and stars over the scene's planet (`SkySystem`), as the
+/// editor sets them.
+message ForgeSky {
+  enabled: boolean;
+  dayMinutes: f32;
+  /// How far the planet's axis leans.
+  tiltDegrees: f32;
+  /// How many times faster than the scene the sky goes.
+  speed: f32;
+}
+
 message ForgeScene {
   /// Parents before their children.
   nodes: vector<ForgeNode>;
@@ -180,6 +191,7 @@ message ForgeScene {
   /// A volume's bulb (`MetaballVolume.bulbIntensity`): the light under the
   /// wax, and what the wax's own glow scales with.
   selectedBulbIntensity: f32;
+  sky: ForgeSky;
   /// What `Undo` and `Redo` would take back or do again, for the Edit
   /// menu ("Move Cube"); empty when there is nothing to undo or redo.
   undoLabel: string;
@@ -295,6 +307,8 @@ message ForgePerfStats {
   powerMadeKw: f32;
   powerUsedKw: f32;
   turbineFlow: f32;
+  /// The hour by the sun where the camera is, 0 to 24; below 0 without a sky.
+  skyHour: f32;
 }
 
 /// Hosted by the app. Every call comes from the engine.
@@ -562,6 +576,12 @@ interface ForgeEngine {
   /// its datum radius, or takes it away. Only drawing changes: the volume
   /// is not regenerated.
   void SetVoxelSeaLevel(nodeId: in i32, enabled: in boolean, seaLevel: in f32);
+
+  /// Gives the scene's planet a sky, changes it, or takes it away. A new one
+  /// turns the studio light off, which is shown instead of it.
+  void SetSky(sky: in ForgeSky) raises(EngineFailure);
+  /// Goes to the nearest time it is `hour` (0 to 24) where the camera is.
+  void SetSkyHour(hour: in f32);
 
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.

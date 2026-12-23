@@ -220,6 +220,7 @@ vec3 terrainHeightGrad(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, fl
 }
 
 void main() {
+  gSkyAt = vWorld;
   if (handleDebugViews(vNormal, pc.debug, outColor)) return;
   gPlanetRadius = vWaxParams.x;
 

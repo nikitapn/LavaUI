@@ -138,6 +138,9 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   size with that define. Walking and what is solid are in `WalkController.swift`
   ([Walking](../forge-build-system.md#9-walking)). The engine's agent command
   `walk` starts it, holds keys and says where the walker is.
+- The [orbits and local physics proposal](../forge-orbits.md) covers moving
+  planets, moons and asteroids, surface-local collision worlds, sleep,
+  and transfers between frames.
 
 ## Wax and lamp authoring
 

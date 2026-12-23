@@ -1082,6 +1082,8 @@ final class Engine: @unchecked Sendable {
     var paused = ProcessInfo.processInfo.environment["LAVA_FORGE_START_PAUSED"] != nil
     /// Whether the editor's auxiliary studio light and ambient IBL are on.
     var studioLight = true
+    /// Seconds on the sky's clock (SkySystem.time is where it starts).
+    var skyTime = 0.0
     var gizmoMode: GizmoMode = .move
     var hoveredHandle: GizmoHandle?
     var activeDrag: GizmoDrag?
@@ -1874,6 +1876,7 @@ final class Engine: @unchecked Sendable {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let baseDir = url.deletingLastPathComponent()
         var saved = authored
+        saved.sky?.time = skyTime
         var updates: [(Int32, VoxelConfig)] = []
         for node in authored.nodes {
             let id = node.id
@@ -2068,6 +2071,8 @@ final class Engine: @unchecked Sendable {
         pendingVolumeReset = true
         scripts.bind(scene)
         dirty = true
+        skyTime = loaded.sky?.time ?? 0
+        if loaded.sky != nil { studioLight = false }
         sendScene()
         log("loaded scene from \(url.path) (\(authored.nodes.count) node(s))")
     }
@@ -2298,6 +2303,7 @@ final class Engine: @unchecked Sendable {
     func resetScene() {
         scene = authored
         time = 0
+        skyTime = authored.sky?.time ?? 0
         scripts.bind(scene)
         activeDrag = nil
         pendingVolumeReset = true
@@ -2390,6 +2396,7 @@ final class Engine: @unchecked Sendable {
         }
         playing.constructs = authored.constructs
         playing.cables = authored.cables
+        playing.sky = authored.sky
         scene = playing
         syncConstructPipesToFloods()
         func bindings(_ s: Scene) -> [Int32: ScriptBinding] {
@@ -2917,7 +2924,8 @@ final class Engine: @unchecked Sendable {
             powerActive: !turbines.isEmpty,
             powerMadeKw: power.madeWatts / 1000,
             powerUsedKw: power.usedWatts / 1000,
-            turbineFlow: Float(turbines.values.reduce(0) { $0 + $1.flow })
+            turbineFlow: Float(turbines.values.reduce(0) { $0 + $1.flow }),
+            skyHour: Float(skyHour ?? -1)
         )
         outbox.sendUnreliable { $0.perfStats(stats: msg) }
     }
@@ -3417,6 +3425,7 @@ final class Engine: @unchecked Sendable {
         }
         playing.constructs = authored.constructs
         playing.cables = authored.cables
+        playing.sky = authored.sky
         scene = playing
         syncConstructPipesToFloods()
         scripts.bind(scene)
@@ -3540,6 +3549,7 @@ final class Engine: @unchecked Sendable {
             if floods.values.contains(where: { !$0.sleeping }) { dirty = true }
         }
         if !paused { advancePower(delta) }
+        if !paused { advanceSky(delta) }
         if !paused { plc.advance(engine: self, delta: delta) }
         hmi.advance(engine: self, delta: paused ? 0 : delta)
         if !paused {
@@ -3646,7 +3656,9 @@ final class Engine: @unchecked Sendable {
         }
 
         let eye = relative ? Vec3.zero : camera.eye
-        let ambientScale: Float = studioLight ? 1.0 : 0.04
+        let skyLights = drawnSky(renderWorlds: renderWorlds)
+        if skyLights == nil { lf_renderer_set_sky(renderer, nil) }
+        let ambientScale: Float = studioLight || skyLights != nil ? 1.0 : 0.04
         copy([eye.x, eye.y, eye.z, ambientScale], into: &cam.eye)
 
         // A selected group shows as everything under it. Parents come first,
@@ -3977,6 +3989,8 @@ final class Engine: @unchecked Sendable {
             lf_renderer_set_ocean(renderer, nil)
         }
         var lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
+        // First: the denoised shadows are the first few lights'.
+        lights.insert(contentsOf: skyLights ?? [], at: 0)
         appendLampLights(eye: camera.preciseEye, origin: origin, into: &lights)
         lights.withUnsafeBufferPointer { buf in
             lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))

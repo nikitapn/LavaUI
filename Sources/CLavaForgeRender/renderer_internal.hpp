@@ -139,6 +139,22 @@ struct GpuLight {
 };
 static_assert(sizeof(GpuLight) == 64, "the shader's Light");
 
+/// The shaders' sky_fields.glsl.
+struct GpuSky {
+  float frame[4] = {};
+  float air[4] = {};
+  float sun[4] = {};
+  float color[4] = {};
+  float system[12] = {};
+  float zenith[64] = {};
+  float toward[64] = {};
+  float away[64] = {};
+  float bodies[12 * LF_MAX_SKY_BODIES] = {};
+};
+static_assert(sizeof(GpuSky) % 16 == 0 && LF_MAX_SKY_BODIES == 8, "sky_fields.glsl");
+/// All zero, no sky, when it has no radius.
+void fillSky(GpuSky &out, const LFSky &sky);
+
 struct GpuLightsBuffer {
   uint32_t count;
   uint32_t frameIndex;
@@ -155,6 +171,7 @@ struct GpuLightsBuffer {
   float floodOrigin[4];
   float floodCells[4];
   float floodEye[4];
+  GpuSky sky;
   GpuLight lights[kMaxLights];
 };
 static_assert(offsetof(GpuLightsBuffer, lights) % 16 == 0, "std430 aligns Light to 16");
@@ -623,6 +640,7 @@ struct LFRenderer {
   /// Active equirectangular HDRI bindless texture slot (-1 = procedural studio).
   int32_t envTexIndex = -1;
   float envMaxLod = 0.0f;
+  GpuSky sky;
 
   bool warnedNoVolumes = false;
 

@@ -222,6 +222,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setVoxelSeaLevel(nodeId: Int32, enabled: Bool, seaLevel: Float) {
         engine.setVoxelSeaLevel(nodeID: nodeId, enabled: enabled, seaLevel: seaLevel)
     }
+    override func setSky(sky: ForgeSky) throws {
+        try engine.setSky(enabled: sky.enabled, dayMinutes: sky.dayMinutes, tiltDegrees: sky.tiltDegrees, speed: sky.speed)
+    }
+    override func setSkyHour(hour: Float) { engine.setSkyHour(hour) }
     override func setVoxelLod(nodeId: Int32, uniformLevel: Int32, adaptive: Bool, viewLod: Bool, pixelError: Float) {
         engine.setVoxelLod(nodeID: nodeId, uniformLevel: uniformLevel, adaptive: adaptive,
                            viewLod: viewLod, pixelError: pixelError)

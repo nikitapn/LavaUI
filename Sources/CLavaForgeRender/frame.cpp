@@ -355,6 +355,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
       dst->floodEye[3] = float(ocean.flood_tiles);
     }
   }
+  dst->sky = sky;
   dst->envTexIndex = envTexIndex;
   dst->envMaxLod = envMaxLod;
   activeShadowCount = 0;
@@ -713,7 +714,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   // so opaque/wax early-Z rejects covered pixels and Pass 2 glass refracts the
   // resolved background naturally. Skipped for transparent targets (LavaLock)
   // and non-wireframe debug views (normals, etc.).
-  if (textures.hasSkybox && skyboxPipeline && camera.clear[3] > 0.5f &&
+  if ((textures.hasSkybox || sky.frame[3] > 0) && skyboxPipeline && camera.clear[3] > 0.5f &&
       (debugView & ~LF_DEBUG_WIREFRAME) == 0) {
     vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeline);
     vkCmdDraw(b.cmd, 3, 1, 0, 0);

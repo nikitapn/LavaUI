@@ -23,6 +23,7 @@ layout(location = 7) flat in vec4 vWaxParams;
 layout(location = 0) out vec4 outColor;
 
 void main() {
+  gSkyAt = vWorld;
   if (handleDebugViews(vNormal, pc.debug, outColor)) return;
 
   Material mat = materials[vMaterialIndex];

@@ -853,7 +853,7 @@ private struct Viewport: View {
                             selection: shadingSelection,
                             items: [
                                 ComboBoxItem("Studio", tag: .studio),
-                                ComboBoxItem("Lit", tag: .lit),
+                                ComboBoxItem(session.scene.sky == nil ? "Lit" : "Sky", tag: .lit),
                                 ComboBoxItem("Normals", tag: .normals),
                                 ComboBoxItem("Wireframe", tag: .wireframe),
                                 ComboBoxItem("Normals + Wire", tag: .normalsWire),
@@ -2016,6 +2016,36 @@ private struct VoxelSection: View {
                         range: -1000.0...1500.0,
                         decimals: 0
                     ) { session.applyVoxelSeaLevel($0) }
+                }
+                HStack(alignment: .center, spacing: 6) {
+                    Text("Day and Night", color: Theme.current.textSecondary)
+                    Spacer()
+                    Button("Off", style: session.scene.sky == nil ? activeBtn : btn) { session.applySky(nil) }
+                        .agentId("sky-off")
+                    Button("On", style: session.scene.sky != nil ? activeBtn : btn) {
+                        session.applySky(session.scene.sky ?? SkySettings())
+                    }
+                    .agentId("sky-on")
+                }
+                if let sky = session.scene.sky {
+                    FluidSlider(label: "Hour", value: session.skyHour ?? 12, range: 0...24, decimals: 1) {
+                        session.applySkyHour($0)
+                    }
+                    FluidSlider(label: "Day (minutes)", value: sky.dayMinutes, range: 1...1440, decimals: 0, logarithmic: true) {
+                        var next = sky
+                        next.dayMinutes = $0
+                        session.applySky(next)
+                    }
+                    FluidSlider(label: "Axis Lean (°)", value: sky.tiltDegrees, range: 0...60, decimals: 0) {
+                        var next = sky
+                        next.tiltDegrees = $0
+                        session.applySky(next)
+                    }
+                    FluidSlider(label: "Sky Speed", value: sky.speed, range: 0...200, decimals: 0, logarithmic: true) {
+                        var next = sky
+                        next.speed = $0
+                        session.applySky(next)
+                    }
                 }
             }
             HStack(alignment: .center, spacing: 6) {

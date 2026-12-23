@@ -183,6 +183,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
     public var nodes: [NodeRecord]
     public var constructs: [Construct]?
     public var cables: [PowerCable]?
+    public var sky: SkySystem?
 
     public init(
         version: Int = 1,
@@ -214,6 +215,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         self.parameters = parameters
         self.constructs = scene.constructs.isEmpty ? nil : scene.constructs
         self.cables = scene.cables.isEmpty ? nil : scene.cables
+        self.sky = scene.sky
         let prefix: String? = baseDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         self.nodes = scene.nodes.map { node in
             let source: MeshSource? = meshes.source(of: node.mesh).map { src in
@@ -311,6 +313,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         }
         scene.cables = cables ?? []
         scene.pruneCables()
+        scene.sky = sky
         return scene
     }
 }

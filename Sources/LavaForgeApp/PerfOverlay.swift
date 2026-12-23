@@ -156,6 +156,14 @@ struct PerfOverlay: View {
                         )
                     }
                 }
+                if st.skyHour >= 0 {
+                    separator()
+                    HStack(alignment: .center, spacing: 6) {
+                        Text("SKY", color: dim, font: font, lineLimit: 1)
+                        let minutes = Int(st.skyHour * 60) % 1440
+                        Text(String(format: "%02d:%02d", minutes / 60, minutes % 60), color: fg, font: font, lineLimit: 1)
+                    }
+                }
                 if st.powerActive {
                     separator()
                     HStack(alignment: .center, spacing: 6) {

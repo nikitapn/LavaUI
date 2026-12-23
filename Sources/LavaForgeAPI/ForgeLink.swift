@@ -125,6 +125,8 @@ extension ForgeScene {
             selectedModel: summary.selectedModel.map { $0 == .lamp ? 2 : 1 } ?? 0,
             selectedClips: LampClip.json(summary.selectedClips),
             selectedBulbIntensity: summary.selectedBulbIntensity,
+            sky: ForgeSky(enabled: summary.sky != nil, dayMinutes: summary.sky?.dayMinutes ?? 0,
+                          tiltDegrees: summary.sky?.tiltDegrees ?? 0, speed: summary.sky?.speed ?? 0),
             undoLabel: summary.undoLabel,
             redoLabel: summary.redoLabel
         )
@@ -165,6 +167,8 @@ extension SceneSummary {
             selectedModel: scene.selectedModel == 0 ? nil : scene.selectedModel == 2 ? .lamp : .fluid,
             selectedClips: LampClip.decode(scene.selectedClips),
             selectedBulbIntensity: scene.selectedBulbIntensity,
+            sky: scene.sky.enabled ? SkySettings(dayMinutes: scene.sky.dayMinutes, tiltDegrees: scene.sky.tiltDegrees,
+                                                 speed: scene.sky.speed) : nil,
             undoLabel: scene.undoLabel,
             redoLabel: scene.redoLabel
         )

@@ -59,6 +59,7 @@ void main() {
   if (!oceanFramed()) discard;
   vec3 q = oceanWorldOffset(vLocal);
   vec3 hit = oceanSphere.xyz + q;
+  gSkyAt = hit;
   vec3 d = normalize(hit - pc.eye.xyz);
   // The normal into world space: oceanLocal's rows are the world-to-planet
   // rotation, so its transpose (oceanWorldOffset without the scale) maps back.

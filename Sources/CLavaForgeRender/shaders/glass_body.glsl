@@ -61,9 +61,12 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   vec4 floodOrigin;
   vec4 floodCells;
   vec4 floodEye;
+#include "sky_fields.glsl"
   Light lights[];
 };
 #endif
+
+#include "sky.glsl"
 
 layout(push_constant) uniform Push {
   mat4 viewProj;
@@ -233,6 +236,7 @@ vec3 liquidGlow(vec3 entry, vec3 dir, float r, float marchDist, bool hasWall,
 }
 
 vec3 environment(vec3 r) {
+  if (skyOn()) return skyEnvironment(pc.eye.xyz - skyFrame.xyz, normalize(r), 0.1);
   if (envTexIndex == -2) {
     return textureLod(skyboxCube, normalize(r), 0.0).rgb;
   }

@@ -1,15 +1,21 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-#include "hdr_encode.glsl"
+// What is behind everything: a cubemap, or a planet's sky (sky.glsl).
 
-layout(set = 2, binding = 1) uniform samplerCube skyboxCube;
+#include "lighting.glsl"
+
+layout(push_constant) uniform Push {
+  mat4 viewProj;
+  vec4 eye;
+  vec4 debug;
+} pc;
 
 layout(location = 0) in vec3 vDir;
 layout(location = 0) out vec4 outColor;
 
 void main() {
   vec3 dir = normalize(vDir);
-  vec3 col = textureLod(skyboxCube, dir, 0.0).rgb;
+  vec3 col = skyOn() ? skySeen(pc.eye.xyz - skyFrame.xyz, dir) : textureLod(skyboxCube, dir, 0.0).rgb;
   outColor = vec4(hdrEncode(col), 1.0);
 }

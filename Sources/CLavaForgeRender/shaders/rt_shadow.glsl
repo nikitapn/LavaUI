@@ -43,6 +43,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   vec4 floodOrigin;
   vec4 floodCells;
   vec4 floodEye;
+#include "sky_fields.glsl"
   Light lights[];
 };
 

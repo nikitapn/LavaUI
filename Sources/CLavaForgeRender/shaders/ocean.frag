@@ -39,6 +39,7 @@ void main() {
     t = c / (-b + s); // the near root, stable for a small `c`
   }
   vec3 hit = pc.eye.xyz + d * t;
+  gSkyAt = hit;
   vec4 clip = pc.viewProj * vec4(hit, 1.0);
   float depth = clip.z / clip.w;
   if (clip.w <= 0.0 || depth < 0.0 || depth > 1.0) discard;

@@ -34,6 +34,7 @@ void main() {
   }
   vec3 q = oceanWorldOffset(vLocal);
   vec3 hit = oceanSphere.xyz + q;
+  gSkyAt = hit;
   vec3 d = normalize(hit - pc.eye.xyz);
   // Looking up at the surface is seeing it from under the water.
   bool below = dot(d, q) > 0.0;

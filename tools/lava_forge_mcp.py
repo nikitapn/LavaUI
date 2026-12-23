@@ -143,6 +143,8 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             r = engine_call(name)
         elif name == "set_water_aging":
             r = engine_call(name, {"enabled": arguments["enabled"]})
+        elif name == "set_sky":
+            r = engine_call(name, dict(arguments))
         elif name == "set_ray_tracing":
             r = engine_call("set_ray_tracing", {"enabled": bool(arguments["enabled"])}, timeout=120.0)
         elif name == "set_script":
@@ -488,6 +490,24 @@ TOOLS = [
             "undo/redo labels."
         ),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_sky",
+        "description": (
+            "Day and night over the scene's planet: sun, moons, planets and stars on fixed orbits. "
+            "`enabled` false removes it. `hour` (0-24) goes to that hour by the sun where the camera is. "
+            "Omitted values keep the current ones. Shown when studio light is off (adding a sky turns it off)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "day_minutes": {"type": "number"},
+                "tilt_degrees": {"type": "number"},
+                "speed": {"type": "number"},
+                "hour": {"type": "number"},
+            },
+        },
     },
     {
         "name": "set_water_aging",

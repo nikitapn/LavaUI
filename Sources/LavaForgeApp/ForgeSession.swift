@@ -1008,6 +1008,20 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
+    /// The hour by the sun where the camera is, as last told; nil without a sky.
+    var skyHour: Float? { perfStats.flatMap { $0.skyHour >= 0 ? $0.skyHour : nil } }
+
+    func applySky(_ sky: SkySettings?) {
+        scene.sky = sky
+        let s = sky ?? SkySettings()
+        let message = ForgeSky(enabled: sky != nil, dayMinutes: s.dayMinutes, tiltDegrees: s.tiltDegrees, speed: s.speed)
+        link.send("SetSky") { try await $0.setSky(sky: message) }
+    }
+
+    func applySkyHour(_ hour: Float) {
+        link.send("SetSkyHour") { try await $0.setSkyHour(hour: hour) }
+    }
+
     func applyVoxelConfig(seed: UInt32? = nil, extent: Float? = nil, brickDepth: Int32? = nil) {
         let id = scene.selected
         guard id >= 0 else { return }

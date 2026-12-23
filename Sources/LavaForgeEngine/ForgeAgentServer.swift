@@ -127,6 +127,20 @@ extension Engine {
         case "get_settings":
             return agentSettings()
 
+        case "set_sky":
+            let now = scene.sky.map(SkySettings.init) ?? SkySettings()
+            func number(_ key: String, _ value: Float) -> Float { (params[key] as? NSNumber)?.floatValue ?? value }
+            do {
+                if ["enabled", "day_minutes", "tilt_degrees", "speed"].contains(where: { params[$0] != nil }) {
+                    try setSky(enabled: params["enabled"] as? Bool ?? true, dayMinutes: number("day_minutes", now.dayMinutes),
+                               tiltDegrees: number("tilt_degrees", now.tiltDegrees), speed: number("speed", now.speed))
+                }
+            } catch {
+                return ["ok": false, "error": (error as? EngineFailure)?.message ?? "\(error)"]
+            }
+            if params["hour"] != nil { setSkyHour(number("hour", 12)) }
+            return agentSettings()
+
         case "set_water_aging":
             guard let enabled = params["enabled"] as? Bool else {
                 return ["ok": false, "error": "missing enabled"]
@@ -786,6 +800,10 @@ extension Engine {
             "preview_camera": previewCamera,
             "environment": environmentPath ?? "",
             "time": time,
+            "sky": scene.sky.map { sky in
+                ["day_minutes": sky.dayLength / 60, "tilt_degrees": sky.tilt * 180 / .pi, "speed": sky.speed,
+                 "hour": skyHour ?? -1, "time": skyTime, "bodies": skyBodies] as [String: Any]
+            } ?? [:],
             "scripts": scripts.report.names,
             "script_problems": scripts.report.problems,
             // Each script's @Param fields, as the editor draws them.

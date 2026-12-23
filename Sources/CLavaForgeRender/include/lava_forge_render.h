@@ -490,6 +490,46 @@ typedef struct {
 /// time: voxel instances with `voxel_ocean` set are the ground beneath it.
 void lf_renderer_set_ocean(LFRenderer *renderer, const LFOcean *ocean);
 
+#define LF_MAX_SKY_BODIES 8u
+
+/// A moon or a planet in the sky. Directions are unit, in world space.
+typedef struct {
+  float direction[3];
+  /// Half its width in radians.
+  float angular_radius;
+  /// Linear, what it reflects.
+  float color[3];
+  /// How much of the sun's light reaches it, 0 in the planet's shadow.
+  float sunlight;
+  float towards_sun[3];
+} LFSkyBody;
+
+/// A planet's air and what is beyond it. It is drawn behind everything and
+/// lights everything, in place of the environment map; directional lights
+/// whose position is (1, 0, 0) are its sun and moons, which it colours and
+/// lets set.
+typedef struct {
+  /// The planet's centre, in the instances' world space, and radius.
+  float center[3];
+  float radius;
+  float sun_direction[3];
+  float sun_angular_radius;
+  /// Linear.
+  float sun_color[3];
+  /// How much of the sun is not covered by a moon.
+  float sun_shown;
+  /// Rows of the turn from the world's axes to those the stars stand still in.
+  float to_system[9];
+  /// Farthest first.
+  uint32_t body_count;
+  LFSkyBody bodies[LF_MAX_SKY_BODIES];
+} LFSky;
+
+/// The sky for the frames after this, or NULL for none.
+void lf_renderer_set_sky(LFRenderer *renderer, const LFSky *sky);
+/// The intensity its sun's light should have, over the air.
+float lf_sky_sun_strength(void);
+
 /// Debug views, for `lf_renderer_set_debug_view`: surfaces coloured by their
 /// interpolated normal (world space, xyz → rgb, unlit, no glass), and every
 /// opaque triangle's edges over whatever is drawn.

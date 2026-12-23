@@ -62,6 +62,8 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedClips: [LampClip]
     /// A volume's bulb intensity (`selected`'s; the default when not a volume).
     public var selectedBulbIntensity: Float
+    /// The scene's sky; nil for none.
+    public var sky: SkySettings?
     /// What Undo and Redo would take back or do again ("Move Cube"); empty
     /// when there is nothing.
     public var undoLabel: String
@@ -89,9 +91,11 @@ public struct SceneSummary: Equatable, Sendable {
         selectedModel: VolumeModel? = nil,
         selectedClips: [LampClip] = [],
         selectedBulbIntensity: Float = MetaballVolume.defaultBulbIntensity,
+        sky: SkySettings? = nil,
         undoLabel: String = "",
         redoLabel: String = ""
     ) {
+        self.sky = sky
         self.nodes = nodes
         self.selected = selected
         self.paused = paused
@@ -154,6 +158,7 @@ public struct SceneSummary: Equatable, Sendable {
             selectedModel: sel?.volume?.model,
             selectedClips: sel?.volume?.clips ?? [],
             selectedBulbIntensity: sel?.volume?.bulbIntensity ?? MetaballVolume.defaultBulbIntensity,
+            sky: scene.sky.map(SkySettings.init),
             undoLabel: undoLabel, redoLabel: redoLabel
         )
     }
