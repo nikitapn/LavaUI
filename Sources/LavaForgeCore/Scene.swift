@@ -730,6 +730,28 @@ public struct OrbitCamera: Equatable, Sendable {
         rotateLocal(Vec3(-dy * 0.008, -dx * 0.008, 0))
     }
 
+    /// Orbits around `preciseTarget`, yawing around `worldUp` (e.g. local
+    /// planet radial up) so the horizon stays level, and pitching around the
+    /// camera's local right axis.
+    public mutating func orbit(dx: Float, dy: Float, worldUp: Vec3) {
+        let upDir = worldUp.normalized
+        guard upDir.length > 0.5 else {
+            orbit(dx: dx, dy: dy)
+            return
+        }
+        let yawQ = Quat.axisAngle(upDir, -dx * 0.008)
+        let pitchQ = Quat.axisAngle(Vec3(1, 0, 0), -dy * 0.008)
+        orientation = (yawQ * orientation * pitchQ).normalized
+    }
+
+    /// Moves `preciseTarget` along the current view ray to `newDistance` ahead
+    /// of `preciseEye` without moving the eye itself.
+    public mutating func reanchor(distance newDistance: Float) {
+        let eye = preciseEye
+        distance = max(0.5, newDistance)
+        preciseTarget = eye - offset
+    }
+
     private mutating func rotateLocal(_ angles: Vec3) {
         orientation = (orientation * .eulerZXY(angles)).normalized
     }

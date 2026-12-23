@@ -169,6 +169,42 @@ extension Engine {
             resetScene()
             return ["ok": true]
 
+        case "list_part_catalog":
+            let query = (params["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts: [[String: Any]] = buildCatalog.allParts
+                .filter { query.isEmpty || $0.matchesSearch(query) }
+                .map { def in
+                    let dim = def.dimensionsMeters
+                    var entry: [String: Any] = [
+                        "id": def.id,
+                        "displayName": def.displayName,
+                        "category": def.category.rawValue,
+                        "hierarchyPath": def.effectivePath,
+                        "description": def.effectiveSummary,
+                        "dimensionsMeters": [Double(dim.w), Double(dim.h), Double(dim.d)],
+                        "stopsWater": def.stopsWater,
+                        "allowsTerrainOverlap": def.allowsTerrainOverlap,
+                        "ports": def.ports.map { p in
+                            [
+                                "id": Int(p.id),
+                                "cell": [Int(p.cell.x), Int(p.cell.y), Int(p.cell.z)],
+                                "dir": Self.dirLabel(p.dir),
+                                "kind": p.kind.rawValue,
+                                "diameter": Double(p.diameter),
+                            ] as [String: Any]
+                        },
+                        "specs": def.specRows.map { ["label": $0.label, "value": $0.value] },
+                    ]
+                    if let f = def.footing { entry["footingCells"] = Int(f) }
+                    if let p = def.power {
+                        entry["terminalSides"] = p.terminals.count
+                        entry["cableReachMeters"] = Double(p.reach)
+                    }
+                    if def.panel != nil { entry["hasGatePanel"] = true }
+                    return entry
+                }
+            return ["ok": true, "count": parts.count, "parts": parts]
+
         case "list_constructs":
             let list: [[String: Any]] = authored.constructs.map { c in
                 let conns = c.portConnections(catalog: buildCatalog)
@@ -176,6 +212,7 @@ extension Engine {
                     "id": Int(c.id),
                     "name": c.name,
                     "hostNodeId": Int(c.hostNodeId),
+                    "cellSize": Double(c.cellSize),
                     "parts": c.parts.count,
                     "connections": conns.count,
                     "openPorts": c.openPorts(catalog: buildCatalog).count,
@@ -183,29 +220,105 @@ extension Engine {
             }
             return ["ok": true, "constructs": list]
 
+        case "get_construct":
+            let c: Construct
+            if let cid = params["construct"] as? Int {
+                guard let idx = authored.constructIndex(of: UInt32(cid)) else {
+                    return ["ok": false, "error": "construct \(cid) not found"]
+                }
+                c = authored.constructs[idx]
+            } else if let first = authored.constructs.first {
+                c = first
+            } else {
+                return ["ok": false, "error": "no constructs in scene"]
+            }
+            let placed: [[String: Any]] = c.parts.map { p in
+                var d: [String: Any] = [
+                    "partInstanceId": Int(p.id),
+                    "partId": p.partId,
+                    "displayName": buildCatalog[p.partId]?.displayName ?? p.partId,
+                    "cell": [Int(p.cell.x), Int(p.cell.y), Int(p.cell.z)],
+                    "rot": Int(p.rot.rawValue),
+                ]
+                if let st = p.state {
+                    var stateDict: [String: Any] = [:]
+                    if let en = st.enabled { stateDict["enabled"] = en }
+                    if let open = st.openFraction { stateDict["openFraction"] = Double(open) }
+                    if let head = st.headMeters { stateDict["headMeters"] = Double(head) }
+                    if !stateDict.isEmpty { d["state"] = stateDict }
+                }
+                return d
+            }
+            let openPorts: [[String: Any]] = c.openPorts(catalog: buildCatalog).map { wp in
+                [
+                    "partInstanceId": Int(wp.partInstanceId),
+                    "portId": Int(wp.portId),
+                    "cell": [Int(wp.cell.x), Int(wp.cell.y), Int(wp.cell.z)],
+                    "neighborCell": [Int(wp.neighborCell.x), Int(wp.neighborCell.y), Int(wp.neighborCell.z)],
+                    "dir": Self.dirLabel(wp.dir),
+                    "kind": wp.kind.rawValue,
+                    "diameter": Double(wp.diameter),
+                ]
+            }
+            let cables = authored.cables
+                .filter { $0.a.construct == c.id || $0.b.construct == c.id }
+                .map { Self.cableDict($0) }
+            return [
+                "ok": true,
+                "id": Int(c.id),
+                "name": c.name,
+                "hostNodeId": Int(c.hostNodeId),
+                "cellSize": Double(c.cellSize),
+                "parts": placed,
+                "openPorts": openPorts,
+                "cables": cables,
+            ]
+
+        case "list_cables":
+            return ["ok": true, "cables": authored.cables.map { Self.cableDict($0) }]
+
         case "place_part":
-            guard let partId = params["partId"] as? String, buildCatalog[partId] != nil else {
+            guard let partId = params["partId"] as? String, let def = buildCatalog[partId] else {
                 return ["ok": false, "error": "unknown or missing partId"]
             }
-            let cx = Int32((params["x"] as? Int) ?? 0)
-            let cy = Int32((params["y"] as? Int) ?? 0)
-            let cz = Int32((params["z"] as? Int) ?? 0)
-            let rotRaw = UInt8(((params["rot"] as? Int) ?? 0) & 255)
-            let rot = Orientation24(rawValue: rotRaw % 24) ?? .identity
-            let before = Authoring(scene: authored, selected: selected)
             let cid: UInt32
+            let createdConstruct: Bool
             if let existingId = params["construct"] as? Int, authored.constructIndex(of: UInt32(existingId)) != nil {
                 cid = UInt32(existingId)
+                createdConstruct = false
             } else if let first = authored.constructs.first {
                 cid = first.id
+                createdConstruct = false
             } else {
                 cid = authored.addConstruct(name: "Construct 1", hostNodeId: Int32((params["hostNodeId"] as? Int) ?? -1))
+                createdConstruct = true
             }
+            let cellSize = authored.constructIndex(of: cid).map { authored.constructs[$0].cellSize } ?? kDefaultBuildCellSize
+            let cx: Int32
+            let cy: Int32
+            let cz: Int32
+            if let world = params["world"] as? [NSNumber], world.count == 3 {
+                let cs = Double(cellSize)
+                cx = Int32((world[0].doubleValue / cs).rounded())
+                var yCell = Int32((world[1].doubleValue / cs).rounded())
+                if (params["sinkFooting"] as? Bool) ?? true, let f = def.footing {
+                    yCell &-= f
+                }
+                cy = yCell
+                cz = Int32((world[2].doubleValue / cs).rounded())
+            } else {
+                cx = Int32((params["x"] as? Int) ?? 0)
+                cy = Int32((params["y"] as? Int) ?? 0)
+                cz = Int32((params["z"] as? Int) ?? 0)
+            }
+            let rot = Self.resolveOrientation(params)
+            let before = Authoring(scene: authored, selected: selected)
             var placedId: UInt32?
             authored.updateConstruct(cid) { c in
                 placedId = c.place(partId: partId, at: Cell3(cx, cy, cz), rot: rot, catalog: buildCatalog)?.id
             }
             guard let placedId else {
+                if createdConstruct { authored.constructs.removeAll { $0.id == cid } }
                 return ["ok": false, "error": "placement collision at (\(cx),\(cy),\(cz))"]
             }
             scene.constructs = authored.constructs
@@ -216,7 +329,29 @@ extension Engine {
                 now: ProcessInfo.processInfo.systemUptime
             )
             dirty = true
-            return ["ok": true, "construct": Int(cid), "partInstanceId": Int(placedId)]
+            var placedOpenPorts: [[String: Any]] = []
+            if let idx = authored.constructIndex(of: cid) {
+                placedOpenPorts = authored.constructs[idx]
+                    .openPorts(catalog: buildCatalog)
+                    .filter { $0.partInstanceId == placedId }
+                    .map { wp in
+                        [
+                            "portId": Int(wp.portId),
+                            "cell": [Int(wp.cell.x), Int(wp.cell.y), Int(wp.cell.z)],
+                            "neighborCell": [Int(wp.neighborCell.x), Int(wp.neighborCell.y), Int(wp.neighborCell.z)],
+                            "dir": Self.dirLabel(wp.dir),
+                            "kind": wp.kind.rawValue,
+                        ]
+                    }
+            }
+            return [
+                "ok": true,
+                "construct": Int(cid),
+                "partInstanceId": Int(placedId),
+                "cell": [Int(cx), Int(cy), Int(cz)],
+                "rot": Int(rot.rawValue),
+                "openPorts": placedOpenPorts,
+            ]
 
         case "remove_part":
             guard let cid = params["construct"] as? Int, let pid = params["partInstanceId"] as? Int else {
@@ -284,8 +419,8 @@ extension Engine {
             else {
                 return ["ok": false, "error": "missing construct/start/goal coordinates"]
             }
-            let sDir = CardinalDir(rawValue: UInt8(((params["startDir"] as? Int) ?? 4) % 6)) ?? .posZ
-            let gDir = (params["goalDir"] as? Int).flatMap { CardinalDir(rawValue: UInt8($0 % 6)) }
+            let sDir = Self.parseDir(params["startDir"]) ?? .posZ
+            let gDir = Self.parseDir(params["goalDir"])
             let plan = PipeRouter.route(
                 in: authored.constructs[idx],
                 startCell: Cell3(Int32(sx), Int32(sy), Int32(sz)),
@@ -723,6 +858,65 @@ extension Engine {
             "width": Int(w),
             "height": Int(h),
             "png_base64": pngData.base64EncodedString(),
+        ]
+    }
+
+    private static func dirLabel(_ dir: CardinalDir) -> String {
+        switch dir {
+        case .posX: "+x"
+        case .negX: "-x"
+        case .posY: "+y"
+        case .negY: "-y"
+        case .posZ: "+z"
+        case .negZ: "-z"
+        }
+    }
+
+    private static func parseDir(_ raw: Any?) -> CardinalDir? {
+        if let n = raw as? Int {
+            return CardinalDir(rawValue: UInt8(((n % 6) + 6) % 6))
+        }
+        if let s = raw as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "+x", "posx", "x", "east": return .posX
+            case "-x", "negx", "west": return .negX
+            case "+y", "posy", "y", "up": return .posY
+            case "-y", "negy", "down": return .negY
+            case "+z", "posz", "z", "south": return .posZ
+            case "-z", "negz", "north": return .negZ
+            default:
+                if let n = Int(s) {
+                    return CardinalDir(rawValue: UInt8(((n % 6) + 6) % 6))
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func resolveOrientation(_ params: [String: Any]) -> Orientation24 {
+        if let rotRaw = params["rot"] as? Int {
+            return Orientation24(rawValue: UInt8(((rotRaw % 24) + 24) % 24)) ?? .identity
+        }
+        var rot = Orientation24.identity
+        if let yaw = (params["yaw_deg"] as? NSNumber)?.doubleValue {
+            let steps = ((Int((yaw / 90.0).rounded()) % 4) + 4) % 4
+            for _ in 0..<steps { rot = rot.rotatedYaw90() }
+        }
+        if let pitch = (params["pitch_deg"] as? NSNumber)?.doubleValue {
+            let steps = ((Int((pitch / 90.0).rounded()) % 4) + 4) % 4
+            for _ in 0..<steps { rot = rot.rotatedPitch90() }
+        }
+        return rot
+    }
+
+    private static func cableDict(_ cable: PowerCable) -> [String: Any] {
+        [
+            "constructA": Int(cable.from.part.construct),
+            "partA": Int(cable.from.part.part),
+            "sideA": cable.from.side,
+            "constructB": Int(cable.to.part.construct),
+            "partB": Int(cable.to.part.part),
+            "sideB": cable.to.side,
         ]
     }
 }

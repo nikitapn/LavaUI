@@ -298,6 +298,17 @@ public enum PartCategory: String, CaseIterable, Codable, Hashable, Sendable {
     case structural
     case power
     case prop
+
+    public var displayName: String {
+        switch self {
+        case .pipe: "Pipes"
+        case .machine: "Machines"
+        case .storage: "Storage"
+        case .structural: "Structures"
+        case .power: "Power"
+        case .prop: "Props"
+        }
+    }
 }
 
 public enum PortKind: String, CaseIterable, Codable, Hashable, Sendable {
@@ -415,8 +426,124 @@ public struct PartDef: Equatable, Codable, Sendable {
     /// finds every dip under a wall that only stands on it.
     public var footing: Int32?
     public var power: PowerSpec?
+    /// Nested catalog hierarchy path (e.g. `["Hydraulics", "Pipes", "Straight"]`).
+    /// When omitted (for older JSON catalogs), falls back to `[category.displayName]`.
+    public var hierarchyPath: [String]?
+    /// Human-readable description shown in the Build Catalog overlay.
+    public var summary: String?
 
     public var stopsWater: Bool { blocksWater ?? (category == .structural) }
+
+    /// Resolved hierarchy path in the build catalog tree.
+    public var effectivePath: [String] {
+        if let path = hierarchyPath, !path.isEmpty { return path }
+        return [category.displayName]
+    }
+
+    /// Resolved description text for UI display.
+    public var effectiveSummary: String {
+        if let s = summary, !s.isEmpty { return s }
+        return "\(displayName) (\(category.displayName.lowercased()) part)."
+    }
+
+    /// Axis-aligned bounding dimensions of `footprint` in meters.
+    public var dimensionsMeters: (w: Float, h: Float, d: Float) {
+        guard let first = footprint.first else { return (0, 0, 0) }
+        var lo = first, hi = first
+        for c in footprint {
+            lo = Cell3(min(lo.x, c.x), min(lo.y, c.y), min(lo.z, c.z))
+            hi = Cell3(max(hi.x, c.x), max(hi.y, c.y), max(hi.z, c.z))
+        }
+        let cs = kDefaultBuildCellSize
+        return (
+            Float(hi.x - lo.x + 1) * cs,
+            Float(hi.y - lo.y + 1) * cs,
+            Float(hi.z - lo.z + 1) * cs
+        )
+    }
+
+    /// Key technical specs formatted for the Build Catalog detail view.
+    public var specRows: [(label: String, value: String)] {
+        var rows: [(String, String)] = []
+        let dim = dimensionsMeters
+        rows.append(("Size", String(format: "%.2f × %.2f × %.2f m", dim.w, dim.h, dim.d)))
+
+        if !ports.isEmpty {
+            let waterCount = ports.filter { $0.kind == .water }.count
+            let powerCount = ports.filter { $0.kind == .power }.count
+            let structCount = ports.filter { $0.kind == .structural }.count
+            var parts: [String] = []
+            if waterCount > 0 { parts.append("\(waterCount) water") }
+            if powerCount > 0 { parts.append("\(powerCount) power") }
+            if structCount > 0 { parts.append("\(structCount) structural") }
+            rows.append(("Ports", parts.joined(separator: ", ")))
+        }
+
+        if let h = hydraulic {
+            switch h {
+            case .pipe(let length, let diameter, _):
+                rows.append(("Hydraulics", String(format: "%.2f m run · Ø%.2f m", length, diameter)))
+            case .junction(let minorLossK, let diameter):
+                rows.append(("Hydraulics", String(format: "Ø%.2f m · K=%.1f", diameter, minorLossK)))
+            case .valve(let diameter, let check):
+                rows.append(("Hydraulics", String(format: "Ø%.2f m · %@", diameter, check ? "check valve" : "throttling")))
+            case .pump(let maxHead, let maxFlow, let diameter):
+                rows.append(("Hydraulics", String(format: "%.0f m head · %.1f m³/s · Ø%.2f m", maxHead, maxFlow, diameter)))
+            case .intake(let maxFlow, let diameter):
+                rows.append(("Hydraulics", String(format: "Up to %.1f m³/s · Ø%.2f m", maxFlow, diameter)))
+            case .outlet(let nozzle):
+                rows.append(("Hydraulics", String(format: "Ø%.2f m nozzle", nozzle)))
+            case .tank(let capacity, _, let topH):
+                rows.append(("Capacity", String(format: "%.1f m³ · %.1f m tall", capacity, topH)))
+            case .turbine(let bore, _, let depth):
+                rows.append(("Hydraulics", String(format: "Ø%.2f m bore · %.1f m dam", bore, depth)))
+            }
+        }
+
+        if let p = power {
+            switch p.role {
+            case .turbine(let volts, let maxWatts, let eff):
+                rows.append(("Power", String(format: "%.0f V · %.0f kW · %.0f%% eff", volts, maxWatts / 1000, eff * 100)))
+            case .load(let volts, let watts):
+                let kw = watts >= 1000 ? String(format: "%.1f kW", watts / 1000) : String(format: "%.0f W", watts)
+                rows.append(("Power", String(format: "%.0f V · %@ draw", volts, kw)))
+            case .pole:
+                rows.append(("Power", String(format: "Cable support · %.0f m span", p.reach)))
+            case .transformer(let low, let high, _, let iron):
+                let hiStr = high >= 1000 ? String(format: "%.0f kV", high / 1000) : String(format: "%.0f V", high)
+                rows.append(("Power", String(format: "%.0f V ↔ %@ · %.0f W core", low, hiStr, iron)))
+            }
+        }
+
+        var flags: [String] = []
+        if stopsWater { flags.append("Blocks water") }
+        if allowsTerrainOverlap { flags.append("Embeds in terrain") }
+        if let f = footing, f > 0 {
+            flags.append(String(format: "%.2f m footing", Float(f) * kDefaultBuildCellSize))
+        }
+        if panel != nil { flags.append("Operable gate") }
+        if !flags.isEmpty {
+            rows.append(("Placement", flags.joined(separator: " · ")))
+        }
+        return rows
+    }
+
+    /// Case-insensitive multi-token search across name, id, hierarchy, description, and specs.
+    public func matchesSearch(_ query: String) -> Bool {
+        let tokens = query
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace || $0 == "/" || $0 == ">" })
+        guard !tokens.isEmpty else { return true }
+        var haystack = displayName.lowercased()
+        haystack += " " + id.lowercased()
+        haystack += " " + category.rawValue.lowercased()
+        haystack += " " + effectivePath.joined(separator: " ").lowercased()
+        haystack += " " + effectiveSummary.lowercased()
+        for row in specRows {
+            haystack += " " + row.label.lowercased() + " " + row.value.lowercased()
+        }
+        return tokens.allSatisfy { haystack.contains($0) }
+    }
 
     public init(
         id: String,
@@ -434,7 +561,9 @@ public struct PartDef: Equatable, Codable, Sendable {
         solids: [CellBox]? = nil,
         panel: SlidingPanel? = nil,
         footing: Int32? = nil,
-        power: PowerSpec? = nil
+        power: PowerSpec? = nil,
+        hierarchyPath: [String]? = nil,
+        summary: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -452,6 +581,8 @@ public struct PartDef: Equatable, Codable, Sendable {
         self.panel = panel
         self.footing = footing
         self.power = power
+        self.hierarchyPath = hierarchyPath
+        self.summary = summary
     }
 
     /// Helper to build a solid box footprint `0..<sx, 0..<sy, 0..<sz`.

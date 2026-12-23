@@ -1321,10 +1321,91 @@ final class Engine: @unchecked Sendable {
         sendScene()
     }
 
+    private var lastOrbitAt: Double = 0
+    private var orbitUp: Vec3?
+
     func orbit(dx: Float, dy: Float) {
         if walk != nil { return turnWalk(dx: dx, dy: dy) }
-        camera.orbit(dx: dx, dy: dy)
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastOrbitAt > 0.25 {
+            reanchorOrbitPivot()
+        }
+        lastOrbitAt = now
+        if let up = orbitUp {
+            camera.orbit(dx: dx, dy: dy, worldUp: up)
+        } else {
+            camera.orbit(dx: dx, dy: dy)
+        }
         dirty = true
+    }
+
+    /// Re-anchors the orbit pivot onto whatever surface (built part, voxel
+    /// terrain, or mesh) sits at the center of the viewport so orbiting on a
+    /// planet surface pivots locally instead of around `(0, 0, 0)`.
+    private func reanchorOrbitPivot() {
+        orbitUp = nil
+        var bestDist: Float = .greatestFiniteMagnitude
+        var bestPlanetNode: Int32?
+        var bestLocalHit: Vec3?
+
+        if let ray = viewportRay(x: 0.5, y: 0.5) {
+            let eye = camera.preciseEye
+            let dir = SIMD3<Double>(Double(ray.direction.x), Double(ray.direction.y), Double(ray.direction.z))
+            let worldRay = (origin: eye, dir: dir)
+
+            // 1. Placed build parts
+            for (hostId, group) in Dictionary(grouping: constructs(along: worldRay), by: \.hostNodeId) {
+                let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
+                if let hit = BuildSnapper.raycastParts(rayOrigin: r.origin, rayDir: r.dir, constructs: group, catalog: buildCatalog) {
+                    let d = Float(hit.distance)
+                    if d > 0.2 && d < bestDist {
+                        bestDist = d
+                        if hostId >= 0, let entry = cmsVolumes[hostId], lf_cms_planet_radius(entry.vol) > 0 {
+                            bestPlanetNode = hostId
+                            let pt = r.origin + r.dir * Double(hit.distance)
+                            bestLocalHit = Vec3(Float(pt.x), Float(pt.y), Float(pt.z))
+                        }
+                    }
+                }
+            }
+
+            // 2. Voxel / planet terrain
+            for node in scene.nodes where node.voxel != nil {
+                if let hit = raycastVoxel(nodeID: node.id, x: 0.5, y: 0.5) {
+                    let d = (hit.world - camera.eye).length
+                    if d > 0.2 && d < bestDist {
+                        bestDist = d
+                        if let entry = cmsVolumes[node.id], lf_cms_planet_radius(entry.vol) > 0 {
+                            bestPlanetNode = node.id
+                            bestLocalHit = hit.local
+                        } else {
+                            bestPlanetNode = nil
+                            bestLocalHit = nil
+                        }
+                    }
+                }
+            }
+
+            // 3. Regular scene meshes
+            if let hit = scene.pick(ray, bounds: meshes.bounds(of:)),
+               let world = worldMatrix(of: hit) {
+                let d = (world.transformPoint(.zero) - camera.eye).length
+                if d > 0.2 && d < bestDist {
+                    bestDist = d
+                    bestPlanetNode = nil
+                    bestLocalHit = nil
+                }
+            }
+        }
+
+        if bestDist < .greatestFiniteMagnitude {
+            camera.reanchor(distance: bestDist)
+        }
+        if let planetId = bestPlanetNode, let localHit = bestLocalHit,
+           let world = worldMatrix(of: planetId), localHit.length > 1e-4 {
+            let up = world.transformDirection(localHit.normalized).normalized
+            if up.length > 0.5 { orbitUp = up }
+        }
     }
 
     func pan(dx: Float, dy: Float) {
@@ -2096,9 +2177,10 @@ final class Engine: @unchecked Sendable {
             authored.update(drag.nodeID) { $0.transform = updated }
             dirty = true
             sendTransform(drag.nodeID, updated)
-        } else {
-            orbit(dx: dx, dy: dy)
         }
+        // Bare LMB drag never orbits the camera (Unreal/Godot style): Alt+LMB
+        // orbits around the surface under the view center, RMB flies/looks,
+        // and MMB / Shift+LMB pans.
     }
 
     func pointerUp(x: Float, y: Float, moved: Float) {

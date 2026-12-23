@@ -176,6 +176,72 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             )
         elif name == "sculpt_at":
             r = engine_call("sculpt_at", {"x": float(arguments["x"]), "y": float(arguments["y"])})
+        elif name == "list_part_catalog":
+            p = {}
+            if "query" in arguments:
+                p["query"] = str(arguments["query"])
+            r = engine_call("list_part_catalog", p)
+        elif name in ("list_constructs", "list_cables", "power_status"):
+            r = engine_call(name)
+        elif name == "get_construct":
+            p = {}
+            if "construct" in arguments:
+                p["construct"] = int(arguments["construct"])
+            r = engine_call("get_construct", p)
+        elif name == "place_part":
+            p = {"partId": str(arguments["partId"])}
+            for k in ("construct", "hostNodeId", "x", "y", "z", "rot"):
+                if k in arguments:
+                    p[k] = int(arguments[k])
+            for k in ("yaw_deg", "pitch_deg"):
+                if k in arguments:
+                    p[k] = float(arguments[k])
+            if "world" in arguments:
+                p["world"] = [float(v) for v in arguments["world"]]
+            if "sinkFooting" in arguments:
+                p["sinkFooting"] = bool(arguments["sinkFooting"])
+            r = engine_call("place_part", p)
+        elif name == "remove_part":
+            r = engine_call(
+                "remove_part",
+                {"construct": int(arguments["construct"]), "partInstanceId": int(arguments["partInstanceId"])},
+            )
+        elif name == "route_pipe":
+            p = {
+                "construct": int(arguments["construct"]),
+                "startX": int(arguments["startX"]),
+                "startY": int(arguments["startY"]),
+                "startZ": int(arguments["startZ"]),
+                "goalX": int(arguments["goalX"]),
+                "goalY": int(arguments["goalY"]),
+                "goalZ": int(arguments["goalZ"]),
+            }
+            if "startDir" in arguments:
+                p["startDir"] = arguments["startDir"]
+            if "goalDir" in arguments:
+                p["goalDir"] = arguments["goalDir"]
+            r = engine_call("route_pipe", p)
+        elif name == "set_gate":
+            r = engine_call(
+                "set_gate",
+                {
+                    "construct": int(arguments["construct"]),
+                    "partInstanceId": int(arguments["partInstanceId"]),
+                    "open": float(arguments["open"]),
+                },
+            )
+        elif name == "connect_cable":
+            p = {
+                "constructA": int(arguments["constructA"]),
+                "partA": int(arguments["partA"]),
+                "constructB": int(arguments["constructB"]),
+                "partB": int(arguments["partB"]),
+            }
+            if "sideA" in arguments:
+                p["sideA"] = int(arguments["sideA"])
+            if "sideB" in arguments:
+                p["sideB"] = int(arguments["sideB"])
+            r = engine_call("connect_cable", p)
         elif name == "screenshot":
             target = int(arguments.get("target", 0))
             r = engine_call("screenshot", {"target": target})
@@ -524,6 +590,135 @@ TOOLS = [
             "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
             "required": ["x", "y"],
         },
+    },
+    {
+        "name": "list_part_catalog",
+        "description": (
+            "List build-system parts with their IDs, hierarchy paths, descriptions, dimensions (m), "
+            "ports, power terminals, and specs. Pass optional `query` to filter."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "default": ""}},
+        },
+    },
+    {
+        "name": "list_constructs",
+        "description": "List all build-system constructs in the scene with part, connection, and open-port counts.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_construct",
+        "description": (
+            "Inspect a construct's placed parts (instance IDs, partIds, cells, rotations, state), "
+            "open ports (with neighbor cells and directions), and attached cables."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"construct": {"type": "integer"}},
+        },
+    },
+    {
+        "name": "list_cables",
+        "description": "List all power cables connecting parts in the scene.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "place_part",
+        "description": (
+            "Place a build-system part on a construct's 0.25 m grid. Specify either integer cell "
+            "coordinates (x, y, z) or `world: [wx, wy, wz]` in meters (with optional `sinkFooting`, "
+            "default true). Orient with `yaw_deg` / `pitch_deg` (90-deg steps) or raw `rot` (0..23). "
+            "Returns construct ID, partInstanceId, resolved cell, rot, and openPorts."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "partId": {"type": "string"},
+                "construct": {"type": "integer"},
+                "hostNodeId": {"type": "integer"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "z": {"type": "integer"},
+                "world": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "sinkFooting": {"type": "boolean", "default": True},
+                "yaw_deg": {"type": "number"},
+                "pitch_deg": {"type": "number"},
+                "rot": {"type": "integer"},
+            },
+            "required": ["partId"],
+        },
+    },
+    {
+        "name": "remove_part",
+        "description": "Remove a placed part from a construct and prune any cables attached to it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "construct": {"type": "integer"},
+                "partInstanceId": {"type": "integer"},
+            },
+            "required": ["construct", "partInstanceId"],
+        },
+    },
+    {
+        "name": "route_pipe",
+        "description": (
+            "Auto-route a pipe between two construct grid cells. `startDir` and optional `goalDir` "
+            "accept '+x', '-x', '+y', '-y', '+z', '-z' (or 0..5)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "construct": {"type": "integer"},
+                "startX": {"type": "integer"},
+                "startY": {"type": "integer"},
+                "startZ": {"type": "integer"},
+                "startDir": {"oneOf": [{"type": "string"}, {"type": "integer"}], "default": "+z"},
+                "goalX": {"type": "integer"},
+                "goalY": {"type": "integer"},
+                "goalZ": {"type": "integer"},
+                "goalDir": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+            },
+            "required": ["construct", "startX", "startY", "startZ", "goalX", "goalY", "goalZ"],
+        },
+    },
+    {
+        "name": "set_gate",
+        "description": "Open or close a sluice gate part (`open` in 0.0..1.0).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "construct": {"type": "integer"},
+                "partInstanceId": {"type": "integer"},
+                "open": {"type": "number"},
+            },
+            "required": ["construct", "partInstanceId", "open"],
+        },
+    },
+    {
+        "name": "connect_cable",
+        "description": (
+            "Toggle a power cable between two parts' terminals. `sideA`/`sideB` default to 0 "
+            "(use 1 for a transformer's high-voltage side)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "constructA": {"type": "integer"},
+                "partA": {"type": "integer"},
+                "sideA": {"type": "integer", "default": 0},
+                "constructB": {"type": "integer"},
+                "partB": {"type": "integer"},
+                "sideB": {"type": "integer", "default": 0},
+            },
+            "required": ["constructA", "partA", "constructB", "partB"],
+        },
+    },
+    {
+        "name": "power_status",
+        "description": "Return current power grid generation/load (watts), turbine flow/head, and part power levels.",
+        "inputSchema": {"type": "object", "properties": {}},
     },
 ]
 

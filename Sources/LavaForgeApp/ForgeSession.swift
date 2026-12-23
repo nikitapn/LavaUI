@@ -85,6 +85,8 @@ final class ForgeSession: @unchecked Sendable {
     var sculptActive = false
     /// Modular 3D Build mode state (`0.25 m` construct grids).
     var buildActive = false
+    /// Whether the Build Catalog tree/search/preview overlay is open.
+    var showsBuildCatalog = false
     /// 0 = Place, 1 = Route (Phase B3), 2 = Delete, 3 = Operate, 4 = Cable.
     var buildMode: UInt8 = 0
     var buildCategory: PartCategory = .pipe
@@ -93,6 +95,7 @@ final class ForgeSession: @unchecked Sendable {
     var buildSnapCells: UInt8 = 1
     var buildRot: Orientation24 = .identity
     var buildPortIndex: UInt8 = 0
+    @ObservationIgnored let buildCatalogState = BuildCatalogState()
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
     /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 or
@@ -185,6 +188,7 @@ final class ForgeSession: @unchecked Sendable {
     }
 
     @ObservationIgnored let link: EngineLink
+    @ObservationIgnored let resources: any GPUResourceHost
     @ObservationIgnored private let builder: ScriptBuilder?
     /// The newest library built.
     @ObservationIgnored private var library: String?
@@ -209,6 +213,7 @@ final class ForgeSession: @unchecked Sendable {
     @ObservationIgnored private var loadAsked: LibraryStamp?
 
     init(host: any GPUResourceHost, project: String?) {
+        self.resources = host
         self.project = project
         self.scenePath = project.map { ($0 as NSString).appendingPathComponent("scene.json") }
         if let saved = AppSettings.value(forKey: Self.dockLayoutSettingKey, as: DockLayout<ForgePanel>.self),
@@ -566,6 +571,7 @@ final class ForgeSession: @unchecked Sendable {
         link.sendUnreliable { $0.setFlyKeys(mask: next.rawValue) }
     }
 
+    func orbit(dx: Float, dy: Float) { link.sendUnreliable { $0.orbit(dx: dx, dy: dy) } }
     func pan(dx: Float, dy: Float) { link.sendUnreliable { $0.pan(dx: dx, dy: dy) } }
     func look(dx: Float, dy: Float) { link.sendUnreliable { $0.look(dx: dx, dy: dy) } }
     func frameSelected() { link.send("FrameSelected") { try await $0.frameSelected() } }
@@ -724,6 +730,9 @@ final class ForgeSession: @unchecked Sendable {
     ) {
         if let active {
             buildActive = active
+            if !active {
+                showsBuildCatalog = false
+            }
             if active && sculptActive {
                 setSculpt(active: false)
             }
@@ -736,8 +745,9 @@ final class ForgeSession: @unchecked Sendable {
                 buildPartId = first.id
             }
         }
-        if let partId, PartCatalog.default[partId] != nil {
+        if let partId, let part = PartCatalog.default[partId] {
             buildPartId = partId
+            buildCategory = part.category
         }
         if let snapCells { buildSnapCells = max(1, min(snapCells, 8)) }
         if let rot { buildRot = rot }
@@ -748,6 +758,16 @@ final class ForgeSession: @unchecked Sendable {
             try await engine.setBuildTool(
                 active: a, mode: m, partId: pid, snapCells: sc, rot: r, portIndex: pi
             )
+        }
+    }
+
+    func toggleBuildCatalog() {
+        showsBuildCatalog.toggle()
+        if showsBuildCatalog {
+            buildCatalogState.hoveredPartId = nil
+            if let current = PartCatalog.default[buildPartId] {
+                buildCatalogState.reveal(current)
+            }
         }
     }
 

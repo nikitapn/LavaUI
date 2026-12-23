@@ -169,7 +169,7 @@ extension Engine {
     }
 
     /// Convert a world-space ray into a construct host node's local space (or world space if hostNodeId == -1).
-    private func rayInHostSpace(
+    func rayInHostSpace(
         worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>),
         hostNodeId: Int32
     ) -> (origin: SIMD3<Double>, dir: SIMD3<Double>) {

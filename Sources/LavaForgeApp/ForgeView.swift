@@ -122,8 +122,22 @@ struct ForgeView: View {
         case KeyCode.g where plain:
             session.frameSelected()
         case KeyCode.escape:
-            guard session.fullscreen else { return false }
-            session.leaveFullscreen()
+            if session.showsBuildCatalog {
+                session.showsBuildCatalog = false
+            } else {
+                guard session.fullscreen else { return false }
+                session.leaveFullscreen()
+            }
+        case KeyCode.b where plain:
+            if !session.buildActive {
+                session.setBuild(active: true)
+                session.showsBuildCatalog = true
+                if let current = PartCatalog.default[session.buildPartId] {
+                    session.buildCatalogState.reveal(current)
+                }
+            } else {
+                session.toggleBuildCatalog()
+            }
         case KeyCode.w where plain:
             session.setGizmoMode(.move)
         case KeyCode.e where plain:
@@ -507,6 +521,7 @@ private struct Viewport: View {
                 let w = max(gesture.frame.w, 1), h = max(gesture.frame.h, 1)
                 let nx = gesture.localX / w, ny = gesture.localY / h
                 let isShift = KeyMods.contains(gesture.mods, KeyMods.shift)
+                let isAlt = KeyMods.contains(gesture.mods, KeyMods.alt)
                 switch gesture.phase {
                 case .began:
                     FocusManager.clear()
@@ -514,7 +529,7 @@ private struct Viewport: View {
                     if gesture.button == 1 {
                         // On foot the keys walk with no button held.
                         if !session.isWalking { session.setFlyMode(true) }
-                    } else if gesture.button == 0 && !isShift {
+                    } else if gesture.button == 0 && !isShift && !isAlt {
                         session.pointerDown(x: nx, y: ny)
                     }
                 case .moved:
@@ -522,19 +537,23 @@ private struct Viewport: View {
                     let dx = gesture.localX - last.x, dy = gesture.localY - last.y
                     drag = (gesture.localX, gesture.localY, last.moved + abs(dx) + abs(dy), last.button, last.mods)
                     let panMod = KeyMods.contains(last.mods, KeyMods.shift)
+                    let orbitMod = KeyMods.contains(last.mods, KeyMods.alt)
                     if last.button == 1 {
                         session.look(dx: dx, dy: dy)
                     } else if last.button == 2 || (last.button == 0 && panMod) {
                         session.pan(dx: dx, dy: dy)
+                    } else if last.button == 0 && orbitMod {
+                        session.orbit(dx: dx, dy: dy)
                     } else if last.button == 0 {
                         session.pointerMove(x: nx, y: ny, dx: dx, dy: dy)
                     }
                 case .ended:
                     if let last = drag {
                         let panMod = KeyMods.contains(last.mods, KeyMods.shift)
+                        let orbitMod = KeyMods.contains(last.mods, KeyMods.alt)
                         if last.button == 1 {
                             if session.isFlying { session.setFlyMode(false) }
-                        } else if last.button == 0 && !panMod {
+                        } else if last.button == 0 && !panMod && !orbitMod {
                             session.pointerUp(x: nx, y: ny, moved: last.moved)
                         }
                     }
@@ -617,22 +636,12 @@ private struct Viewport: View {
                                         : "Click two power parts to tie a cable, or to take it away", color: Theme.current.textSecondary)
                                     .padding(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
                             } else {
-                                let cats = PartCategory.allCases
-                                let catIdx = cats.firstIndex(of: session.buildCategory) ?? 0
-                                Button(session.buildCategory.rawValue.capitalized, style: gizmoBtn) {
-                                    let nextCat = cats[(catIdx + 1) % cats.count]
-                                    session.setBuild(category: nextCat)
+                                let partTitle = PartCatalog.default[session.buildPartId]?.displayName ?? session.buildPartId
+                                let catalogLabel = (session.showsBuildCatalog ? "▾ " : "▸ ") + partTitle
+                                Button(catalogLabel, style: session.showsBuildCatalog ? gizmoActive : gizmoBtn) {
+                                    session.toggleBuildCatalog()
                                 }
-                                .agentId("build-category")
-                                let catParts = PartCatalog.default.parts(in: session.buildCategory)
-                                let partIdx = catParts.firstIndex(where: { $0.id == session.buildPartId }) ?? 0
-                                let partTitle = catParts.isEmpty ? session.buildPartId : catParts[partIdx].displayName
-                                Button(partTitle, style: gizmoBtn) {
-                                    guard !catParts.isEmpty else { return }
-                                    let next = catParts[(partIdx + 1) % catParts.count]
-                                    session.setBuild(partId: next.id)
-                                }
-                                .agentId("build-part")
+                                .agentId("build-catalog-toggle")
                                 let snapOptions: [UInt8] = [1, 2, 4]
                                 let snapIdx = snapOptions.firstIndex(of: session.buildSnapCells) ?? 0
                                 let snapText = String(format: "%.2fm", Float(session.buildSnapCells) * kDefaultBuildCellSize)
@@ -773,6 +782,30 @@ private struct Viewport: View {
                         PerfOverlay(session: session)
                     }
                 }
+            }
+        }
+        .overlay(alignment: .topLeading, insets: EdgeInsets(top: 102, leading: 10)) {
+            if !session.fullscreen && session.buildActive && session.showsBuildCatalog {
+                BuildCatalogOverlay(
+                    catalog: .default,
+                    selectedPartId: session.buildPartId,
+                    resources: session.resources,
+                    modelSearchDirs: BuildCatalogState.defaultModelSearchDirs(scenePath: session.scenePath),
+                    state: session.buildCatalogState,
+                    onSelectPart: { part, closeOverlay in
+                        session.setBuild(
+                            mode: session.buildMode >= 3 ? 0 : nil,
+                            category: part.category,
+                            partId: part.id
+                        )
+                        if closeOverlay {
+                            session.showsBuildCatalog = false
+                        }
+                    },
+                    onClose: {
+                        session.showsBuildCatalog = false
+                    }
+                )
             }
         }
     }
