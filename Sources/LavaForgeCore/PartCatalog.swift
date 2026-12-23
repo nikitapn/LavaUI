@@ -125,7 +125,7 @@ public struct PartCatalog: Sendable {
     ]
     static let sluicePanel = CellBox(Cell3(2, 4, 1), Cell3(9, 11, 2))
 
-    /// The 23 built-in starter parts calibrated to the 0.25 m build grid.
+    /// The 24 built-in starter parts calibrated to the 0.25 m build grid.
     public static let builtInParts: [PartDef] = [
         // MARK: Pipes (Ø0.20 m inner, fits cleanly inside 1×1 = 0.25 m cross-section)
         PartDef(
@@ -345,7 +345,22 @@ public struct PartCatalog: Sendable {
             roughness: 0.78,
             allowsTerrainOverlap: true,
             hierarchyPath: ["Structures", "Foundations"],
-            summary: "1 × 1 m concrete pad that embeds into sloped terrain to create a level building deck."
+            summary: "1 × 1 m concrete pad that embeds into sloped terrain to create a level building deck. Drag to bulk-fill platforms."
+        ),
+        PartDef(
+            id: "struct.cement.1",
+            displayName: "Cement Cube 1m",
+            category: .structural,
+            footprint: PartDef.boxFootprint(4, 4, 4),
+            ports: [],
+            mesh: .procedural("struct.cement.1"),
+            defaultColor: [0.66, 0.65, 0.62, 1.0],
+            metallic: 0.0,
+            roughness: 0.90,
+            allowsTerrainOverlap: true,
+            solids: [CellBox(.zero, Cell3(3, 3, 3))],
+            hierarchyPath: ["Structures", "Blocks"],
+            summary: "1 × 1 × 1 m solid concrete block for custom walls, piers, and structures. Click and drag in Place mode for bulk placement."
         ),
         // Cement for dams: a metre thick, with the lowest metre a footing in
         // the ground, and all of them level when put side by side.
@@ -363,7 +378,7 @@ public struct PartCatalog: Sendable {
             solids: [CellBox(.zero, Cell3(7, 11, 3))],
             footing: 4,
             hierarchyPath: ["Structures", "Dams & Walls"],
-            summary: "2 m wide, 1 m thick reinforced concrete dam wall with a 1 m buried footing to seal against seepage."
+            summary: "2 m wide, 1 m thick reinforced concrete dam wall with a 1 m buried footing to seal against seepage. Drag to lay rows."
         ),
         PartDef(
             id: "struct.cement.4",
@@ -379,7 +394,7 @@ public struct PartCatalog: Sendable {
             solids: [CellBox(.zero, Cell3(15, 19, 3))],
             footing: 4,
             hierarchyPath: ["Structures", "Dams & Walls"],
-            summary: "Large 4 m wide, 4 m tall concrete dam wall (plus 1 m footing) for impounding deep reservoirs."
+            summary: "Large 4 m wide, 4 m tall concrete dam wall (plus 1 m footing) for impounding deep reservoirs. Drag to lay rows."
         ),
         // An opening 2 m wide and high at ground level. Shut, the panel is
         // level with a 2 m wall's crest; open, it is up between the piers.

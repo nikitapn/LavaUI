@@ -162,6 +162,9 @@ struct ForgeView: View {
             } else {
                 session.toggleBuildCatalog()
             }
+        case KeyCode.tab where plain:
+            guard session.buildActive && !session.showsBuildCatalog else { return false }
+            session.setBuild(portIndex: session.buildPortIndex &+ 1)
         case KeyCode.w where plain:
             session.setGizmoMode(.move)
         case KeyCode.e where plain:

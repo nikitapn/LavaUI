@@ -28,6 +28,7 @@ public enum ProceduralPartMeshes {
         case "pipe.outlet":     return makeOutlet(cs: cs)
         case "pipe.tank.small": return makeTankSmall(cs: cs)
         case "struct.foundation": return makeFoundation(cs: cs)
+        case "struct.cement.1": return makeBoxes([CellBox(.zero, Cell3(3, 3, 3))], cs: cs)
         case "struct.cement.2": return makeBoxes([CellBox(.zero, Cell3(7, 11, 3))], cs: cs)
         case "struct.cement.4": return makeBoxes([CellBox(.zero, Cell3(15, 19, 3))], cs: cs)
         case "struct.gate.sluice": return makeBoxes(PartCatalog.sluiceFrame, cs: cs)

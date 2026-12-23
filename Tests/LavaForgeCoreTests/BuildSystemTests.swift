@@ -52,7 +52,7 @@ final class BuildSystemTests: XCTestCase {
 
     func testBuiltInCatalogAndProceduralMeshesAreValid() {
         let catalog = PartCatalog.default
-        XCTAssertEqual(catalog.allParts.count, 23)
+        XCTAssertEqual(catalog.allParts.count, 24)
 
         for part in catalog.allParts {
             XCTAssertFalse(part.footprint.isEmpty, "Empty footprint for \(part.id)")
@@ -550,5 +550,80 @@ final class BuildSystemTests: XCTestCase {
             }
             XCTAssertGreaterThan(litPixels, 120, "\(id) thumbnail should contain rendered geometry")
         }
+    }
+
+    func testBulkPlacementPlanAndCollisionCheck() throws {
+        let catalog = PartCatalog.default
+        let cube = try XCTUnwrap(catalog["struct.cement.1"])
+        XCTAssertTrue(cube.isBulkPlaceable)
+        XCTAssertTrue(try XCTUnwrap(catalog["struct.foundation"]).isBulkPlaceable)
+        XCTAssertTrue(try XCTUnwrap(catalog["struct.cement.2"]).isBulkPlaceable)
+        XCTAssertFalse(try XCTUnwrap(catalog["struct.gate.sluice"]).isBulkPlaceable)
+        XCTAssertFalse(try XCTUnwrap(catalog["pipe.straight.4"]).isBulkPlaceable)
+        XCTAssertTrue(try XCTUnwrap(ProceduralPartMeshes.generate("struct.cement.1")).isValid)
+
+        // 3 × 2 horizontal platform of 1 m cement cubes (stride 4×4×4 cells).
+        var c = Construct(id: 1, hostNodeId: -1)
+        // Occupy the middle cell (4, 0, 0) to verify per-slot validity.
+        XCTAssertNotNil(c.place(partId: "struct.cement.1", at: Cell3(4, 0, 0), catalog: catalog))
+
+        let plan = try XCTUnwrap(BuildBulkPlan.plan(
+            partId: "struct.cement.1",
+            startCell: Cell3(0, 0, 0),
+            endCell: Cell3(8, 0, 4),
+            rot: .identity,
+            construct: c,
+            catalog: catalog
+        ))
+        XCTAssertEqual(plan.dimensions, Cell3(3, 1, 2))
+        XCTAssertEqual(plan.items.count, 6)
+        XCTAssertEqual(plan.validCount, 5)
+        XCTAssertFalse(plan.items.first(where: { $0.cell == Cell3(4, 0, 0) })!.isValid)
+
+        // Rotated 2 m cement wall (8×12×4 -> rotated 90° becomes stride 4×12×8).
+        let rot90 = Orientation24.identity.rotatedYaw90()
+        let wallPlan = try XCTUnwrap(BuildBulkPlan.plan(
+            partId: "struct.cement.2",
+            startCell: Cell3(0, 0, 0),
+            endCell: Cell3(0, 0, 16),
+            rot: rot90,
+            construct: nil,
+            catalog: catalog
+        ))
+        XCTAssertEqual(wallPlan.stride, Cell3(4, 12, 8))
+        XCTAssertEqual(wallPlan.items.map(\.cell), [Cell3(0, 0, 0), Cell3(0, 0, 8), Cell3(0, 0, 16)])
+
+        // Respects maxCount cap on huge drags.
+        let capped = try XCTUnwrap(BuildBulkPlan.plan(
+            partId: "struct.cement.1",
+            startCell: .zero,
+            endCell: Cell3(400, 0, 400),
+            rot: .identity,
+            construct: nil,
+            catalog: catalog,
+            maxCount: 25
+        ))
+        XCTAssertLessThanOrEqual(capped.items.count, 25)
+
+        // Plane auto-selection from snapped face and Tab cycle order.
+        XCTAssertEqual(BuildBulkPlane.forSnapFace(nil), .xz)
+        XCTAssertEqual(BuildBulkPlane.forSnapFace(.posY), .xz)
+        XCTAssertEqual(BuildBulkPlane.forSnapFace(.posZ), .xy)
+        XCTAssertEqual(BuildBulkPlane.forSnapFace(.negX), .zy)
+        XCTAssertEqual(BuildBulkPlane.xz.next, .xy)
+        XCTAssertEqual(BuildBulkPlane.xy.next, .zy)
+        XCTAssertEqual(BuildBulkPlane.zy.next, .xz)
+
+        // Ray projection onto XY vertical wall plane produces X + Y deltas, keeping Z fixed.
+        let xyTarget = BuildBulkPlan.targetCell(
+            startCell: .zero,
+            rot: .identity,
+            cellSize: kDefaultBuildCellSize,
+            part: cube,
+            plane: .xy,
+            localRayOrigin: SIMD3(0.375, 0.375, 5.375),
+            localRayDir: SIMD3(2.0, 2.0, -5.0)
+        )
+        XCTAssertEqual(xyTarget, Cell3(8, 8, 0))
     }
 }

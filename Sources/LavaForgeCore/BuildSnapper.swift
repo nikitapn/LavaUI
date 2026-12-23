@@ -47,6 +47,8 @@ public struct BuildCandidate: Equatable, Sendable {
     public var hostConstructOrientation: Quat
     /// Cell size in meters.
     public var cellSize: Float
+    /// Face normal of the existing part this candidate snapped onto, if any.
+    public var snapFace: CardinalDir? = nil
 }
 
 /// Portable 3-tier build snapper:
@@ -184,7 +186,8 @@ public enum BuildSnapper {
                 isValid: valid,
                 hostPreviewCenter: construct.cellCenterInHost(anchorCell),
                 hostConstructOrientation: construct.orientationQuat,
-                cellSize: construct.cellSize
+                cellSize: construct.cellSize,
+                snapFace: hit.faceNormal
             )
         }
 

@@ -25,6 +25,13 @@ struct PartPiece {
     var roughness: Float
 }
 
+/// Active LMB drag for bulk placement of simple structural blocks.
+struct BuildBulkDrag {
+    var start: BuildCandidate
+    var plane: BuildBulkPlane
+    var plan: BuildBulkPlan
+}
+
 // MARK: - Build Mode Controller (Engine Extension)
 
 extension Engine {
@@ -85,9 +92,29 @@ extension Engine {
 
     func setBuildTool(active: Bool, mode: UInt8, partId: String,
                       snapCells: UInt8, rot: UInt8, portIndex: UInt8) {
+        // Pressing Tab mid-drag bumps portIndex: cycle the 2D drag plane live
+        // (`XZ → XY → ZY`) without cancelling the active bulk drag.
+        if var drag = buildBulkDrag,
+           active == buildActive,
+           min(mode, 4) == buildMode,
+           partId == buildPartId,
+           rot == buildRot.rawValue,
+           portIndex != buildPortIndex
+        {
+            buildPortIndex = portIndex
+            drag.plane = drag.plane.next
+            buildBulkDrag = drag
+            if let cursor = lastBuildCursor {
+                updateBuildBulkDrag(x: cursor.0, y: cursor.1)
+            }
+            dirty = true
+            return
+        }
+
         buildActive = active
         buildMode = min(mode, 4)
         buildGateHover = nil
+        buildBulkDrag = nil
         cableFrom = nil
         cableHover = nil
         if !partId.isEmpty, buildCatalog[partId] != nil {
@@ -310,6 +337,34 @@ extension Engine {
         }
 
         guard let candidate = buildPreview, candidate.isValid else { return }
+
+        // Simple structural blocks (cubes, foundations, dam walls) enter
+        // drag-to-bulk-place on LMB down and commit on LMB up; a quick click
+        // still places a single block.
+        if let def = buildCatalog[candidate.partId], def.isBulkPlaceable {
+            let existing: Construct? = switch candidate.anchor {
+            case .existingConstruct(let cid): scene.constructs.first { $0.id == cid }
+            case .newConstruct: nil
+            }
+            if let plan = BuildBulkPlan.plan(
+                partId: candidate.partId,
+                startCell: candidate.cell,
+                endCell: candidate.cell,
+                rot: candidate.rot,
+                cellSize: candidate.cellSize,
+                construct: existing,
+                catalog: buildCatalog
+            ) {
+                buildBulkDrag = BuildBulkDrag(
+                    start: candidate,
+                    plane: BuildBulkPlane.forSnapFace(candidate.snapFace),
+                    plan: plan
+                )
+                dirty = true
+                return
+            }
+        }
+
         let before = Authoring(scene: authored, selected: selected)
         switch candidate.anchor {
         case .existingConstruct(let cid):
@@ -337,6 +392,119 @@ extension Engine {
             now: ProcessInfo.processInfo.systemUptime
         )
         updateBuildHover(x: x, y: y)
+        dirty = true
+    }
+
+    // MARK: - Bulk Placement Drag
+
+    /// Reference construct frame (existing or virtual new construct) for `candidate`.
+    private func bulkRefConstruct(for candidate: BuildCandidate) -> (construct: Construct, existing: Construct?) {
+        switch candidate.anchor {
+        case .existingConstruct(let cid):
+            if let existing = scene.constructs.first(where: { $0.id == cid }) {
+                return (existing, existing)
+            }
+            let fallback = Construct(
+                id: cid, hostNodeId: -1, origin: candidate.hostPreviewCenter,
+                orientation: candidate.hostConstructOrientation, cellSize: candidate.cellSize
+            )
+            return (fallback, nil)
+        case .newConstruct(let hostNodeId, let origin, let orientation):
+            let virtual = Construct(
+                id: 0, hostNodeId: hostNodeId, origin: origin,
+                orientation: orientation, cellSize: candidate.cellSize
+            )
+            return (virtual, nil)
+        }
+    }
+
+    func updateBuildBulkDrag(x: Float, y: Float) {
+        lastBuildCursor = (x, y)
+        guard var drag = buildBulkDrag,
+              let def = buildCatalog[drag.start.partId],
+              let worldRay = buildWorldRay(x: x, y: y)
+        else { return }
+
+        let (ref, existing) = bulkRefConstruct(for: drag.start)
+        let rHost = rayInHostSpace(worldRay: worldRay, hostNodeId: ref.hostNodeId)
+        let localOrigin = ref.rotateToLocal(rHost.origin - ref.originVec)
+        let localDir = ref.rotateToLocal(rHost.dir)
+
+        let endCell = BuildBulkPlan.targetCell(
+            startCell: drag.start.cell,
+            rot: drag.start.rot,
+            cellSize: drag.start.cellSize,
+            part: def,
+            plane: drag.plane,
+            localRayOrigin: localOrigin,
+            localRayDir: localDir
+        )
+        guard let nextPlan = BuildBulkPlan.plan(
+            partId: drag.start.partId,
+            startCell: drag.start.cell,
+            endCell: endCell,
+            rot: drag.start.rot,
+            cellSize: drag.start.cellSize,
+            construct: existing,
+            catalog: buildCatalog
+        ) else { return }
+
+        if nextPlan != drag.plan {
+            drag.plan = nextPlan
+            buildBulkDrag = drag
+            dirty = true
+        }
+    }
+
+    func commitBuildBulkDrag() {
+        guard let drag = buildBulkDrag else { return }
+        buildBulkDrag = nil
+        let validItems = drag.plan.items.filter(\.isValid)
+        guard !validItems.isEmpty else {
+            dirty = true
+            return
+        }
+
+        let before = Authoring(scene: authored, selected: selected)
+        let cid: UInt32
+        switch drag.start.anchor {
+        case .existingConstruct(let existingId):
+            cid = existingId
+        case .newConstruct(let hostNodeId, let origin, let orientation):
+            cid = authored.addConstruct(
+                name: "Construct \(authored.constructs.count + 1)",
+                hostNodeId: hostNodeId,
+                origin: origin,
+                orientation: orientation,
+                cellSize: drag.start.cellSize
+            )
+        }
+
+        var placedCount = 0
+        authored.updateConstruct(cid) { c in
+            placedCount = c.placeBulk(
+                partId: drag.plan.partId,
+                cells: validItems.map(\.cell),
+                rot: drag.plan.rot,
+                catalog: buildCatalog
+            )
+        }
+        guard placedCount > 0 else {
+            dirty = true
+            return
+        }
+
+        scene.constructs = authored.constructs
+        syncConstructPipesToFloods()
+        history.record(
+            before: before,
+            after: Authoring(scene: authored, selected: selected),
+            label: placedCount == 1 ? "Place Part" : "Place \(placedCount) Parts",
+            now: ProcessInfo.processInfo.systemUptime
+        )
+        if let cursor = lastBuildCursor {
+            updateBuildHover(x: cursor.0, y: cursor.1)
+        }
         dirty = true
     }
 
@@ -375,8 +543,25 @@ extension Engine {
         appendPartsApart(eye: eye, into: &instances)
         appendCableGhost(eye: eye, into: &instances)
 
-        // Translucent / highlighted ghost mesh preview while placing.
-        if buildActive, buildMode == 0, let preview = buildPreview, let def = buildCatalog[preview.partId] {
+        // Multi-block ghost preview while dragging bulk structural placement.
+        if buildActive, buildMode == 0, let drag = buildBulkDrag, let def = buildCatalog[drag.plan.partId] {
+            let (ref, _) = bulkRefConstruct(for: drag.start)
+            let pieces = partPieces(def)
+            for item in drag.plan.items {
+                let base = placed(
+                    PlacedPart(id: 0, partId: drag.plan.partId, cell: item.cell, rot: drag.plan.rot),
+                    in: ref
+                )
+                for piece in pieces {
+                    add(piece, base * piece.local) { inst in
+                        inst.color = item.isValid ? (0.25, 0.88, 0.52, 0.85) : (0.95, 0.25, 0.22, 0.85)
+                        inst.emissive = 0.25
+                        inst.metallic = 0.1
+                        inst.roughness = 0.5
+                    }
+                }
+            }
+        } else if buildActive, buildMode == 0, let preview = buildPreview, let def = buildCatalog[preview.partId] {
             let hostId: Int32 = switch preview.anchor {
             case .existingConstruct(let cid): scene.constructs.first { $0.id == cid }?.hostNodeId ?? -1
             case .newConstruct(let id, _, _): id
@@ -430,8 +615,43 @@ extension Engine {
 
         depthLines += finder.portMarks ?? portMarks()
 
-        // Draw wireframe box around ghost preview footprint.
-        if buildMode == 0, let preview = buildPreview, let def = buildCatalog[preview.partId] {
+        // Draw overall wireframe box around bulk placement drag preview.
+        if buildMode == 0, let drag = buildBulkDrag {
+            let plan = drag.plan
+            let valid = plan.validCount
+            let wireColor: (Float, Float, Float, Float) = valid == plan.items.count
+                ? (0.20, 0.95, 0.55, 0.95)
+                : valid > 0 ? (0.98, 0.78, 0.20, 0.95) : (1.0, 0.25, 0.20, 0.95)
+            let (ref, _) = bulkRefConstruct(for: drag.start)
+            let cs = Double(plan.cellSize)
+            let half = cs * 0.5
+            let lo = plan.boundsMin, hi = plan.boundsMax
+            let localCenter = SIMD3<Double>(
+                (Double(lo.x + hi.x) * 0.5 + 0.5) * cs,
+                (Double(lo.y + hi.y) * 0.5 + 0.5) * cs,
+                (Double(lo.z + hi.z) * 0.5 + 0.5) * cs
+            )
+            let center = ref.originVec + ref.rotateToHost(localCenter)
+            let ax = ref.rotateToHost(SIMD3(half * Double(hi.x - lo.x + 1), 0, 0))
+            let ay = ref.rotateToHost(SIMD3(0, half * Double(hi.y - lo.y + 1), 0))
+            let az = ref.rotateToHost(SIMD3(0, 0, half * Double(hi.z - lo.z + 1)))
+            let corners: [SIMD3<Double>] = [
+                center - ax - ay - az, center + ax - ay - az,
+                center + ax + ay - az, center - ax + ay - az,
+                center - ax - ay + az, center + ax - ay + az,
+                center + ax + ay + az, center - ax + ay + az,
+            ]
+            let edges: [(Int, Int)] = [
+                (0,1),(1,2),(2,3),(3,0),
+                (4,5),(5,6),(6,7),(7,4),
+                (0,4),(1,5),(2,6),(3,7),
+            ]
+            for (i, j) in edges {
+                let p0 = corners[i], p1 = corners[j]
+                depthLines.append(LFOverlayVertex(position: (Float(p0.x), Float(p0.y), Float(p0.z)), color: wireColor))
+                depthLines.append(LFOverlayVertex(position: (Float(p1.x), Float(p1.y), Float(p1.z)), color: wireColor))
+            }
+        } else if buildMode == 0, let preview = buildPreview, let def = buildCatalog[preview.partId] {
             let wireColor: (Float, Float, Float, Float) = preview.isValid
                 ? (0.20, 0.95, 0.45, 0.95)
                 : (1.0, 0.25, 0.20, 0.95)

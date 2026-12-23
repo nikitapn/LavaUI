@@ -434,6 +434,10 @@ public struct PartDef: Equatable, Codable, Sendable {
 
     public var stopsWater: Bool { blocksWater ?? (category == .structural) }
 
+    /// Simple structural blocks (cubes, foundations, dam walls) support
+    /// click-and-drag bulk placement with a live multi-block ghost preview.
+    public var isBulkPlaceable: Bool { category == .structural && panel == nil }
+
     /// Resolved hierarchy path in the build catalog tree.
     public var effectivePath: [String] {
         if let path = hierarchyPath, !path.isEmpty { return path }
@@ -735,6 +739,20 @@ public struct Construct: Equatable, Codable, Sendable {
         )
     }
 
+    /// Rotate a double-precision host-space offset into this construct's local frame.
+    public func rotateToLocal(_ v: SIMD3<Double>) -> SIMD3<Double> {
+        let q = orientationQuat.conjugate
+        let qx = Double(q.x), qy = Double(q.y), qz = Double(q.z), qw = Double(q.w)
+        let tx = 2.0 * (qy * v.z - qz * v.y)
+        let ty = 2.0 * (qz * v.x - qx * v.z)
+        let tz = 2.0 * (qx * v.y - qy * v.x)
+        return SIMD3(
+            v.x + qw * tx + (qy * tz - qz * ty),
+            v.y + qw * ty + (qz * tx - qx * tz),
+            v.z + qw * tz + (qx * ty - qy * tx)
+        )
+    }
+
     /// Host-local double-precision center of `cell`.
     public func cellCenterInHost(_ cell: Cell3) -> SIMD3<Double> {
         let cs = Double(cellSize)
@@ -895,6 +913,87 @@ public struct Construct: Equatable, Codable, Sendable {
         nextPartId += 1
         parts.append(placed)
         return placed
+    }
+
+    /// Collect occupied cells clipped to `[lo, hi]` (inclusive), skipping
+    /// distant parts in O(1) via their box bounds so bulk previews and commits
+    /// never rebuild the full construct occupancy map per slot.
+    public func occupiedCells(in lo: Cell3, to hi: Cell3, catalog: PartCatalog) -> Set<Cell3> {
+        var occ: Set<Cell3> = []
+        for part in parts {
+            guard let def = catalog[part.partId] else { continue }
+            if let solids = def.solids, def.panel == nil {
+                for box in solids {
+                    let a = part.cell + part.rot.rotate(box.lo)
+                    let b = part.cell + part.rot.rotate(box.hi)
+                    let x0 = max(lo.x, min(a.x, b.x)), x1 = min(hi.x, max(a.x, b.x))
+                    if x0 > x1 { continue }
+                    let y0 = max(lo.y, min(a.y, b.y)), y1 = min(hi.y, max(a.y, b.y))
+                    if y0 > y1 { continue }
+                    let z0 = max(lo.z, min(a.z, b.z)), z1 = min(hi.z, max(a.z, b.z))
+                    if z0 > z1 { continue }
+                    for y in y0...y1 {
+                        for z in z0...z1 {
+                            for x in x0...x1 {
+                                occ.insert(Cell3(x, y, z))
+                            }
+                        }
+                    }
+                }
+            } else {
+                for local in def.footprint {
+                    let c = part.cell + part.rot.rotate(local)
+                    if c.x >= lo.x && c.x <= hi.x && c.y >= lo.y && c.y <= hi.y && c.z >= lo.z && c.z <= hi.z {
+                        occ.insert(c)
+                    }
+                }
+            }
+        }
+        return occ
+    }
+
+    /// Place multiple instances of the same part in one pass without rebuilding
+    /// occupancy on every part. Returns the number of parts placed.
+    @discardableResult
+    public mutating func placeBulk(
+        partId: String,
+        cells: [Cell3],
+        rot: Orientation24 = .identity,
+        catalog: PartCatalog
+    ) -> Int {
+        guard !cells.isEmpty, let def = catalog[partId] else { return 0 }
+        let rotated = def.footprint.map { rot.rotate($0) }
+        guard let firstRot = rotated.first else { return 0 }
+        var rLo = firstRot, rHi = firstRot
+        for r in rotated {
+            rLo = Cell3(min(rLo.x, r.x), min(rLo.y, r.y), min(rLo.z, r.z))
+            rHi = Cell3(max(rHi.x, r.x), max(rHi.y, r.y), max(rHi.z, r.z))
+        }
+        var bLo = cells[0] + rLo, bHi = cells[0] + rHi
+        for cell in cells {
+            bLo = Cell3(min(bLo.x, cell.x + rLo.x), min(bLo.y, cell.y + rLo.y), min(bLo.z, cell.z + rLo.z))
+            bHi = Cell3(max(bHi.x, cell.x + rHi.x), max(bHi.y, cell.y + rHi.y), max(bHi.z, cell.z + rHi.z))
+        }
+        var occ = occupiedCells(in: bLo, to: bHi, catalog: catalog)
+        var placedCount = 0
+        for cell in cells {
+            var free = true
+            for r in rotated {
+                if occ.contains(cell + r) {
+                    free = false
+                    break
+                }
+            }
+            guard free else { continue }
+            for r in rotated {
+                occ.insert(cell + r)
+            }
+            let placed = PlacedPart(id: nextPartId, partId: partId, cell: cell, rot: rot, state: nil)
+            nextPartId += 1
+            parts.append(placed)
+            placedCount += 1
+        }
+        return placedCount
     }
 
     /// Remove a placed part by ID. Returns the removed part if found.

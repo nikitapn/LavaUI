@@ -1048,6 +1048,7 @@ final class Engine: @unchecked Sendable {
     var buildRot: Orientation24 = .identity
     var buildPortIndex: UInt8 = 0
     var buildPreview: BuildCandidate?
+    var buildBulkDrag: BuildBulkDrag?
     var buildDeleteHover: ConstructPartHit?
     var buildRouteStart: (constructId: UInt32, startCell: Cell3, startDir: CardinalDir, upgrade: JunctionUpgrade?)?
     var buildRoutePlan: PipeRoutePlan?
@@ -2097,6 +2098,7 @@ final class Engine: @unchecked Sendable {
     func pointerDown(x: Float, y: Float) {
         activeDrag = nil
         gateDrag = nil
+        buildBulkDrag = nil
         sculptDragging = false
         lastSculptLocal = nil
         if buildActive {
@@ -2135,6 +2137,10 @@ final class Engine: @unchecked Sendable {
     func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
         if gateDrag != nil {
             dragGate(x: x, y: y)
+            return
+        }
+        if buildBulkDrag != nil {
+            updateBuildBulkDrag(x: x, y: y)
             return
         }
         if sculptDragging, selected >= 0, scene[selected]?.voxel != nil {
@@ -2186,6 +2192,10 @@ final class Engine: @unchecked Sendable {
     func pointerUp(x: Float, y: Float, moved: Float) {
         if gateDrag != nil {
             releaseGate(clicked: moved < 4)
+            return
+        }
+        if buildBulkDrag != nil {
+            commitBuildBulkDrag()
             return
         }
         if sculptDragging {
