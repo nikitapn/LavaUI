@@ -12,7 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "stvm/bytecode.h"
+#include "bytecode.h"
 
 #ifdef __cplusplus
 extern "C" {

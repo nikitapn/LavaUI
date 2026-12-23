@@ -778,6 +778,18 @@ var targets: [Target] = [
             .unsafeFlags(["-O2"], .when(configuration: .debug)),
         ]
     ),
+    // Freestanding C99 register VM for in-game PLC automation (docs/forge-plc-programming.md).
+    // Compiled directly from stvm/ so LavaForgeEngine and stc's ctest suite share one source.
+    .target(
+        name: "CLavaForgeSTVM",
+        path: "stvm",
+        sources: ["vm/stvm.c"],
+        publicHeadersPath: "include/stvm",
+        cSettings: [
+            .headerSearchPath("include"),
+            .unsafeFlags(["-O2"], .when(configuration: .debug)),
+        ]
+    ),
     // Scene, picking and the buffer-set book (math and Transform live in
     // ForgeSDK's LavaForgeMath so scripts share them). No engine, no GPU and
     // no RPC: what the two processes agree on is a test.
@@ -1232,6 +1244,7 @@ var targets: [Target] = [
     .testTarget(name: "LavaPlayerCoreTests", dependencies: ["LavaPlayerCore"]),
     .testTarget(name: "LavaForgeCoreTests", dependencies: ["LavaForgeCore"]),
     .testTarget(name: "LavaForgePhysicsTests", dependencies: ["CLavaForgePhysics"], swiftSettings: interopCxx),
+    .testTarget(name: "LavaForgeSTVMTests", dependencies: ["CLavaForgeSTVM"]),
     .testTarget(name: "LavaFindCoreTests", dependencies: ["LavaFindCore"]),
     .testTarget(name: "LavaShotCoreTests", dependencies: ["LavaShotCore"]),
     .testTarget(name: "LavaExplorerCoreTests", dependencies: ["LavaExplorerCore"]),
@@ -1287,7 +1300,7 @@ if haveNprpc {
         // UI dependency, and the C shim is all a zone needs (see EngineTrace).
         Target.executableTarget(name: "LavaForgeEngine",
                                 dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
-                                               "CLavaForgeCMS", "CLavaForgePhysics",
+                                               "CLavaForgeCMS", "CLavaForgePhysics", "CLavaForgeSTVM",
                                                .target(name: "CTracy",
                                                        condition: .when(platforms: [.linux])),
                                                .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),

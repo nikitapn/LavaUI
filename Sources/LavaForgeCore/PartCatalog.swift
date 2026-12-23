@@ -494,6 +494,23 @@ public struct PartCatalog: Sendable {
             summary: "High-voltage steel lattice transmission tower supporting long 160 m cable spans across valleys and rivers."
         ),
         PartDef(
+            id: "logic.plc",
+            displayName: "PLC Controller",
+            category: .power,
+            footprint: PartDef.boxFootprint(2, 2, 1),
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negY, kind: .structural, diameter: 0),
+                PortDef(id: 1, cell: Cell3(1, 0, 0), dir: .negY, kind: .structural, diameter: 0),
+            ],
+            hydraulic: nil,
+            mesh: .procedural("logic.plc"),
+            defaultColor: [0.24, 0.32, 0.40, 1.0],
+            metallic: 0.52,
+            roughness: 0.38,
+            hierarchyPath: ["Power", "Automation"],
+            summary: "Programmable Logic Controller cabinet running deterministic IEC 61131-3 Structured Text at 10 Hz. Open your Laptop (L) to program gates, turbines, and remote signals."
+        ),
+        PartDef(
             id: "prop.person",
             displayName: "Person (1.8 m)",
             category: .prop,

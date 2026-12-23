@@ -244,6 +244,31 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             if "sideB" in arguments:
                 p["sideB"] = int(arguments["sideB"])
             r = engine_call("connect_cable", p)
+        elif name == "plc_status":
+            r = engine_call(
+                "plc_action",
+                {
+                    "action": "status",
+                    "controllerId": str(arguments.get("controllerId", "laptop")),
+                },
+            )
+        elif name == "plc_deploy":
+            r = engine_call(
+                "plc_action",
+                {
+                    "action": "deploy",
+                    "controllerId": str(arguments.get("controllerId", "laptop")),
+                    "source": str(arguments["source"]),
+                },
+            )
+        elif name == "plc_stop":
+            r = engine_call(
+                "plc_action",
+                {
+                    "action": "stop",
+                    "controllerId": str(arguments.get("controllerId", "laptop")),
+                },
+            )
         elif name == "screenshot":
             target = int(arguments.get("target", 0))
             r = engine_call("screenshot", {"target": target})
@@ -722,6 +747,38 @@ TOOLS = [
         "name": "power_status",
         "description": "Return current power grid generation/load (watts), turbine flow/head, and part power levels.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "plc_status",
+        "description": "Return status, console output, diagnostics, and connected gates/turbines for in-game PLC controllers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "controllerId": {"type": "string", "default": "laptop"},
+            },
+        },
+    },
+    {
+        "name": "plc_deploy",
+        "description": "Compile IEC 61131-3 Structured Text via stc -O2 and run it at 10 Hz on a PLC controller ('laptop' or '<constructId>:<partId>').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "controllerId": {"type": "string", "default": "laptop"},
+                "source": {"type": "string"},
+            },
+            "required": ["source"],
+        },
+    },
+    {
+        "name": "plc_stop",
+        "description": "Stop a running in-game PLC controller.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "controllerId": {"type": "string", "default": "laptop"},
+            },
+        },
     },
 ]
 

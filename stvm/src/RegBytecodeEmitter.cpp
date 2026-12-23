@@ -594,10 +594,41 @@ void RegFuncEmitter::emitInst(Instruction &inst) {
       return scratch_;
     };
 
-    if (name == "st.print_int")  { syscall(STVM_SYS_PRINT_INT,  argReg(0)); return; }
-    if (name == "st.print_real") { syscall(STVM_SYS_PRINT_REAL, argReg(0)); return; }
-    if (name == "st.print_bool") { syscall(STVM_SYS_PRINT_BOOL, argReg(0)); return; }
-    if (name == "st.ticks_ms")   { syscall(STVM_SYS_TICKS_MS, regOf(&inst)); return; }
+    if (name == "st.print_int")    { syscall(STVM_SYS_PRINT_INT,  argReg(0)); return; }
+    if (name == "st.print_real")   { syscall(STVM_SYS_PRINT_REAL, argReg(0)); return; }
+    if (name == "st.print_bool")   { syscall(STVM_SYS_PRINT_BOOL, argReg(0)); return; }
+    if (name == "st.ticks_ms")     { syscall(STVM_SYS_TICKS_MS, regOf(&inst)); return; }
+    if (name == "st.power_made")   { syscall(STVM_SYS_POWER_MADE, regOf(&inst)); return; }
+    if (name == "st.power_used")   { syscall(STVM_SYS_POWER_USED, regOf(&inst)); return; }
+
+    auto syscall1Ret = [&](stvm_syscall_t num) {
+      unsigned dst = regOf(&inst);
+      materializeInto(dst, call->getArgOperand(0));
+      syscall(num, dst);
+    };
+    if (name == "st.turbine_flow") { syscall1Ret(STVM_SYS_TURBINE_FLOW); return; }
+    if (name == "st.turbine_head") { syscall1Ret(STVM_SYS_TURBINE_HEAD); return; }
+    if (name == "st.gate_open")    { syscall1Ret(STVM_SYS_GATE_OPEN); return; }
+
+    auto syscall2 = [&](stvm_syscall_t num) {
+      unsigned a0 = argReg(0);
+      const Value *v1 = call->getArgOperand(1);
+      unsigned a1;
+      if (regs_.count(v1)) {
+        a1 = regs_[v1];
+      } else {
+        materializeInto(scratch2_, v1);
+        a1 = scratch2_;
+      }
+      op(STVM_ROP_SYSCALL2);
+      buf_.u8(static_cast<uint8_t>(num));
+      r(a0);
+      r(a1);
+    };
+    if (name == "st.set_gate")     { syscall2(STVM_SYS_SET_GATE); return; }
+    if (name == "st.set_turbine")  { syscall2(STVM_SYS_SET_TURBINE); return; }
+    if (name == "st.publish_real") { syscall2(STVM_SYS_PUBLISH_REAL); return; }
+    if (name == "st.publish_bool") { syscall2(STVM_SYS_PUBLISH_BOOL); return; }
 
     if (callee->isIntrinsic()) {
       switch (callee->getIntrinsicID()) {
@@ -620,6 +651,26 @@ void RegFuncEmitter::emitInst(Instruction &inst) {
                                                          : STVM_ROP_GT_S);
           r(scratch_); r(a); r(b);
           op(STVM_ROP_SELECT); r(dst); r(a); r(b); r(scratch_);
+          return;
+        }
+        case Intrinsic::minnum:
+        case Intrinsic::maxnum: {
+          unsigned a = regOf(call->getArgOperand(0));
+          unsigned b = regOf(call->getArgOperand(1));
+          unsigned dst = regOf(&inst);
+          op(callee->getIntrinsicID() == Intrinsic::minnum ? STVM_ROP_LT_F
+                                                           : STVM_ROP_GT_F);
+          r(scratch_); r(a); r(b);
+          op(STVM_ROP_SELECT); r(dst); r(a); r(b); r(scratch_);
+          return;
+        }
+        case Intrinsic::fabs: {
+          unsigned x = regOf(call->getArgOperand(0));
+          unsigned dst = regOf(&inst);
+          op(STVM_ROP_NEG_F); r(scratch_); r(x);
+          op(STVM_ROP_LDF);   r(dst); buf_.f32(0.0f);
+          op(STVM_ROP_LT_F);  r(dst); r(x); r(dst);
+          op(STVM_ROP_SELECT); r(dst); r(scratch_); r(x); r(dst);
           return;
         }
         case Intrinsic::lifetime_start:
@@ -969,6 +1020,11 @@ bool disassemble(const std::vector<uint8_t> &image, std::string &out) {
           break;
         case STVM_RF_SYS:
           std::snprintf(buf, sizeof buf, " %u, r%u", image[abs + 1], image[abs + 2]);
+          out += buf;
+          break;
+        case STVM_RF_SYS2:
+          std::snprintf(buf, sizeof buf, " %u, r%u, r%u", image[abs + 1], image[abs + 2],
+                        image[abs + 3]);
           out += buf;
           break;
       }

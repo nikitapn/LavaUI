@@ -47,7 +47,8 @@ typedef enum {
   STVM_RF_REL16,    /* rel16                     2 */
   STVM_RF_R_REL16,  /* src, rel16                3 */
   STVM_RF_CALL,     /* dst, func:u16, argbase    4 */
-  STVM_RF_SYS       /* num:u8, r                 2 */
+  STVM_RF_SYS,      /* num:u8, r                 2 */
+  STVM_RF_SYS2      /* num:u8, r0, r1            3 */
 } stvm_reg_fmt_t;
 
 /*  X(NAME, opcode, operand format, semantics)  */
@@ -121,7 +122,8 @@ typedef enum {
   X(CALL,    0x78, STVM_RF_CALL,    "dst = func(args at argbase..)")           \
   X(RET,     0x79, STVM_RF_NONE,    "--")                                      \
   X(RET_V,   0x7A, STVM_RF_R,       "return src")                              \
-  /* The single register is the argument for PRINT_*, the result for TICKS_MS. */ \
+  /* The register operand(s) carry the syscall argument(s) and optional result. */ \
+  X(SYSCALL2,0x7E, STVM_RF_SYS2,    "depends on 2-arg syscall")                \
   X(SYSCALL, 0x7F, STVM_RF_SYS,     "depends on syscall")                      \
   X(SELECT,  0x83, STVM_RF_RRRR,    "dst = c ? a : b")
 
@@ -139,6 +141,7 @@ static inline int stvm_reg_fmt_size(stvm_reg_fmt_t f) {
     case STVM_RF_R:        return 1;
     case STVM_RF_RR:       return 2;
     case STVM_RF_SYS:      return 2;
+    case STVM_RF_SYS2:     return 3;
     case STVM_RF_REL16:    return 2;
     case STVM_RF_RRR:      return 3;
     case STVM_RF_RR_U8:    return 3;
@@ -194,10 +197,20 @@ static inline uint32_t stvm_q_worst(uint32_t a, uint32_t b) {
 /* Syscall numbers -- the VM's only interface to the host/board. Extend this to
  * reach GPIO, timers, fieldbus, etc. on the target. */
 typedef enum {
-  STVM_SYS_PRINT_INT  = 0,
-  STVM_SYS_PRINT_REAL = 1,
-  STVM_SYS_PRINT_BOOL = 2,
-  STVM_SYS_TICKS_MS   = 3  /* -- ms */
+  STVM_SYS_PRINT_INT    = 0,
+  STVM_SYS_PRINT_REAL   = 1,
+  STVM_SYS_PRINT_BOOL   = 2,
+  STVM_SYS_TICKS_MS     = 3,  /* -- ms */
+  /* LavaForge hardware & inter-controller I/O */
+  STVM_SYS_POWER_MADE   = 10, /* -- watts (f32) */
+  STVM_SYS_POWER_USED   = 11, /* -- watts (f32) */
+  STVM_SYS_TURBINE_FLOW = 12, /* partId -- m3/s (f32) */
+  STVM_SYS_TURBINE_HEAD = 13, /* partId -- meters (f32) */
+  STVM_SYS_GATE_OPEN    = 14, /* partId -- 0..1 (f32) */
+  STVM_SYS_SET_GATE     = 15, /* partId open -- */
+  STVM_SYS_SET_TURBINE  = 16, /* partId on -- */
+  STVM_SYS_PUBLISH_REAL = 17, /* channel val -- */
+  STVM_SYS_PUBLISH_BOOL = 18  /* channel val -- */
 } stvm_syscall_t;
 
 /* ------------------------------------------------------------------ */

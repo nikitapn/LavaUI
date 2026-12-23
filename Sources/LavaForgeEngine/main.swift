@@ -105,6 +105,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
                             snapCells: snapCells, rot: rot, portIndex: portIndex)
     }
 
+    override func plcAction(action: String, controllerId: String, source: String) -> String {
+        engine.plcAction(action: action, controllerId: controllerId, source: source)
+    }
+
     override func setRayTracing(enabled: Bool) throws {
         try engine.setRayTracing(enabled)
     }

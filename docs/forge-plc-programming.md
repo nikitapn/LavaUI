@@ -60,13 +60,14 @@ Built directly on `stvm`'s IEC 61131-3 Structured Text subset:
 
 ### Example: Dam Spillway & Turbine Controller
 ```iecst
-PROGRAM DamController
 VAR_GLOBAL
     target_head : REAL := 2.5;
 END_VAR
 VAR_EXTERNAL
-    upstream_flow : REAL QUALIFIED := REMOTE('intake_plc.flow');
+    upstream_flow : REAL QUALIFIED := REMOTE('intake_plc.ch1');
 END_VAR
+
+PROGRAM DamController
 VAR
     head, safe_flow, opening : REAL;
 END_VAR

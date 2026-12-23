@@ -812,6 +812,12 @@ public struct PartState: Equatable, Codable, Sendable {
     public var color: [Float]?
     /// Optional `BuildMaterial.rawValue` override for greedy-meshed structural blocks.
     public var material: UInt8?
+    /// Structured Text (IEC 61131-3) source code stored on a `logic.plc` controller.
+    public var program: String?
+    /// Whether the PLC controller's program should auto-start and run on load.
+    public var programRunning: Bool?
+    /// Optional human-readable name for a PLC controller (used for `REMOTE('name.signal')` routing).
+    public var controllerName: String?
 
     public init(
         enabled: Bool? = nil,
@@ -819,7 +825,10 @@ public struct PartState: Equatable, Codable, Sendable {
         openFraction: Float? = nil,
         checkValve: Bool? = nil,
         color: [Float]? = nil,
-        material: UInt8? = nil
+        material: UInt8? = nil,
+        program: String? = nil,
+        programRunning: Bool? = nil,
+        controllerName: String? = nil
     ) {
         self.enabled = enabled
         self.headMeters = headMeters
@@ -827,11 +836,15 @@ public struct PartState: Equatable, Codable, Sendable {
         self.checkValve = checkValve
         self.color = color
         self.material = material
+        self.program = program
+        self.programRunning = programRunning
+        self.controllerName = controllerName
     }
 
     public var isEmpty: Bool {
         enabled == nil && headMeters == nil && openFraction == nil && checkValve == nil
-            && color == nil && material == nil
+            && color == nil && material == nil && program == nil
+            && programRunning == nil && controllerName == nil
     }
 }
 

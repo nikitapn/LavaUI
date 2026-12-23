@@ -1034,6 +1034,7 @@ final class Engine: @unchecked Sendable {
     /// round each is, and how fast it turns, in radians.
     var power = PowerState()
     var powerWait = 0.0
+    let plc = PLCManager()
     var turbines: [PartRef: (flow: Double, head: Double)] = [:]
     var rotorAt: [PartRef: (angle: Double, speed: Double)] = [:]
     /// The Cable mode: the part a cable starts at, and the one it would go to.
@@ -3498,6 +3499,10 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    func plcAction(action: String, controllerId: String, source: String) -> String {
+        plc.handleAction(engine: self, action: action, controllerId: controllerId, source: source)
+    }
+
     func tick(delta: Double) {
         traceZone("Engine: tick") { tickTraced(delta: delta) }
     }
@@ -3524,6 +3529,7 @@ final class Engine: @unchecked Sendable {
             if floods.values.contains(where: { !$0.sleeping }) { dirty = true }
         }
         if !paused { advancePower(delta) }
+        if !paused { plc.advance(engine: self, delta: delta) }
         if !paused {
             time += delta
             // Drive flow even if the camera is in orbit. Publish at most

@@ -406,6 +406,42 @@ QValue IRGenerator::codegenBuiltin(const Expr &e, Builtin b) {
     }
     case Builtin::TicksMs:
       return QValue::plain(builder_.CreateCall(runtimeFn("st.ticks_ms", i32, {}), {}, "ticks"));
+    case Builtin::PowerMade:
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.power_made", f32, {}), {}, "pmade"));
+    case Builtin::PowerUsed:
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.power_used", f32, {}), {}, "pused"));
+    case Builtin::TurbineFlow: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.turbine_flow", f32, {i32}), {id}, "tflow"));
+    }
+    case Builtin::TurbineHead: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.turbine_head", f32, {i32}), {id}, "thead"));
+    }
+    case Builtin::GateOpen: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.gate_open", f32, {i32}), {id}, "gopen"));
+    }
+    case Builtin::SetGate: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      Value *open = codegenExpr(*e.args[1]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.set_gate", voidTy, {i32, f32}), {id, open}));
+    }
+    case Builtin::SetTurbine: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      Value *on = codegenExpr(*e.args[1]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.set_turbine", voidTy, {i32, i1}), {id, on}));
+    }
+    case Builtin::PublishReal: {
+      Value *ch = codegenExpr(*e.args[0]).val;
+      Value *v = codegenExpr(*e.args[1]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.publish_real", voidTy, {i32, f32}), {ch, v}));
+    }
+    case Builtin::PublishBool: {
+      Value *ch = codegenExpr(*e.args[0]).val;
+      Value *v = codegenExpr(*e.args[1]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.publish_bool", voidTy, {i32, i1}), {ch, v}));
+    }
 
     case Builtin::Sqrt: {
       QValue v = codegenExpr(*e.args[0]);

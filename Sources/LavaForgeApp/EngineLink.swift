@@ -370,6 +370,41 @@ final class EngineLink: @unchecked Sendable {
         }
     }
 
+    /// Sends a PLC control action (`"deploy"`, `"stop"`, `"status"`, `"clear_console"`)
+    /// to the engine and delivers the JSON status snapshot on the main thread.
+    func plcAction(
+        action: String,
+        controllerId: String,
+        source: String,
+        completion: @escaping @Sendable (String?) -> Void
+    ) {
+        lock.lock()
+        let engine = engine
+        lock.unlock()
+        guard let engine else {
+            MainQueue.async {
+                completion(nil)
+                ViewInvalidation.markNeedsRedraw()
+            }
+            return
+        }
+        commandQueue.async {
+            let reply: String?
+            do {
+                reply = try blockingCall(timeout: 15) {
+                    try await engine.plcAction(action: action, controllerId: controllerId, source: source)
+                }
+            } catch {
+                FileHandle.standardError.write(Data("LavaForge: PlcAction(\(action)) failed: \(error)\n".utf8))
+                reply = nil
+            }
+            MainQueue.async {
+                completion(reply)
+                ViewInvalidation.markNeedsRedraw()
+            }
+        }
+    }
+
     /// An `[unreliable]` call, sent from the calling thread at once.
     ///
     /// Nothing comes back, so it need not wait its turn on the command queue,

@@ -87,6 +87,8 @@ final class ForgeSession: @unchecked Sendable {
     var buildActive = false
     /// Whether the Build Catalog tree/search/preview overlay is open.
     var showsBuildCatalog = false
+    /// Whether the Engineer's Laptop PLC IDE overlay is open.
+    var showsLaptop = false
     /// 0 = Place, 1 = Route (Phase B3), 2 = Delete, 3 = Operate, 4 = Cable.
     var buildMode: UInt8 = 0
     var buildCategory: PartCategory = .pipe
@@ -97,6 +99,7 @@ final class ForgeSession: @unchecked Sendable {
     var buildRot: Orientation24 = .identity
     var buildPortIndex: UInt8 = 0
     @ObservationIgnored let buildCatalogState = BuildCatalogState()
+    @ObservationIgnored let laptopState = LaptopState()
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
     /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 or
@@ -775,6 +778,59 @@ final class ForgeSession: @unchecked Sendable {
             showsBuildCatalog = false
         } else {
             openBuildCatalog()
+        }
+    }
+
+    func toggleLaptop() {
+        if showsLaptop {
+            showsLaptop = false
+        } else {
+            openLaptop()
+        }
+    }
+
+    func openLaptop(controllerId: String? = nil) {
+        if let controllerId { laptopState.activeControllerId = controllerId }
+        showsLaptop = true
+        plcRefresh(adoptSource: true)
+    }
+
+    func plcRefresh(adoptSource: Bool = false) {
+        let cid = laptopState.activeControllerId
+        link.plcAction(action: "status", controllerId: cid, source: "") { [weak self] json in
+            guard let self, let json else { return }
+            self.laptopState.applySnapshotJSON(json, adoptSource: adoptSource)
+        }
+    }
+
+    func plcDeploy() {
+        let cid = laptopState.activeControllerId
+        let src = laptopState.source
+        laptopState.busy = true
+        link.plcAction(action: "deploy", controllerId: cid, source: src) { [weak self] json in
+            guard let self else { return }
+            self.laptopState.busy = false
+            if let json {
+                self.laptopState.applySnapshotJSON(json, adoptSource: false)
+            } else {
+                self.laptopState.lastError = "Engine did not respond to PLC deploy."
+            }
+        }
+    }
+
+    func plcStop() {
+        let cid = laptopState.activeControllerId
+        link.plcAction(action: "stop", controllerId: cid, source: "") { [weak self] json in
+            guard let self, let json else { return }
+            self.laptopState.applySnapshotJSON(json, adoptSource: false)
+        }
+    }
+
+    func plcClearConsole() {
+        let cid = laptopState.activeControllerId
+        link.plcAction(action: "clear_console", controllerId: cid, source: "") { [weak self] json in
+            guard let self, let json else { return }
+            self.laptopState.applySnapshotJSON(json, adoptSource: false)
         }
     }
 

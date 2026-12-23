@@ -109,6 +109,13 @@ struct ForgeView: View {
                 break
             }
         }
+        if session.showsLaptop {
+            if event.key == KeyCode.escape {
+                session.showsLaptop = false
+                return true
+            }
+            return false
+        }
         if session.showsBuildCatalog && plain {
             switch event.key {
             case KeyCode.up:
@@ -155,6 +162,8 @@ struct ForgeView: View {
                 guard session.fullscreen else { return false }
                 session.leaveFullscreen()
             }
+        case KeyCode.l where plain:
+            session.toggleLaptop()
         case KeyCode.b where plain:
             if !session.buildActive {
                 session.setBuild(active: true)
@@ -651,6 +660,10 @@ private struct Viewport: View {
                             session.setWalking(!session.isWalking)
                         }
                         .agentId("mode-walk")
+                        Button("Laptop", style: session.showsLaptop ? gizmoActive : gizmoBtn) {
+                            session.toggleLaptop()
+                        }
+                        .agentId("mode-laptop")
                     }
                     .background(Theme.current.panel.opacity(0.88))
                     .cornerRadius(7)
@@ -842,6 +855,18 @@ private struct Viewport: View {
                     onClose: {
                         session.showsBuildCatalog = false
                     }
+                )
+            }
+        }
+        .overlay(alignment: .center) {
+            if !session.fullscreen && session.showsLaptop {
+                LaptopOverlay(
+                    state: session.laptopState,
+                    onDeploy: { session.plcDeploy() },
+                    onStop: { session.plcStop() },
+                    onRefresh: { session.plcRefresh() },
+                    onClearConsole: { session.plcClearConsole() },
+                    onClose: { session.showsLaptop = false }
                 )
             }
         }

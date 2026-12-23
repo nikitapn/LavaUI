@@ -482,6 +482,22 @@ static stvm_status_t run_reg(stvm_vm_t *vm, uint16_t stop_depth) {
         break;
       }
 
+      case STVM_ROP_SYSCALL2: {
+        if (ip + 3 > code_size) return STVM_ERR_PC_OUT_OF_RANGE;
+        uint8_t num = RB(0);
+        RCHK(1); RCHK(2);
+        uint16_t sp_before = vm->sp;
+        if ((uint32_t)vm->sp + 2 > vm->stack_cap) return STVM_ERR_STACK_OVERFLOW;
+        vm->stack[vm->sp++] = RG(1);
+        vm->stack[vm->sp++] = RG(2);
+        if (vm->syscall && vm->syscall(vm->user, num, vm->stack, &vm->sp))
+          return STVM_HALTED;
+        if (vm->sp > sp_before) RG(1) = vm->stack[vm->sp - 1];
+        vm->sp = sp_before;
+        vm->pc = ip + 3;
+        break;
+      }
+
       case STVM_ROP_SYSCALL: {
         if (ip + 2 > code_size) return STVM_ERR_PC_OUT_OF_RANGE;
         uint8_t num = RB(0);

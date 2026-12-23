@@ -24,6 +24,9 @@ enum class Builtin {
   // Quality discharge and inspection. These are the only way a QUALIFIED value
   // can reach a branch condition or a physical output.
   IsGood, IsBad, IsUncertain, QualityOf, ValueOr, HoldLast, WithQuality,
+  // LavaForge hardware & inter-controller I/O builtins.
+  PowerMade, PowerUsed, TurbineFlow, TurbineHead, GateOpen,
+  SetGate, SetTurbine, PublishReal, PublishBool,
 };
 
 Builtin lookupBuiltin(const std::string &name);

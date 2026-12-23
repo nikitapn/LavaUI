@@ -426,6 +426,18 @@ extension Engine {
                 "levels": power.level.map { ["construct": Int($0.construct), "part": Int($0.part), "level": Double($1)] },
             ]
 
+        case "plc_action":
+            let action = (params["action"] as? String) ?? "status"
+            let controllerId = (params["controllerId"] as? String) ?? "laptop"
+            let source = (params["source"] as? String) ?? ""
+            let json = plcAction(action: action, controllerId: controllerId, source: source)
+            if let data = json.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            {
+                return obj
+            }
+            return ["ok": false, "error": "Failed to parse PLC status JSON"]
+
         case "route_pipe":
             guard let cid = params["construct"] as? Int,
                   let idx = authored.constructIndex(of: UInt32(cid)),

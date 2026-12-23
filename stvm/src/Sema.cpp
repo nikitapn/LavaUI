@@ -29,6 +29,15 @@ Builtin lookupBuiltin(const std::string &name) {
   if (n == "VALUE_OR")     return Builtin::ValueOr;
   if (n == "HOLD_LAST")    return Builtin::HoldLast;
   if (n == "WITH_QUALITY") return Builtin::WithQuality;
+  if (n == "POWER_MADE")   return Builtin::PowerMade;
+  if (n == "POWER_USED")   return Builtin::PowerUsed;
+  if (n == "TURBINE_FLOW") return Builtin::TurbineFlow;
+  if (n == "TURBINE_HEAD") return Builtin::TurbineHead;
+  if (n == "GATE_OPEN")    return Builtin::GateOpen;
+  if (n == "SET_GATE")     return Builtin::SetGate;
+  if (n == "SET_TURBINE")  return Builtin::SetTurbine;
+  if (n == "PUBLISH_REAL") return Builtin::PublishReal;
+  if (n == "PUBLISH_BOOL") return Builtin::PublishBool;
   return Builtin::None;
 }
 
@@ -324,6 +333,36 @@ Type Analyzer::checkBuiltin(ExprPtr &e, Builtin b) {
     case Builtin::TicksMs:
       arity(0);
       return e->type = Type::Int;
+    case Builtin::PowerMade:
+    case Builtin::PowerUsed:
+      arity(0);
+      return e->type = Type::Real;
+    case Builtin::TurbineFlow:
+    case Builtin::TurbineHead:
+    case Builtin::GateOpen:
+      if (arity(1)) {
+        coerce(e->args[0], Type::Int, e->name.c_str());
+        requireDischarged(e->args[0], e->name.c_str());
+      }
+      return e->type = Type::Real;
+    case Builtin::SetGate:
+    case Builtin::PublishReal:
+      if (arity(2)) {
+        coerce(e->args[0], Type::Int, e->name.c_str());
+        requireDischarged(e->args[0], e->name.c_str());
+        coerce(e->args[1], Type::Real, e->name.c_str());
+        requireDischarged(e->args[1], e->name.c_str());
+      }
+      return e->type = Type::Void;
+    case Builtin::SetTurbine:
+    case Builtin::PublishBool:
+      if (arity(2)) {
+        coerce(e->args[0], Type::Int, e->name.c_str());
+        requireDischarged(e->args[0], e->name.c_str());
+        coerce(e->args[1], Type::Bool, e->name.c_str());
+        requireDischarged(e->args[1], e->name.c_str());
+      }
+      return e->type = Type::Void;
     case Builtin::Sqrt:
       if (arity(1)) {
         coerce(e->args[0], Type::Real, "SQRT");

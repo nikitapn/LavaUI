@@ -564,6 +564,11 @@ interface ForgeEngine {
   /// `portIndex`: which port on the ghost part attaches during port-snap.
   void SetBuildTool(active: in boolean, mode: in u8, partId: in string,
                     snapCells: in u8, rot: in u8, portIndex: in u8);
+
+  /// Controls in-game PLC automation controllers (`action`: "deploy", "stop",
+  /// "status", "clear_console"). Returns a JSON snapshot of controllers,
+  /// diagnostics, console output, and live connected devices.
+  string PlcAction(action: in string, controllerId: in string, source: in string);
 }
 
 // ─── Embeddable Scene Player (`BakedScene` ↔ `LavaForgeEngine --play`) ──────

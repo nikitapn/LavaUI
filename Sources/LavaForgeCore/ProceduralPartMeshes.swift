@@ -33,6 +33,7 @@ public enum ProceduralPartMeshes {
         case "struct.cement.4": return makeBoxes([CellBox(.zero, Cell3(15, 19, 3))], cs: cs)
         case "struct.gate.sluice": return makeBoxes(PartCatalog.sluiceFrame, cs: cs)
         case "struct.gate.sluice.panel": return makeSluicePanel(cs: cs)
+        case "logic.plc":       return makePLCCabinet(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
         default:                return nil
@@ -418,6 +419,34 @@ public enum ProceduralPartMeshes {
             b.addBox(min: Vec3(lo.x, y, lo.z), max: Vec3(hi.x, y + rib, lo.z + rib))
             b.addBox(min: Vec3(lo.x, y, hi.z - rib), max: Vec3(hi.x, y + rib, hi.z))
         }
+        return b.finish()
+    }
+
+    private static func makePLCCabinet(cs: Float) -> MeshData {
+        var b = Builder()
+        let half = cs * 0.5
+        // Main steel cabinet spanning 2x2x1 cells: X in [-0.5, 1.5], Y in [-0.5, 1.5], Z in [-0.5, 0.5]
+        b.addBox(
+            min: Vec3(-half + cs * 0.06, -half + cs * 0.04, -half + cs * 0.06),
+            max: Vec3(1.5 * cs - cs * 0.06, 1.5 * cs - cs * 0.06, half - cs * 0.10)
+        )
+        // Front control faceplate / display bezel (+Z face)
+        b.addBox(
+            min: Vec3(-half + cs * 0.18, cs * 0.25, half - cs * 0.10),
+            max: Vec3(1.5 * cs - cs * 0.18, 1.5 * cs - cs * 0.20, half - cs * 0.02)
+        )
+        // Lower I/O terminal strip (+Z face)
+        b.addBox(
+            min: Vec3(-half + cs * 0.16, -half + cs * 0.16, half - cs * 0.10),
+            max: Vec3(1.5 * cs - cs * 0.16, cs * 0.12, half - cs * 0.03)
+        )
+        // Top DIN rail / antenna stub
+        b.addCylinder(
+            from: Vec3(1.15 * cs, 1.5 * cs - cs * 0.06, 0),
+            to: Vec3(1.15 * cs, 1.5 * cs + cs * 0.35, 0),
+            radiusA: cs * 0.04,
+            sides: 8
+        )
         return b.finish()
     }
 
