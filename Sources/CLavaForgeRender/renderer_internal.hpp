@@ -182,6 +182,9 @@ struct Allocation {
   VkDeviceSize size = 0;
 };
 
+/// How many versions of a mesh there are at most, itself included.
+constexpr uint32_t kMeshLevels = 5;
+
 struct Mesh {
   // External flood publications own their combined allocation through a
   // deleter supplied by CMS. The renderer never frees it through VMA.
@@ -196,6 +199,15 @@ struct Mesh {
   VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
   Allocation blasBuffer;
   VkDeviceAddress blasAddress = 0;
+  /// Its simpler versions, each simpler than the last (MeshStore::addLevels):
+  /// meshes of their own, which go when it goes, and how far they are from
+  /// its surface, as a share of its bounds' radius. With their own BLAS:
+  /// against the full one's a simpler surface would shade itself.
+  struct Level {
+    uint32_t mesh;
+    float error;
+  };
+  std::vector<Level> levels;
 };
 
 /// Wax particles simulated on the GPU per fluid volume (FLIP/PIC hybrid) at

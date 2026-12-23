@@ -90,6 +90,24 @@ Sight Culler::box(const AABB &world) const {
   return shades(c, e) ? Sight::Shadow : Sight::None;
 }
 
+uint32_t GroupStore::materialIndex(const GpuMaterial &material) {
+  // Few: as many as looks there are, not parts.
+  size_t unused = materials.size();
+  for (size_t i = 0; i < materials.size(); ++i) {
+    if (materialUsers[i] == 0) {
+      unused = i;
+    } else if (std::memcmp(&materials[i], &material, sizeof material) == 0) {
+      return uint32_t(i);
+    }
+  }
+  if (unused == materials.size()) {
+    materials.emplace_back();
+    materialUsers.push_back(0);
+  }
+  materials[unused] = material;
+  return uint32_t(unused);
+}
+
 uint32_t GroupStore::add(const double origin[3], const LFInstance *instances, uint32_t count,
                          const MeshStore &store) {
   std::vector<std::pair<uint32_t, uint32_t>> order;  // mesh, instance
@@ -100,8 +118,10 @@ uint32_t GroupStore::add(const double origin[3], const LFInstance *instances, ui
   if (order.empty()) return 0;
   std::stable_sort(order.begin(), order.end(),
                    [](const auto &a, const auto &b) { return a.first < b.first; });
-  StaticGroup g;
-  std::copy(origin, origin + 3, g.origin);
+  auto made = std::make_unique<StaticGroup>();
+  StaticGroup &g = *made;
+  Outline outline{.finest = 1e30f};
+  std::copy(origin, origin + 3, outline.origin);
   g.rows.resize(order.size());
   g.balls.resize(order.size());
   AABB all;
@@ -109,17 +129,19 @@ uint32_t GroupStore::add(const double origin[3], const LFInstance *instances, ui
     const auto [handle, i] = order[k];
     const LFInstance &in = instances[i];
     const GpuMaterial mat = MaterialStore::fromInstance(in);
-    uint32_t m = 0;
-    while (m < g.materials.size() && std::memcmp(&g.materials[m], &mat, sizeof mat) != 0) ++m;
-    if (m == g.materials.size()) g.materials.push_back(mat);
+    const uint32_t m = materialIndex(mat);
+    if (std::find(g.materials.begin(), g.materials.end(), m) == g.materials.end()) {
+      g.materials.push_back(m);
+      ++materialUsers[m];
+    }
     LFRenderer::writeInstance(g.rows[k], in.model, m, (in.selected ? 1u : 0u) | (in.cube_edges ? 2u : 0u));
-    const AABB box = store.find(handle)->bounds.transformed(loadMat4(in.model));
+    const Mesh &mesh = *store.find(handle);
+    const AABB box = mesh.bounds.transformed(loadMat4(in.model));
     const float3 c = box.valid() ? box.center() : float3(in.model[12], in.model[13], in.model[14]);
     StaticGroup::Ball &ball = g.balls[k];
     hlslpp::store(ball.c, c);
     ball.r = box.radius();
-    g.largest = std::max(g.largest, ball.r);
-    g.smallest = std::min(g.smallest, ball.r);
+    outline.largest = std::max(outline.largest, ball.r);
     all.expand(box);
     if (k == 0 || order[k - 1].first != handle) {
       auto [it, fresh] = slotOf.try_emplace(handle, 0);
@@ -133,65 +155,102 @@ uint32_t GroupStore::add(const double origin[3], const LFInstance *instances, ui
         meshes[it->second] = handle;
       }
       ++users[it->second];
-      g.ranges.push_back({it->second, k, 0});
+      StaticGroup::Range range{.slot = it->second, .first = k, .largest = 0, .smallest = 1e30f};
+      range.levelCount = std::min<uint32_t>(uint32_t(mesh.levels.size()), kMeshLevels - 1);
+      std::copy_n(mesh.levels.begin(), range.levelCount, range.levels);
+      g.ranges.push_back(range);
     }
-    ++g.ranges.back().count;
+    StaticGroup::Range &range = g.ranges.back();
+    ++range.count;
+    range.largest = std::max(range.largest, ball.r);
+    range.smallest = std::min(range.smallest, ball.r);
+    if (!mesh.levels.empty()) outline.finest = std::min(outline.finest, ball.r * mesh.levels[0].error);
   }
   if (all.valid()) {
-    g.centre = all.center();
-    g.radius = all.radius();
+    hlslpp::store(outline.centre, all.center());
+    outline.radius = all.radius();
   }
   const uint32_t handle = next++;
-  groups.emplace(handle, std::move(g));
+  outline.handle = handle;
+  outline.group = std::move(made);
+  where.emplace(handle, uint32_t(outlines.size()));
+  outlines.push_back(std::move(outline));
   ++version;
   return handle;
 }
 
 void GroupStore::remove(uint32_t handle) {
-  const auto it = groups.find(handle);
-  if (it == groups.end()) return;
-  for (const StaticGroup::Range &r : it->second.ranges) {
+  const auto it = where.find(handle);
+  if (it == where.end()) return;
+  const uint32_t at = it->second;
+  where.erase(it);
+  for (const StaticGroup::Range &r : outlines[at].group->ranges) {
     if (--users[r.slot] == 0) slotOf.erase(meshes[r.slot]);
   }
-  groups.erase(it);
+  for (const uint32_t m : outlines[at].group->materials) --materialUsers[m];
+  // The last one takes its place.
+  if (at + 1 < outlines.size()) {
+    outlines[at] = std::move(outlines.back());
+    where[outlines[at].handle] = at;
+  }
+  outlines.pop_back();
   ++version;
 }
 
-void GroupStore::pick(const Culler &culler, std::vector<GpuMaterial> &materials, Picked &out) const {
+void GroupStore::pick(const Culler &culler, Picked &out) const {
   LF_CPU_ZONE("pick groups");
-  out.seen.resize(meshes.size());
-  out.shading.resize(meshes.size());
-  for (const auto &[handle, g] : groups) {
-    Picked::Row row{};
-    for (int i = 0; i < 3; ++i) row.offset[i] = float(g.origin[i] - frameOrigin[i]);
-    const float3 offset(row.offset[0], row.offset[1], row.offset[2]);
-    const float3 c = g.centre + offset;
+  out.seen.resize(meshes.size() * kMeshLevels);
+  out.shading.resize(meshes.size() * kMeshLevels);
+  for (const Outline &o : outlines) {
+    Picked::Run run{};
+    for (int i = 0; i < 3; ++i) run.offset[i] = float(o.origin[i] - frameOrigin[i]);
+    const float3 offset(run.offset[0], run.offset[1], run.offset[2]);
+    const float3 c = float3(o.centre[0], o.centre[1], o.centre[2]) + offset;
     // From its near side, for its largest thing.
     const float3 to = culler.eye - c;
     const float far = hlslpp::length(to);
-    if (far > g.radius && culler.tooSmall(c + to * (g.radius / far), g.largest)) continue;
-    const int in = culler.inView(c, g.radius);
-    const bool shades = in != 1 && culler.shades(c, float3(g.radius));
+    if (far > o.radius && culler.tooSmall(c + to * (o.radius / far), o.largest)) continue;
+    const int in = culler.inView(c, o.radius);
+    const bool shades = in != 1 && culler.shades(c, float3(o.radius));
     if (in < 0 && !shades) continue;
-    row.materials = uint32_t(materials.size());
-    materials.insert(materials.end(), g.materials.begin(), g.materials.end());
-    const bool sizes = far + g.radius > 2 * g.smallest * culler.focal / kLeastPixels;
+    const StaticGroup &g = *o.group;
+    // How near and how far anything in it can be.
+    const float nearest = std::max(0.0f, far - o.radius), farthest = far + o.radius;
+    const bool simpler = farthest > o.finest * culler.focal / kLevelPixels;
+    const auto levelAt = [&](const StaticGroup::Range &r, float radius, float distance2) {
+      return simpler && r.levelCount ? culler.level(r.levels, r.levelCount, radius, distance2) : 0;
+    };
+    const auto put = [&](std::vector<Picked::Run> &list, const GpuInstance *from, uint32_t count) {
+      if (!list.empty() && list.back().from + list.back().count == from) {
+        list.back().count += count;
+        return;
+      }
+      run.from = from;
+      run.count = count;
+      list.push_back(run);
+    };
     for (const StaticGroup::Range &r : g.ranges) {
-      auto &seen = out.seen[r.slot];
-      auto &shading = out.shading[r.slot];
+      auto *seen = &out.seen[r.slot * kMeshLevels];
+      auto *shading = &out.shading[r.slot * kMeshLevels];
+      const float least = culler.focal > 0 ? 2 * culler.focal / kLeastPixels : 1e30f;  // for a radius of 1
+      if (nearest > r.largest * least) continue;
+      const uint32_t first = levelAt(r, r.largest, nearest * nearest);
+      // Far away nearly always the same answer for all of them.
+      if (in != 0 && farthest <= r.smallest * least && first == levelAt(r, r.smallest, farthest * farthest)) {
+        put((in == 1 ? seen : shading)[first], &g.rows[r.first], r.count);
+        continue;
+      }
       for (uint32_t k = r.first; k < r.first + r.count; ++k) {
-        row.from = &g.rows[k];
-        if (in < 0) {
-          shading.push_back(row);
-          continue;
-        }
         const StaticGroup::Ball &b = g.balls[k];
         const float3 at = float3(b.c[0], b.c[1], b.c[2]) + offset;
-        if (sizes && culler.tooSmall(at, b.r)) continue;
-        if (in == 1 || culler.inView(at, b.r) >= 0) {
-          seen.push_back(row);
+        const float3 d = at - culler.eye;
+        const float distance2 = hlslpp::dot(d, d);
+        if (distance2 > b.r * b.r * least * least) continue;
+        const uint32_t level = levelAt(r, b.r, distance2);
+        if (in == 1 || (in == 0 && culler.inView(at, b.r) >= 0)) {
+          put(seen[level], &g.rows[k], 1);
         } else if (shades) {
-          shading.push_back(row);
+          put(shading[level], &g.rows[k], 1);
         }
       }
     }

@@ -276,6 +276,13 @@ uint32_t lf_renderer_create_mesh(LFRenderer *renderer,
                                  const LFVertex *vertices, uint32_t vertex_count,
                                  const uint32_t *indices, uint32_t index_count,
                                  char *error, size_t error_capacity);
+/// Gives a mesh simpler versions of itself, made from the same vertices it was
+/// created with. It is drawn with the simplest one that looks the same at its
+/// distance; they are freed with it. For meshes without textures: how a
+/// texture lies on them is not kept.
+void lf_renderer_add_mesh_levels(LFRenderer *renderer, uint32_t mesh,
+                                 const LFVertex *vertices, uint32_t vertex_count,
+                                 const uint32_t *indices, uint32_t index_count);
 /// Consumes a CMS flood publication, even on failure. The buffer contains
 /// an indirect draw, vertices at byte 32, indices and a tiled RGBA grid.
 uint32_t lf_renderer_import_flood(LFRenderer *renderer, void *owner, void (*release)(void *),

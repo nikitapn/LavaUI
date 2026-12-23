@@ -48,10 +48,11 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
   /// and the same out of the groups.
   struct Batch {
     std::vector<ResolvedInstance> seen, shading;
-    const std::vector<GroupStore::Picked::Row> *groupSeen = nullptr, *groupShading = nullptr;
-    uint32_t inView() const { return uint32_t(seen.size() + (groupSeen ? groupSeen->size() : 0)); }
+    uint32_t groupedSeen = 0, groupedShading = 0;  // rows in those runs
+    const std::vector<GroupStore::Picked::Run> *groupSeen = nullptr, *groupShading = nullptr;
+    uint32_t inView() const { return uint32_t(seen.size() + groupedSeen); }
     uint32_t total() const {
-      return uint32_t(inView() + shading.size() + (groupShading ? groupShading->size() : 0));
+      return uint32_t(inView() + shading.size() + groupedShading);
     }
   };
   const float3 eye(camera.eye[0], camera.eye[1], camera.eye[2]);
@@ -85,19 +86,33 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
         clear.emplace_back(d2, ri);
       }
     } else if (sight != Sight::None) {
+      uint32_t handle = in.mesh;
+      if (!mesh->levels.empty()) {
+        const float3 d = wb.center() - eye;
+        const uint32_t level = culler.level(mesh->levels, uint32_t(mesh->levels.size()), wb.radius(),
+                                            float(hlslpp::dot(d, d)));
+        if (level) handle = mesh->levels[level - 1].mesh;
+      }
       Batch &batch = (model == LF_SHADING_WAX ? byWaxMesh
-                      : model == LF_SHADING_VOXEL ? byVoxelMesh : byMesh)[in.mesh];
+                      : model == LF_SHADING_VOXEL ? byVoxelMesh : byMesh)[handle];
       (sight == Sight::Seen ? batch.seen : batch.shading).push_back(ri);
     }
   }
   GroupStore::Picked picked;
-  groups.pick(culler, matTable, picked);
+  groups.pick(culler, picked);
+  // All of theirs: far fewer than there are groups.
+  const uint32_t groupMaterials = uint32_t(matTable.size());
+  matTable.insert(matTable.end(), groups.materials.begin(), groups.materials.end());
   for (size_t slot = 0; slot < picked.seen.size(); ++slot) {
     if (picked.seen[slot].empty() && picked.shading[slot].empty()) continue;
-    if (!meshes.find(groups.meshes[slot])) continue;
-    Batch &batch = byMesh[groups.meshes[slot]];
+    const Mesh *mesh = meshes.find(groups.meshes[slot / kMeshLevels]);
+    const size_t level = slot % kMeshLevels;
+    if (!mesh || level > mesh->levels.size()) continue;
+    Batch &batch = byMesh[level ? mesh->levels[level - 1].mesh : groups.meshes[slot / kMeshLevels]];
     batch.groupSeen = &picked.seen[slot];
     batch.groupShading = &picked.shading[slot];
+    for (const auto &run : picked.seen[slot]) batch.groupedSeen += run.count;
+    for (const auto &run : picked.shading[slot]) batch.groupedShading += run.count;
   }
   // Back to front: each goes over what is behind it.
   const auto farthestFirst = [](const auto &a, const auto &b) { return a.first > b.first; };
@@ -148,13 +163,15 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
           params(rows[row++], in);
         }
       };
-      const auto grouped = [&](const std::vector<GroupStore::Picked::Row> *list) {
+      const auto grouped = [&](const std::vector<GroupStore::Picked::Run> *list) {
         if (!list) return;
-        for (const GroupStore::Picked::Row &p : *list) {
-          GpuInstance &made = rows[row++];
-          made = *p.from;
-          for (int i = 0; i < 3; ++i) made.model[12 + i] += p.offset[i];
-          made.materialIndex += p.materials;
+        for (const GroupStore::Picked::Run &p : *list) {
+          for (uint32_t k = 0; k < p.count; ++k) {
+            GpuInstance &made = rows[row++];
+            made = p.from[k];
+            for (int i = 0; i < 3; ++i) made.model[12 + i] += p.offset[i];
+            made.materialIndex += groupMaterials;
+          }
         }
       };
       own(batch.seen);
@@ -236,7 +253,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     mix(&instances[i].mesh, sizeof instances[i].mesh);
     mix(instances[i].model, sizeof instances[i].model);
   }
-  if (!groups.groups.empty()) {
+  if (!groups.outlines.empty()) {
     mix(&groups.version, sizeof groups.version);
     mix(groups.frameOrigin, sizeof groups.frameOrigin);
   }

@@ -35,6 +35,10 @@ struct MeshStore {
   uint32_t add(const LFVertex *vertices, uint32_t vertexCount,
                const uint32_t *indices, uint32_t indexCount,
                char *error, size_t cap, bool buildBlas = true);
+  /// Makes simpler versions of a mesh just added from the same vertices, to
+  /// draw it with far away. It keeps none when it cannot get simpler.
+  void addLevels(uint32_t handle, const LFVertex *vertices, uint32_t vertexCount,
+                 const uint32_t *indices, uint32_t indexCount);
   /// Forgets a mesh now and frees it once every frame submitted so far has
   /// finished; unknown handles are ignored. Never waits.
   void remove(uint32_t handle);

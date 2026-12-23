@@ -243,8 +243,10 @@ void MeshStore::remove(uint32_t handle) {
   // to be vkDeviceWaitIdle, on the theory that meshes were rarely freed;
   // voxel LOD replaces dozens a refresh, and each wait was a stall.
   LF_CPU_ZONE("Mesh remove");
+  const std::vector<Mesh::Level> levels = std::move(it->second.levels);
   retire(it->second);
   meshes.erase(it);
+  for (const Mesh::Level &level : levels) remove(level.mesh);
 }
 
 void MeshStore::collectRetired() {

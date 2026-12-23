@@ -34,7 +34,7 @@ extension Engine {
         var pieces: [PartPiece] = []
         func add(_ name: String, _ data: MeshData, at local: Mat4 = .identity, _ motion: PartPiece.Motion = .none,
                  color: [Float], metallic: Float, roughness: Float) {
-            guard let mesh = try? addMesh("build:\(def.id)\(name)", data) else { return }
+            guard let mesh = try? addMesh("build:\(def.id)\(name)", data, simplerFarAway: true) else { return }
             pieces.append(PartPiece(mesh: mesh, local: local, motion: motion, color: color, metallic: metallic, roughness: roughness))
         }
         let parts = (sceneBaseDir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath))

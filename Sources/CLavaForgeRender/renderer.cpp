@@ -413,6 +413,12 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
                        error, error_capacity);
 }
 
+void lf_renderer_add_mesh_levels(LFRenderer *r, uint32_t mesh, const LFVertex *vertices,
+                                 uint32_t vertex_count, const uint32_t *indices,
+                                 uint32_t index_count) {
+  r->meshes.addLevels(mesh, vertices, vertex_count, indices, index_count);
+}
+
 uint32_t lf_renderer_import_flood(LFRenderer *r, void *owner, void (*release)(void *),
                                   void *buffer, void *ready, uint32_t indexOffset,
                                   uint32_t gridOffset, uint32_t width, uint32_t height,

@@ -16,6 +16,8 @@ constexpr float kSunShadowReach = 80.0f;
 constexpr float kOcclusionReach = 3.0f;
 /// Things smaller than this many pixels across are not drawn.
 constexpr float kLeastPixels = 0.7f;
+/// How many pixels a mesh's simpler version may be off by.
+constexpr float kLevelPixels = 0.5f;
 
 /// What to do with a thing in one frame.
 enum class Sight : uint8_t { None, Shadow, Seen };
@@ -46,17 +48,26 @@ struct Culler {
   /// Whether something out of sight can shade what is in sight.
   bool shades(const float3 &c, const float3 &extents) const;
   Sight box(const AABB &world) const;
+  /// Which of a mesh's levels to draw a thing of radius `r` with, the
+  /// distance to it squared given: 0 is the mesh itself.
+  template <typename Levels>
+  uint32_t level(const Levels &levels, uint32_t count, float r, float distance2) const {
+    // Sizes in a parallel projection do not depend on the distance.
+    if (focal <= 0) return 0;
+    uint32_t n = 0;
+    while (n < count) {
+      const float from = levels[n].error * r * focal / kLevelPixels;
+      if (distance2 < from * from) break;
+      ++n;
+    }
+    return n;
+  }
 };
 
 /// One group. Its rows are as the shaders take them but for the translation,
-/// which is from `origin`, and the material index, which is into `materials`.
+/// which is from the group's origin, and the material index, which is into
+/// GroupStore::materials.
 struct StaticGroup {
-  double origin[3] = {};
-  /// Round everything in it, from `origin`.
-  float3 centre{0.0f};
-  float radius = 0;
-  /// The largest and the smallest thing's radius.
-  float largest = 0, smallest = 1e30f;
   struct Ball {
     float c[3];
     float r;
@@ -64,17 +75,41 @@ struct StaticGroup {
   struct Range {
     uint32_t slot;  // into GroupStore::meshes
     uint32_t first, count;
+    /// Of its things' radii.
+    float largest, smallest;
+    uint32_t levelCount;
+    Mesh::Level levels[kMeshLevels - 1];
   };
   std::vector<GpuInstance> rows;
   std::vector<Ball> balls;
   std::vector<Range> ranges;
-  std::vector<GpuMaterial> materials;
+  /// Those it uses, each once.
+  std::vector<uint32_t> materials;
 };
 
 struct GroupStore {
-  /// By handle.
-  std::unordered_map<uint32_t, StaticGroup> groups;
+  /// What decides about a group as a whole, all in one row: there are as
+  /// many as places with a part, and most frames want nothing else of most.
+  struct Outline {
+    double origin[3];
+    /// Round everything in it, from `origin`.
+    float centre[3];
+    float radius;
+    /// The largest thing's radius.
+    float largest;
+    /// The least of radius times error of a first level: nearer than this
+    /// allows, nothing in the group is drawn simpler.
+    float finest;
+    uint32_t handle;
+    std::unique_ptr<StaticGroup> group;
+  };
+  std::vector<Outline> outlines;
+  /// Where in `outlines`, by handle.
+  std::unordered_map<uint32_t, uint32_t> where;
   uint32_t next = 1;
+  /// The groups' materials, each there once, and how many groups use it.
+  std::vector<GpuMaterial> materials;
+  std::vector<uint32_t> materialUsers;
   /// The mesh handles in use, by the slot the ranges name them with, and how
   /// many ranges do.
   std::vector<uint32_t> meshes;
@@ -90,16 +125,19 @@ struct GroupStore {
 
   /// What one frame takes of the groups.
   struct Picked {
-    struct Row {
+    /// Rows next to each other in a group.
+    struct Run {
       const GpuInstance *from;
+      uint32_t count;
       float offset[3];
-      uint32_t materials;  // added to its material index
     };
-    /// By slot.
-    std::vector<std::vector<Row>> seen, shading;
+    /// By slot times kMeshLevels, plus the level.
+    std::vector<std::vector<Run>> seen, shading;
   };
-  /// Adds the materials of the groups it takes to `materials`.
-  void pick(const Culler &culler, std::vector<GpuMaterial> &materials, Picked &out) const;
+  void pick(const Culler &culler, Picked &out) const;
+
+private:
+  uint32_t materialIndex(const GpuMaterial &material);
 };
 
 }  // namespace lf

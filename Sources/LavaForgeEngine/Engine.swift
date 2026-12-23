@@ -19,6 +19,9 @@ final class Engine: @unchecked Sendable {
     /// CPU mesh data survives Vulkan device replacement, including imported assets.
     var meshes = MeshLibrary()
     var meshHandles: [Int32: UInt32] = [:]
+    /// Those uploaded with simpler versions for far away, to do so again on
+    /// another device.
+    private var meshesWithLevels: Set<Int32> = []
     private(set) var meshData: [Int32: MeshData] = [:]
     let cubeMesh: Int32
     let sphereMesh: Int32
@@ -1287,7 +1290,8 @@ final class Engine: @unchecked Sendable {
         lf_renderer_begin_mesh_batch(renderer)
         do {
             for (id, data) in meshData.sorted(by: { $0.key < $1.key }) {
-                handles[id] = try upload(data, to: renderer, name: meshes.entries[Int(id)].name)
+                handles[id] = try upload(data, to: renderer, name: meshes.entries[Int(id)].name,
+                                             simplerFarAway: meshesWithLevels.contains(id))
             }
         } catch {
             _ = lf_renderer_end_mesh_batch(renderer)
@@ -2303,17 +2307,21 @@ final class Engine: @unchecked Sendable {
 
     /// Adds `data` to the library — uploaded now if there is a renderer,
     /// when there is one otherwise. Nil for a mesh with nothing in it.
-    func addMesh(_ name: String, _ data: MeshData, source: MeshSource? = nil) throws -> Int32? {
+    /// `simplerFarAway`: for models without textures there may be many of.
+    func addMesh(_ name: String, _ data: MeshData, source: MeshSource? = nil,
+                 simplerFarAway: Bool = false) throws -> Int32? {
         guard data.isValid, let bounds = data.bounds else { return nil }
         let id = meshes.add(name, bounds: bounds, source: source)
+        if simplerFarAway { meshesWithLevels.insert(id) }
         if let renderer {
-            meshHandles[id] = try upload(data, to: renderer, name: name)
+            meshHandles[id] = try upload(data, to: renderer, name: name, simplerFarAway: simplerFarAway)
         }
         meshData[id] = data
         return id
     }
 
-    private func upload(_ data: MeshData, to renderer: OpaquePointer, name: String) throws -> UInt32 {
+    private func upload(_ data: MeshData, to renderer: OpaquePointer, name: String,
+                        simplerFarAway: Bool) throws -> UInt32 {
         var vertices = [LFVertex](repeating: LFVertex(), count: data.positions.count)
         for i in vertices.indices {
             let p = data.positions[i], n = data.normals[i], uv = data.uvs[i]
@@ -2324,10 +2332,15 @@ final class Engine: @unchecked Sendable {
         var error = [CChar](repeating: 0, count: 256)
         let handle = vertices.withUnsafeBufferPointer { v in
             data.indices.withUnsafeBufferPointer { i in
-                lf_renderer_create_mesh(
+                let mesh = lf_renderer_create_mesh(
                     renderer, v.baseAddress, UInt32(v.count), i.baseAddress, UInt32(i.count),
                     &error, error.count
                 )
+                if mesh != 0, simplerFarAway {
+                    lf_renderer_add_mesh_levels(
+                        renderer, mesh, v.baseAddress, UInt32(v.count), i.baseAddress, UInt32(i.count))
+                }
+                return mesh
             }
         }
         guard handle != 0 else {

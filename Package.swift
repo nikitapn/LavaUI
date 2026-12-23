@@ -703,12 +703,13 @@ var targets: [Target] = [
         name: "CLavaForgeRender",
         dependencies: [
             "CLavaVma",
+            "CMeshOptimizer",
             .target(
                 name: "CTracy",
                 condition: .when(platforms: [.linux])
             ),
         ],
-        exclude: ["shaders"],
+        exclude: ["shaders", "tests"],
         cxxSettings: [
             .headerSearchPath("../../third-party/vma/include"),
             .headerSearchPath("../../third-party/stb"),
@@ -759,6 +760,15 @@ var targets: [Target] = [
             .define("BOX3D_DOUBLE_PRECISION"),
             .unsafeFlags(["-O2"], .when(configuration: .debug)),
         ]
+    ),
+    // Makes the simpler versions of parts that are drawn far away (submodule).
+    // Only the simplifier of it; CLavaForgeRender's lods.cpp is its one user.
+    .target(
+        name: "CMeshOptimizer",
+        path: "third-party/meshoptimizer",
+        sources: ["src/allocator.cpp", "src/simplifier.cpp", "src/vfetchoptimizer.cpp"],
+        publicHeadersPath: "src",
+        cxxSettings: [.unsafeFlags(["-O2"], .when(configuration: .debug))]
     ),
     .target(
         name: "CLavaForgePhysics",

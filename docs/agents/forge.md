@@ -127,6 +127,8 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   Do not loop over all parts per frame or per mouse move. Never read back
   from a mapped `Allocation`: it is write-combined memory, and a row took 3 µs.
   `prepare` leaves its rows in `frameRows` for that.
+  Their meshes have simpler versions for far away (`simplify.cpp`); compare
+  pictures of a pylon after changing how those are made.
 - A ray tracing switch makes a new Vulkan device. Whatever holds buffers on
   the old one must move over in `Engine.setRayTracing` before it goes, or VMA
   aborts (flood water: `HybridWater::moveTo`). On the new device mark all of

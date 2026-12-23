@@ -104,6 +104,18 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     override_options: ['optimization=2'],
   )
 
+  # The renderer's part that needs no GPU: simpler models for far away.
+  test('forge_render_tests', executable(
+    'forge_render_tests',
+    '../CLavaForgeRender/tests/test_simplify.cpp',
+    '../CLavaForgeRender/simplify.cpp',
+    '../CLavaForgeRender/tests/meshoptimizer.cpp',
+    include_directories: include_directories('../CLavaForgeRender/include'),
+    cpp_args: ['-isystem', cms_third_party / 'meshoptimizer/src'],
+    dependencies: [dependency('gtest', main: true), dependency('threads')],
+    override_options: ['optimization=2'],
+  ))
+
   executable(
     'cms_descent',
     'tests/bench_descent.cpp',
