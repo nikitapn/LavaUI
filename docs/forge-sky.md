@@ -10,16 +10,40 @@ has got to.
 
 `SkySystem` (`Sources/LavaForgeCore/SkySystem.swift`) is a formula of time, not
 a simulation: Kepler orbits around parents, so nothing drifts and any time can
-be asked for. The home planet stands still, as its terrain, water and buildings
-need, and the sky is turned around it instead. Bodies are seen from the camera
+be asked for. No world of the scene is moved, as its terrain, water and buildings
+need, and the sky is turned around the one the camera is at instead. Bodies are seen from the camera
 and not from the planet's centre: the moon is only eight radii away.
 
 A planet of 10 km is not the Earth scaled down, so distances and sizes are
-chosen to look right from the ground. The bodies are only lights and discs for
-now: nothing pulls on anything, and there is nowhere to land.
+chosen to look right from the ground. Bodies pull on nothing but
+what is on them.
 
 `Engine.skyTime` is the clock. It runs with the scene (pausing stops it) and is
 not part of undo; changing the length of the day keeps the hour.
+
+## Other worlds
+
++ Add ▸ Moon makes a small world of craters and dust without air
+(`VoxelConfig.moon`, `LF_CMS_SCENE_MOON`, `planet::moonHeight`). To go there,
+select it, press G to see it whole, and Walk: that lands where the camera looks.
+Digging, building, water, crates and walking are the same as at home, with its
+gravity.
+
+- **A world is a body of the sky** by `CelestialBody.node`. A new one takes the
+  first moon of home that is only a disc, and that moon gets its size and pull
+  (`settleMoons`). With both moons taken, another is just a planet of the scene.
+- **Where the scene has a world is not where it is.** Worlds lie 60 km apart
+  along X and stay there. Which one a place belongs to is `Engine.world(at:)`: the
+  one it is fewest radii from. Under a sky the others are not drawn there but
+  as bodies, where their orbits have them. Under Studio light they are drawn
+  where the scene has them.
+- **The sky from a moon** is `SkySystem.state(at:from:on:)`. A moon always turns
+  the same side to home (its -X), so home hangs in one place, swaying a
+  little, and a day there is about as long as the moon takes round. The hour
+  slider sets the hour where the camera is.
+- **Without air** (`LFSky.airless`) the sky is black by day with all its stars, and
+  light is not coloured. Shadows keep some light to see by.
+- The water of the worlds one is not at goes on running, and keeps its lakes.
 
 ## How it is drawn
 
@@ -50,6 +74,10 @@ viewport's shading menu has both, Studio and Sky.
 - Mountains throw no shadows further than ray-traced shadows reach, so a valley
   is lit until the sun is under the level horizon.
 - Without ray tracing the sun and moon cast no shadows.
+- Nothing travels between worlds yet: crates stay where they are, and the way
+  from one to the other is the camera's. That comes with ships.
+- From another world home is a picture of a planet with seas and clouds, not its
+  own land, and it does not show its turning.
 - Moons raise no tides, and the turning of the planet is not felt.
 
 ## Trying it

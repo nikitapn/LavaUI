@@ -6,8 +6,58 @@ import LavaForgeCore
 
 /// The sun, moons and stars over the scene's planet (SkySystem).
 extension Engine {
-    /// The planet the sky is over: the scene's first.
-    var skyHost: SceneNode? { scene.nodes.first { $0.voxel?.isPlanet == true } }
+    /// The planet that is the sky's home: the scene's first that is no moon,
+    /// or its first.
+    var skyHome: SceneNode? {
+        scene.nodes.first { $0.voxel?.isPlanet == true && $0.voxel?.isMoon == false }
+            ?? scene.nodes.first { $0.voxel?.isPlanet == true }
+    }
+
+    /// Which body of the sky a planet of the scene is, if any.
+    func skyBody(of node: Int32) -> Int? {
+        guard let sky = scene.sky else { return nil }
+        return node == skyHome?.id ? sky.home : sky.bodies.firstIndex { $0.node == node }
+    }
+
+    /// The planet the sky is over: the one the camera is at.
+    var skyHost: SceneNode? {
+        if let here = world(at: camera.preciseEye, volumeFrames()), skyBody(of: here.volume.id) != nil {
+            return scene[here.volume.id]
+        }
+        return skyHome
+    }
+
+    /// Whether a planet is only to be seen in the sky, as a body of it: the
+    /// camera is at another, and where the scene has it is not where it is.
+    func isElsewhere(_ node: Int32, from host: Int32?) -> Bool {
+        host != nil && node != host && skyBody(of: node) != nil
+    }
+
+    /// The scene's planets that are no body of the sky yet become moons of it.
+    func settleMoons(_ sky: inout SkySystem) {
+        let home = skyHome?.id
+        let planets = scene.nodes.filter { $0.voxel?.isPlanet == true && $0.id != home }
+        let ids = Set(planets.map(\.id))
+        for node in planets where !sky.bodies.contains(where: { $0.node == node.id }) {
+            guard let voxel = node.voxel else { continue }
+            _ = sky.settle(node: node.id, radius: planetRadius(node), gravity: Double(voxel.surfaceGravity), planets: ids)
+        }
+    }
+
+    /// Metres, also before its ground is there.
+    private func planetRadius(_ node: SceneNode) -> Double {
+        let made = cmsVolumes[node.id].map { Double(lf_cms_planet_radius($0.vol)) } ?? 0
+        return made > 0 ? made : node.voxel?.seedRadius ?? 0
+    }
+
+    /// Keeps the body a planet is as wide and heavy as the planet.
+    func matchSkyBody(_ id: Int32) {
+        guard var sky = scene.sky, let i = skyBody(of: id), let voxel = scene[id]?.voxel else { return }
+        if i != sky.home { sky.bodies[i].radius = voxel.hasExternalSource ? sky.bodies[i].radius : voxel.seedRadius }
+        sky.setGravity(Double(voxel.surfaceGravity), of: i, at: skyTime)
+        scene.sky = sky
+        authored.sky = sky
+    }
 
     /// The camera, in that planet's own space; its radius on +x until there
     /// is a camera near it.
@@ -30,13 +80,13 @@ extension Engine {
     /// The hour by the sun where the camera is, or nil without a sky.
     var skyHour: Double? {
         guard let sky = scene.sky, let host = skyHost else { return nil }
-        return sky.hour(at: skyTime, over: skyPlace(host))
+        return sky.hour(at: skyTime, over: skyPlace(host), on: skyBody(of: host.id))
     }
 
     /// What is in the sky from the camera, in the planet's axes, for the agent.
     var skyBodies: [[String: Any]] {
         guard let sky = scene.sky, let host = skyHost else { return [] }
-        let state = sky.state(at: skyTime, from: skyPlace(host))
+        let state = sky.state(at: skyTime, from: skyPlace(host), on: skyBody(of: host.id))
         return ([state.sun] + state.others).map {
             ["name": sky.bodies[$0.body].name, "direction": [$0.direction.x, $0.direction.y, $0.direction.z],
              "degrees_wide": $0.angularRadius * 360 / .pi, "phase": $0.phase, "sunlight": $0.sunlight]
@@ -56,14 +106,15 @@ extension Engine {
             dirty = true
             return sendScene()
         }
-        guard let host = skyHost, let voxel = host.voxel else { throw EngineFailure(message: "Only a planet has a sky") }
+        guard let host = skyHost, let home = skyHome, let voxel = home.voxel else { throw EngineFailure(message: "Only a planet has a sky") }
         guard dayMinutes.isFinite, tiltDegrees.isFinite, speed.isFinite else { throw EngineFailure(message: "Not a number") }
         let place = skyPlace(host)
         let fresh = authored.sky == nil
-        let radius = cmsVolumes[host.id].map { Double(lf_cms_planet_radius($0.vol)) } ?? 0
-        var sky = authored.sky ?? SkySystem(homeRadius: radius > 0 ? radius : Double(voxel.extent) * 0.6,
+        var sky = authored.sky ?? SkySystem(homeRadius: planetRadius(home),
                                               gravity: Double(voxel.surfaceGravity))
-        let hour = fresh ? 9 : sky.hour(at: skyTime, over: place)
+        if fresh { settleMoons(&sky) }
+        let body = host.id == home.id ? sky.home : sky.bodies.firstIndex { $0.node == host.id }
+        let hour = fresh ? 9 : sky.hour(at: skyTime, over: place, on: body)
         let sameDay = !fresh && abs(sky.dayLength - Double(dayMinutes) * 60) < 0.5
         sky.dayLength = min(max(Double(dayMinutes) * 60, SkySystem.dayRange.lowerBound), SkySystem.dayRange.upperBound)
         sky.tilt = Double(min(max(tiltDegrees, 0), 90)) * .pi / 180
@@ -73,7 +124,7 @@ extension Engine {
             authored.sky = sky
         }
         if fresh { skyTime = 0 }
-        if !sameDay { skyTime = sky.time(ofHour: hour, over: place, from: skyTime) }
+        if !sameDay { skyTime = sky.time(ofHour: hour, over: place, from: skyTime, on: body) }
         // Studio light is instead of the sky, not with it.
         if fresh { studioLight = false }
         dirty = true
@@ -83,8 +134,9 @@ extension Engine {
     /// Goes to the nearest time it is `hour` where the camera is.
     func setSkyHour(_ hour: Float) {
         guard let sky = scene.sky, let host = skyHost, hour.isFinite else { return }
+        let body = skyBody(of: host.id) ?? sky.home
         skyTime = sky.time(ofHour: Double(min(max(hour, 0), 24)), over: skyPlace(host),
-                           from: skyTime - 0.5 * sky.dayLength)
+                           from: skyTime - 0.5 * sky.dayLength(on: body), on: body)
         dirty = true
     }
 
@@ -94,7 +146,7 @@ extension Engine {
         guard !studioLight, let sky = scene.sky, let host = skyHost, let i = scene.index(of: host.id) else { return nil }
         let radius = cmsVolumes[host.id].map { Float(lf_cms_planet_radius($0.vol)) } ?? 0
         guard radius > 0 else { return nil }
-        let state = sky.state(at: skyTime, from: skyPlace(host))
+        let state = sky.state(at: skyTime, from: skyPlace(host), on: skyBody(of: host.id))
         let w = renderWorlds[i]
         let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
         let axes = [w.c0, w.c1, w.c2].map { SIMD3<Double>(Vec3($0.x, $0.y, $0.z).normalized) }
@@ -105,7 +157,11 @@ extension Engine {
 
         var out = LFSky()
         copy([w.c3.x, w.c3.y, w.c3.z], into: &out.center)
-        out.radius = radius * scale
+        // Without air it only stands in for ground too far off to be drawn,
+        // and must not show over the lowest there is.
+        let bare = host.voxel?.isMoon == true
+        out.radius = radius * scale * (bare ? 0.965 : 1)
+        out.airless = bare ? 1 : 0
         copy(toWorld(state.sun.direction), into: &out.sun_direction)
         out.sun_angular_radius = Float(state.sun.angularRadius)
         copy(sky.bodies[0].color, into: &out.sun_color)
@@ -122,6 +178,7 @@ extension Engine {
                 b.angular_radius = Float(s.angularRadius)
                 copy(sky.bodies[s.body].color, into: &b.color)
                 b.sunlight = Float(s.sunlight)
+                b.living = s.body == sky.home && skyHome?.voxel?.isMoon == false ? 1 : 0
                 copy(toWorld(s.towardsSun), into: &b.towards_sun)
                 bodies[k] = b
             }

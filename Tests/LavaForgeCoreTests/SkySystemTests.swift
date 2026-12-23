@@ -30,7 +30,7 @@ final class SkySystemTests: XCTestCase {
     func testAnotherGravityLeavesTheMoonsWhereTheyAreAndChangesTheirPace() {
         let now = 123_456.0
         var light = sky
-        light.setHomeGravity(9.81 / 4, at: now)
+        light.setGravity(9.81 / 4, of: 1, at: now)
         XCTAssertNil(light.problem)
         for (a, b) in zip(sky.positions(at: now), light.positions(at: now)) { XCTAssertLessThan(length(a - b), 0.01) }
         for i in sky.bodies.indices {
@@ -40,7 +40,7 @@ final class SkySystemTests: XCTestCase {
                                same ? 1 : 2, accuracy: 1e-9)
             }
         }
-        light.setHomeGravity(9.81, at: now)
+        light.setGravity(9.81, of: 1, at: now)
         for (a, b) in zip(sky.positions(at: now + 5000), light.positions(at: now + 5000)) { XCTAssertLessThan(length(a - b), 0.01) }
     }
 
@@ -113,6 +113,45 @@ final class SkySystemTests: XCTestCase {
             return s.state(at: t, from: up * 10_000 / length(up)).sunShown
         }.min()!
         XCTAssertEqual(least, 0)
+    }
+
+    func testFromAMoonThePlanetHangsStillAndTheSunGoesRound() {
+        var s = sky
+        XCTAssertTrue(s.settle(node: 7, radius: 1562.5, gravity: 1.62, planets: [1, 7]))
+        XCTAssertEqual(s.bodies[2].node, 7)
+        XCTAssertNil(s.problem)
+        // The side towards home, and what home sees of it.
+        let eye = SIMD3<Double>(-1562.5, 0, 0), month = s.bodies[2].orbit!.period(around: s.bodies[1].mu)
+        for k in 0..<200 {
+            let t = month * 3 * Double(k) / 200
+            let there = s.state(at: t, from: eye, on: 2)
+            let home = there.others.first { $0.body == 1 }!
+            XCTAssertLessThan(home.direction.x, -0.99, "it only sways")
+            XCTAssertFalse(there.others.contains { $0.body == 2 })
+            // The same distance both ways, and the opposite phase.
+            let here = s.state(at: t, from: .zero).others.first { $0.body == 2 }!
+            XCTAssertEqual(s.state(at: t, from: .zero, on: 2).others.first { $0.body == 1 }!.distance, here.distance, accuracy: 1e-6)
+            XCTAssertEqual(home.phase + here.phase, 1, accuracy: 0.03)
+            // The stars are the same stars.
+            let star = SIMD3<Double>(0.6, 0.0, 0.8), seen = s.toSurface(star, at: t, on: 2)
+            let back = SIMD3((there.toSystem[0] * seen).sum(), (there.toSystem[1] * seen).sum(), (there.toSystem[2] * seen).sum())
+            XCTAssertLessThan(length(back - star), 1e-12)
+        }
+        let day = s.dayLength(on: 2)
+        XCTAssertGreaterThan(day, month)
+        var t = s.time(ofHour: 12, over: eye, from: 0, on: 2)
+        let first = t
+        for _ in 0..<20 { t = s.time(ofHour: 12, over: eye, from: t + 0.5 * day, on: 2) }
+        XCTAssertEqual((t - first) / 20, day, accuracy: 0.01 * day)
+        for hour in [0.0, 6, 18] {
+            let t = s.time(ofHour: hour, over: eye, from: 9999, on: 2)
+            XCTAssertEqual(remainder(s.hour(at: t, over: eye, on: 2) - hour, 24), 0, accuracy: 0.05)
+        }
+        // A second moon, then no more; one whose planet is gone is free again.
+        XCTAssertTrue(s.settle(node: 8, radius: 1000, gravity: 1, planets: [1, 7, 8]))
+        XCTAssertFalse(s.settle(node: 9, radius: 1000, gravity: 1, planets: [1, 7, 8, 9]))
+        XCTAssertTrue(s.settle(node: 9, radius: 1000, gravity: 1, planets: [1, 8, 9]))
+        XCTAssertEqual(s.bodies[2].node, 9)
     }
 
     func testStarsStandStillWhileThePlanetTurns() {

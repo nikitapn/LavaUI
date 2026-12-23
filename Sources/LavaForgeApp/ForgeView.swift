@@ -369,6 +369,7 @@ private struct SceneTree: View {
                         addMenuItem("Plane") { session.addNode(kind: 3) }
                         addMenuItem("Crate") { session.addNode(kind: 8) }
                         addMenuItem("Group") { session.addNode(kind: 0) }
+                        addMenuItem("Moon") { session.addNode(kind: 9) }
                         Divider()
                         addMenuItem("Fluid Volume") { session.addNode(kind: 4) }
                         addMenuItem("Voxel Object") { session.addNode(kind: 7) }
@@ -1997,6 +1998,7 @@ private struct VoxelSection: View {
                     selection: seedBinding,
                     items: [
                         ComboBoxItem("Planet", tag: VoxelConfig.planet.seed),
+                        ComboBoxItem("Moon", tag: VoxelConfig.moon.seed),
                         ComboBoxItem("Terrain", tag: UInt32(7)),
                         ComboBoxItem("Spiky Mountains", tag: UInt32(8)),
                         ComboBoxItem("Box", tag: UInt32(0)),
@@ -2039,7 +2041,7 @@ private struct VoxelSection: View {
             if session.planetSelected {
                 FluidSlider(label: "Gravity (m/s²)", value: session.voxelGravity, range: VoxelConfig.gravityRange,
                             decimals: 2, logarithmic: true) { session.applyVoxelGravity($0) }
-                HStack(alignment: .center, spacing: 6) {
+                if !session.moonSelected { HStack(alignment: .center, spacing: 6) {
                     Text("Ocean", color: Theme.current.textSecondary)
                     Spacer()
                     Button("Off", style: session.voxelSeaLevel == nil ? activeBtn : btn) {
@@ -2048,7 +2050,7 @@ private struct VoxelSection: View {
                     Button("On", style: session.voxelSeaLevel != nil ? activeBtn : btn) {
                         session.applyVoxelSeaLevel(session.voxelSeaLevel ?? 0)
                     }
-                }
+                } }
                 if let level = session.voxelSeaLevel {
                     FluidSlider(
                         label: "Sea Level",

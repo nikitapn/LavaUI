@@ -278,6 +278,14 @@ void main() {
 
   vec3 dirtDark = vec3(0.075, 0.052, 0.034);
   vec3 dirtLight = vec3(0.185, 0.135, 0.088);
+  if (vWaxParams.w > 0.5) {
+    // Dust, darker where lava once filled the lowlands of one side.
+    vec3 q = normalize(p), qw = q * q;
+    float mare = triNoise(q * 1.9 + 4.7, qw) * 0.7 + triNoise(q * 6.3 + 1.1, qw) * 0.3;
+    float tone = mix(1.12, 0.52, smoothstep(0.46, 0.60, mare));
+    dirtDark = vec3(0.110, 0.108, 0.103) * tone;
+    dirtLight = vec3(0.205, 0.200, 0.191) * tone;
+  }
   vec3 mossTint = vec3(0.085, 0.115, 0.055);
   vec3 dirtCol = mix(dirtDark, dirtLight, clamp(midN * 0.7 + fineN * 0.3, 0.0, 1.0));
   // Subtle alpine moss/grass tint in flatter low valleys.

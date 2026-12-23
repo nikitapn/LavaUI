@@ -85,6 +85,7 @@ void fillSky(GpuSky &out, const LFSky &sky) {
   out.frame[3] = sky.radius;
   out.air[0] = height;
   out.air[1] = kSunStrength;
+  out.air[3] = sky.airless ? 0.0f : 1.0f;
   out.sun[3] = std::max(sky.sun_angular_radius, 1e-4f);
   out.color[3] = std::clamp(sky.sun_shown, 0.0f, 1.0f);
   const uint32_t count = std::min<uint32_t>(sky.body_count, LF_MAX_SKY_BODIES);
@@ -99,6 +100,7 @@ void fillSky(GpuSky &out, const LFSky &sky) {
     }
     at[3] = b.angular_radius;
     at[7] = b.sunlight;
+    at[11] = b.living ? 1.0f : 0.0f;
   }
   // The tables only depend on the air, whose height is a share of the radius,
   // and the sun's colour.
@@ -129,7 +131,7 @@ void fillSky(GpuSky &out, const LFSky &sky) {
   float *to[3] = {out.zenith, out.toward, out.away};
   for (int k = 0; k < 3; ++k)
     for (int row = 0; row < 16; ++row)
-      for (int c = 0; c < 3; ++c) to[k][4 * row + c] = tables.at[k][row][c] * kSunStrength * sky.sun_color[c];
+      for (int c = 0; c < 3; ++c) to[k][4 * row + c] = tables.at[k][row][c] * out.air[3] * kSunStrength * sky.sun_color[c];
 }
 
 }  // namespace lf

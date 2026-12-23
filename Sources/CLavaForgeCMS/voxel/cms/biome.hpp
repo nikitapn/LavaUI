@@ -28,6 +28,8 @@ struct SurfaceLayers {
 };
 
 SurfaceLayers planetLayers(const BiomeSample& s);
+// Without air there is only dust, and rock where it is too steep for dust.
+SurfaceLayers airlessLayers(const BiomeSample& s);
 
 // The vertex carries two numbers: x = dirt - ice and y = snow - grass. Rock
 // is what is left, which voxel_body.glsl recovers. Interpolating across a

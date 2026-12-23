@@ -85,6 +85,7 @@ struct LavaForgeApp {
                         MenuItem("Add Sphere", id: "object.sphere") { session.addNode(kind: 2) }
                         MenuItem("Add Plane", id: "object.plane") { session.addNode(kind: 3) }
                         MenuItem("Add Crate", id: "object.crate") { session.addNode(kind: 8) }
+                        MenuItem("Add Moon", id: "object.moon") { session.addNode(kind: 9) }
                         MenuItem("Add Group", id: "object.group") { session.addNode(kind: 0) }
                         MenuItem("Add Fluid Volume", id: "object.volume") { session.addNode(kind: 4) }
                         MenuItem("Add Camera", id: "object.camera") { session.addNode(kind: 5) }

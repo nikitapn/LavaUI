@@ -40,6 +40,7 @@ vec3 airTransmittance(float depth) { return exp(-(kAirRayleigh + kAirHaze) * max
 // What is left of sunlight at height `r`. A small planet's air is crossed in
 // a fraction of the Earth's low down; stretched there, its sun still sets red.
 vec3 airSunlight(float r, float mu) {
+  if (skyAir.w <= 0.0) return vec3(1.0);
   float slant = 1.0 + 1.6 * (1.0 - smoothstep(0.0, 0.35, mu));
   return exp(-(kAirRayleigh + kAirHaze + kAirOzone) * (max(airDepth(r, mu), 0.0) * slant));
 }
@@ -54,6 +55,7 @@ float airSunShown(float r, float mu) {
 // it comes through.
 vec3 airAlong(vec3 p, vec3 d, float far, out vec3 through) {
   through = vec3(1.0);
+  if (skyAir.w <= 0.0) return vec3(0.0);
   float R = skyFrame.w, H = skyAir.x, top = R + 9.0 * H;
   float b = dot(p, d), r0 = length(p);
   float disc = top * top - (r0 - b / r0 * b) * r0; // top^2 - (r0^2 - b^2)
@@ -127,7 +129,7 @@ vec3 skyEnvironment(vec3 p, vec3 dir, float roughness) {
   // The ground, by the light that falls on it.
   vec3 onto = skySunlight(p, skySun.xyz) * skyColor.rgb * (skyAir.y * skyColor.w * max(sunMu, 0.0) * 0.3183) +
               zenith * eclipse + kNightGlow;
-  vec3 below = onto * vec3(0.20, 0.17, 0.13);
+  vec3 below = onto * (skyAir.w > 0.0 ? vec3(0.20, 0.17, 0.13) : vec3(0.12));
   float edge = mix(0.02, 1.0, roughness);
   return mix(below, above, smoothstep(-edge, edge, mu));
 }
@@ -213,7 +215,19 @@ vec3 skySeen(vec3 p, vec3 d) {
     vec3 k = vec3(dot(skySystem[0].xyz, n), dot(skySystem[1].xyz, n), dot(skySystem[2].xyz, n)) + float(i) * 7.3;
     float marks = 0.55 * skyNoise(k * 3.0) + 0.3 * skyNoise(k * 8.0) + 0.15 * skyNoise(k * 21.0);
     float lit = smoothstep(-0.03, 0.10, dot(n, sun.xyz)) * (0.35 + 0.65 * max(dot(n, sun.xyz), 0.0));
-    vec3 col = light.rgb * mix(0.55, 1.3, marks) * skyColor.rgb;
+    vec3 col = light.rgb * mix(0.55, 1.3, marks);
+    if (sun.w > 0.5) {
+      // Land and sea, ice at the poles, clouds and the air round its edge.
+      float land = smoothstep(0.50, 0.54, 0.6 * skyNoise(k * 1.9) + 0.28 * skyNoise(k * 4.3) + 0.12 * skyNoise(k * 11.0));
+      col = mix(vec3(0.012, 0.045, 0.085), mix(vec3(0.06, 0.09, 0.03), vec3(0.20, 0.14, 0.08), skyNoise(k * 3.1 + 5.0)), land);
+      float north = abs(dot(skySystem[1].xyz, n));
+      col = mix(col, vec3(0.62, 0.68, 0.74), smoothstep(0.86, 0.92, north + 0.10 * marks));
+      vec3 swirl = k * vec3(2.6, 5.2, 2.6) + 1.7 * skyNoise(k * 2.2 + 9.0);
+      float cloud = 0.55 * skyNoise(swirl) + 0.30 * skyNoise(swirl * 2.3) + 0.15 * skyNoise(swirl * 5.1);
+      col = mix(col, vec3(0.70), smoothstep(0.50, 0.72, cloud) * 0.9);
+      col = mix(col, vec3(0.16, 0.34, 0.70), 0.65 * pow(s, 6.0) + 0.10);
+    }
+    col *= skyColor.rgb;
     // In the planet's shadow only what its air bends round, red.
     col *= lit * (skyAir.y * 0.42 * light.w + 0.10 * vec3(1.0, 0.28, 0.12) * (1.0 - light.w));
     float faint = min(at.w / size, 1.0);

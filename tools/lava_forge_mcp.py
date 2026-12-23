@@ -27,6 +27,7 @@ NODE_KINDS: dict[str, int] = {
     "camera": 5,
     "light": 6,
     "crate": 8,
+    "moon": 9,
 }
 
 
@@ -345,7 +346,7 @@ TOOLS = [
     },
     {
         "name": "add_node",
-        "description": "Add a node to the scene. kind: group|cube|sphere|plane|volume|camera|light|crate (or 0..6, 8). A crate is loose and drops where the camera looks.",
+        "description": "Add a node to the scene. kind: group|cube|sphere|plane|volume|camera|light|crate|moon (or 0..6, 8, 9). A crate is loose and drops where the camera looks. A moon is a small world to land on, seen in the sky from the other planets: frame it, then walk.",
         "inputSchema": {
             "type": "object",
             "properties": {

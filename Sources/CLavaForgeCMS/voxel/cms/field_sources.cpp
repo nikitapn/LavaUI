@@ -122,7 +122,8 @@ void BrickField::generate(FieldSources sources, float extent, int maxDepth) {
 void BrickField::generate(Scene scene, float extent, int maxDepth) {
   if (scene >= Scene::Count) throw std::invalid_argument("invalid voxel scene");
   Generator base{sceneFunction(scene, extent)};
-  if (scene == Scene::Planet) base.planetRadius = planet::radius(extent);
+  base.airless = scene == Scene::Moon;
+  if (scene == Scene::Planet || base.airless) base.planetRadius = planet::radius(extent);
   ProceduralSource preset{contentId(sceneName(scene)), kGeneratorRevision, std::move(base)};
   generate(FieldSources{std::nullopt, std::move(preset)}, extent, maxDepth);
 }

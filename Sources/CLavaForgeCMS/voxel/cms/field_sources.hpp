@@ -16,6 +16,7 @@ struct Generator {
   DensityFn density;
   MaterialFn material{};
   double planetRadius = 0; // zero for non-radial fields
+  bool airless = false; // nothing grows, freezes or rains there: dust and rock
   // Optional smooth approximation for Hermite probes only. Topology and
   // picking always use density, which resolves ambiguous signs.
   std::function<float(const vec3&, float)> edgeDensity{};

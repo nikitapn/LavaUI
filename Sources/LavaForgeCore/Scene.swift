@@ -53,7 +53,13 @@ public struct WaterSpring: Equatable, Codable, Sendable {
 public struct VoxelConfig: Equatable, Codable, Sendable {
     /// Seed 9 is LF_CMS_SCENE_PLANET. Its mean radius is 10 km at this extent.
     public static let planet = VoxelConfig(seed: 9, extent: 16_384, brickDepth: 13)
-    public var isPlanet: Bool { seed == Self.planet.seed }
+    /// Seed 10, LF_CMS_SCENE_MOON: a small round world of craters and dust.
+    public static let moon = VoxelConfig(seed: 10, extent: 2560, brickDepth: 10, gravity: 1.62)
+    public var isMoon: Bool { seed == Self.moon.seed }
+    /// Round, and to be walked on all around: a moon as well.
+    public var isPlanet: Bool { seed == Self.planet.seed || isMoon }
+    /// What one made from its seed measures, m; a baked one has its own.
+    public var seedRadius: Double { Double(extent) * 0.6103515625 }
 
     public static let planetPixelError: Float = 32
 

@@ -115,6 +115,15 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertEqual(node.voxel?.seaLevel, -12.5)
     }
 
+    func testAMoonIsAPlanetAndIsSaved() throws {
+        let moon = VoxelConfig.moon
+        XCTAssertTrue(moon.isPlanet && moon.isMoon)
+        XCTAssertFalse(VoxelConfig.planet.isMoon)
+        XCTAssertEqual(moon.seedRadius, 1562.5)
+        XCTAssertEqual(VoxelConfig.planet.seedRadius, 10_000)
+        XCTAssertEqual(try JSONDecoder().decode(VoxelConfig.self, from: JSONEncoder().encode(moon)), moon)
+    }
+
     func testAPlanetsGravityIsSavedAndLeavesTheGroundAlone() throws {
         let earth = VoxelConfig.planet
         XCTAssertEqual(earth.surfaceGravity, 9.81)

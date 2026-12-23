@@ -582,8 +582,8 @@ extension Engine {
 
         case "add_node":
             let rawKind = (params["kind"] as? Int) ?? 1
-            guard (0...6).contains(rawKind) || rawKind == 8 else {
-                return ["ok": false, "error": "kind \(rawKind) is not 0 group … 6 light, 8 crate"]
+            guard (0...6).contains(rawKind) || rawKind == 8 || rawKind == 9 else {
+                return ["ok": false, "error": "kind \(rawKind) is not 0 group … 6 light, 8 crate, 9 moon"]
             }
             let kind = UInt8(rawKind)
             let parent = Int32((params["parent"] as? Int) ?? -1)

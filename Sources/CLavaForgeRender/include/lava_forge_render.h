@@ -116,6 +116,8 @@ typedef struct {
   /// `voxel_planet_radius`.
   uint32_t voxel_ocean;
   float voxel_sea_level;
+  /// Non-zero for ground without air over it: its dirt is grey dust.
+  uint32_t voxel_airless;
 } LFInstance;
 
 /// Light kinds for `LFLight::kind`.
@@ -504,6 +506,8 @@ typedef struct {
   /// How much of the sun's light reaches it, 0 in the planet's shadow.
   float sunlight;
   float towards_sun[3];
+  /// Non-zero for one with air, seas and clouds.
+  uint32_t living;
 } LFSkyBody;
 
 /// A planet's air and what is beyond it. It is drawn behind everything and
@@ -511,6 +515,8 @@ typedef struct {
 /// whose position is (1, 0, 0) are its sun and moons, which it colours and
 /// lets set.
 typedef struct {
+  /// Non-zero without air: a black sky by day, and hard light.
+  uint32_t airless;
   /// The planet's centre, in the instances' world space, and radius.
   float center[3];
   float radius;

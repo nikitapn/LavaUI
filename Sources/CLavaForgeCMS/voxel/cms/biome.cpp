@@ -62,4 +62,12 @@ SurfaceLayers planetLayers(const BiomeSample& s) {
   return out;
 }
 
+SurfaceLayers airlessLayers(const BiomeSample& s) {
+  const float t = std::clamp((s.up + 0.05f * s.jitter - 0.74f) / 0.14f, 0.0f, 1.0f);
+  SurfaceLayers out;
+  out.dirt = t * t * (3 - 2 * t);
+  out.rock = 1 - out.dirt;
+  return out;
+}
+
 } // namespace cms

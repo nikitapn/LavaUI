@@ -4,9 +4,9 @@ import Foundation
 ///
 /// Where everything is follows from the time alone (`SkySystem.state`), so a
 /// save is one number, going fast costs nothing, and a system cannot drift
-/// apart. The planet somebody stands on is not moved: the sky is turned about
-/// it instead, and terrain, water and buildings never notice
-/// (docs/forge-sky.md).
+/// apart. No world of the scene is moved: each lies where the scene has it, and
+/// the sky is turned about whichever somebody is on, so terrain, water and
+/// buildings never notice (docs/forge-sky.md).
 ///
 /// Metres, seconds and radians in doubles. The system's axes are fixed among
 /// the stars, with +y out of the plane the planets go around in; a planet's
@@ -100,21 +100,25 @@ public struct CelestialBody: Equatable, Codable, Sendable {
     public var mu: Double
     /// Linear, what it reflects (of the star: the colour of its light).
     public var color: [Float]
+    /// The scene's planet that is this body, to land on; nil for one that is
+    /// only seen. The home body's may be nil too: the scene's first planet.
+    public var node: Int32?
 
-    public init(name: String, parent: Int? = nil, orbit: Orbit? = nil, radius: Double, mu: Double, color: [Float]) {
+    public init(name: String, parent: Int? = nil, orbit: Orbit? = nil, radius: Double, mu: Double, color: [Float], node: Int32? = nil) {
         self.name = name
         self.parent = parent
         self.orbit = orbit
         self.radius = radius
         self.mu = mu
         self.color = color
+        self.node = node
     }
 }
 
 public struct SkySystem: Equatable, Codable, Sendable {
     /// The star first, then others, each after what it goes around.
     public var bodies: [CelestialBody]
-    /// The body the scene's planet is.
+    /// The body the scene's first planet is.
     public var home: Int
     /// Seconds from noon to noon.
     public var dayLength: Double
@@ -186,19 +190,32 @@ public struct SkySystem: Equatable, Codable, Sendable {
         return nil
     }
 
-    /// Gives the home planet another gravity at its surface, m/s². Its moons go
-    /// round faster or slower from then on, from where they are at `time`.
-    public mutating func setHomeGravity(_ gravity: Double, at time: Double) {
-        let old = bodies[home].mu, mu = gravity * bodies[home].radius * bodies[home].radius
+    /// Gives a body another gravity at its surface, m/s². Its moons go round
+    /// faster or slower from then on, from where they are at `time`.
+    public mutating func setGravity(_ gravity: Double, of body: Int, at time: Double) {
+        let old = bodies[body].mu, mu = gravity * bodies[body].radius * bodies[body].radius
         guard mu.isFinite, mu > 0, mu != old else { return }
-        bodies[home].mu = mu
-        for i in bodies.indices where bodies[i].parent == home {
+        bodies[body].mu = mu
+        for i in bodies.indices where bodies[i].parent == body {
             guard var orbit = bodies[i].orbit else { continue }
             let ahead = (time / orbit.period(around: old)).truncatingRemainder(dividingBy: 1)
                 - (time / orbit.period(around: mu)).truncatingRemainder(dividingBy: 1)
             orbit.phase = (orbit.phase + 2 * .pi * ahead).remainder(dividingBy: 2 * .pi)
             bodies[i].orbit = orbit
         }
+    }
+
+    /// Makes a planet of the scene one of the moons that are only seen, `radius`
+    /// metres and pulling `gravity` at its surface: the first moon of home whose
+    /// planet is none of `planets`. Returns false when there is none left.
+    public mutating func settle(node: Int32, radius: Double, gravity: Double, planets: Set<Int32>) -> Bool {
+        guard let i = bodies.indices.first(where: { i in
+            bodies[i].parent == home && !(bodies[i].node.map(planets.contains) ?? false)
+        }) else { return false }
+        bodies[i].node = node
+        bodies[i].radius = radius
+        bodies[i].mu = gravity * radius * radius
+        return true
     }
 
     // MARK: Where things are
@@ -214,18 +231,38 @@ public struct SkySystem: Equatable, Codable, Sendable {
         return out
     }
 
-    /// How far the planet has turned among the stars. Noon to noon is a little
+    /// Whether a body always turns the same side to the one it goes around.
+    private func isLocked(_ i: Int) -> Bool { i != home && bodies[i].parent != 0 }
+
+    /// Seconds from noon to noon on a body.
+    public func dayLength(on body: Int) -> Double {
+        guard isLocked(body), let parent = bodies[body].parent, let orbit = bodies[body].orbit else { return dayLength }
+        var i = body
+        while let p = bodies[i].parent, p != 0 { i = p }
+        return 1 / (1 / orbit.period(around: bodies[parent].mu) - 1 / bodies[i].orbit!.period(around: bodies[0].mu))
+    }
+
+    /// How far a planet has turned among the stars. Noon to noon is a little
     /// more than once around, for the planet has moved on along its orbit.
-    func turn(at time: Double) -> Double {
-        var i = home
+    private func turn(at time: Double, of body: Int) -> Double {
+        var i = body
         while let p = bodies[i].parent, p != 0 { i = p }
         let year = bodies[i].orbit!.period(around: bodies[0].mu)
         let turns = (time / dayLength).truncatingRemainder(dividingBy: 1) + (time / year).truncatingRemainder(dividingBy: 1)
         return 2 * .pi * turns
     }
 
-    /// A direction of the system's axes in the planet's own, which turn with it.
-    public func toSurface(_ v: SIMD3<Double>, at time: Double) -> SIMD3<Double> { turnedY(turnedX(v, -tilt), -turn(at: time)) }
+    /// A direction of the system's axes in a body's own, which turn with it:
+    /// home's unless said. A moon has its -x towards what it goes around.
+    public func toSurface(_ v: SIMD3<Double>, at time: Double, on body: Int? = nil) -> SIMD3<Double> {
+        let body = body ?? home
+        guard isLocked(body), let parent = bodies[body].parent, let orbit = bodies[body].orbit else {
+            return turnedY(turnedX(v, -tilt), -turn(at: time, of: body))
+        }
+        // Evenly, while it goes round unevenly: what it goes around sways.
+        let round = 2 * .pi * (time / orbit.period(around: bodies[parent].mu)).truncatingRemainder(dividingBy: 1)
+        return turnedY(turnedX(turnedY(v, -orbit.ascendingNode), -orbit.inclination), -(orbit.phase + round + orbit.periapsis))
+    }
 
     /// One thing in the sky.
     public struct Seen: Equatable, Sendable {
@@ -253,8 +290,11 @@ public struct SkySystem: Equatable, Codable, Sendable {
         public var toSystem: [SIMD3<Double>]
     }
 
-    /// The sky at `time` from `eye`, a point in the planet's own space.
-    public func state(at time: Double, from eye: SIMD3<Double>) -> State {
+    /// The sky at `time` from `eye`, a point in the own space of `body`, home
+    /// unless said.
+    public func state(at time: Double, from eye: SIMD3<Double>, on body: Int? = nil) -> State {
+        let home = body ?? self.home
+        func toSurface(_ v: SIMD3<Double>, at time: Double) -> SIMD3<Double> { self.toSurface(v, at: time, on: home) }
         let at = positions(at: time)
         let homeAt = at[home]
         func seen(_ i: Int) -> Seen {
@@ -307,8 +347,9 @@ public struct SkySystem: Equatable, Codable, Sendable {
 
     /// The hour by the sun over `place`, a point in the planet's own space: 12
     /// when it is highest, 0 to 24.
-    public func hour(at time: Double, over place: SIMD3<Double>) -> Double {
-        let sun = toSurface(positions(at: time)[0] - positions(at: time)[home], at: time)
+    public func hour(at time: Double, over place: SIMD3<Double>, on body: Int? = nil) -> Double {
+        let at = positions(at: time)
+        let sun = toSurface(at[0] - at[body ?? home], at: time, on: body)
         // Longitude grows eastwards, the way the planet turns: from +x to -z.
         let ahead = atan2(-place.z, place.x) - atan2(-sun.z, sun.x)
         let h = 12 + ahead * 12 / .pi
@@ -316,14 +357,15 @@ public struct SkySystem: Equatable, Codable, Sendable {
     }
 
     /// The first time from `time` on when it is `hour` over `place`.
-    public func time(ofHour hour: Double, over place: SIMD3<Double>, from time: Double) -> Double {
+    public func time(ofHour hour: Double, over place: SIMD3<Double>, from time: Double, on body: Int? = nil) -> Double {
         var t = time
+        let day = dayLength(on: body ?? home)
         // Hours by the sun are not quite even through the year: twice is
         // within a second.
-        for pass in 0..<3 {
-            var ahead = (hour - self.hour(at: t, over: place)) / 24
+        for pass in 0..<5 {
+            var ahead = (hour - self.hour(at: t, over: place, on: body)) / 24
             ahead -= pass == 0 ? ahead.rounded(.down) : ahead.rounded()
-            t += ahead * dayLength
+            t += ahead * day
         }
         return t
     }

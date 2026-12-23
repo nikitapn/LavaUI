@@ -115,7 +115,7 @@ static cms::SurfaceLayers autoMaterialWeights(const vec3 &p, const vec3 &n, cons
     s.area = site.area;
     s.deposit = site.deposit;
     s.jitter = site.jitter;
-    return cms::planetLayers(s);
+    return field.isAirless() ? cms::airlessLayers(s) : cms::planetLayers(s);
   }
   const float up = std::clamp(float(n.y), 0.0f, 1.0f);
   const float macro = noise::perlin(vec2(p.x * 0.045f, p.z * 0.045f));
@@ -740,7 +740,7 @@ int32_t lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
     auto opened = openEdits(edits, cms::sceneIdentity(s, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
     vol->setTerrain(nullptr);
-    vol->planetRadius = s == cms::Scene::Planet ? planet::radius(extent) : 0;
+    vol->planetRadius = s == cms::Scene::Planet || s == cms::Scene::Moon ? planet::radius(extent) : 0;
     vol->newField();
     vol->schedule([=] {
       vol->field.generate(s, extent, max_depth);

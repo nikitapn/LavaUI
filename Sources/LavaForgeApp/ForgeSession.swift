@@ -991,7 +991,8 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
-    var planetSelected: Bool { voxelSeed == VoxelConfig.planet.seed }
+    var planetSelected: Bool { voxelSeed == VoxelConfig.planet.seed || moonSelected }
+    var moonSelected: Bool { voxelSeed == VoxelConfig.moon.seed }
 
     private func reflectVoxel(_ config: VoxelConfig) {
         if config.isPlanet != planetSelected {
@@ -1047,6 +1048,7 @@ final class ForgeSession: @unchecked Sendable {
         guard id >= 0 else { return }
         if let seed {
             if seed == VoxelConfig.planet.seed { reflectVoxel(.planet) }
+            else if seed == VoxelConfig.moon.seed { reflectVoxel(.moon) }
             else if planetSelected { reflectVoxel(VoxelConfig(seed: seed)) }
             else { voxelSeed = seed }
         }

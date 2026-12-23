@@ -884,6 +884,37 @@ TEST(CmsGenerated, FullDetailMatchesBakedBuffers) {
   }
 }
 
+// Pruning and ray marching trust the density to be no further than the ground.
+TEST(CmsGenerated, AMoonsDensityNeverOverstatesTheDistance) {
+  constexpr float extent = 2560;
+  const double r = planet::radius(extent);
+  double low = 1, high = -1, steepest = 0;
+  u32 h = 1;
+  const auto draw = [&h] { h = h * 1664525u + 1013904223u; return double(h >> 8) / (1 << 23) - 1; };
+  for (int i = 0; i < 400000; ++i) {
+    double d[3] = {draw(), draw(), draw()};
+    const double n = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (n < 0.1 || n > 1) continue;
+    for (double& v : d) v /= n;
+    const double height = planet::moonHeight(d[0], d[1], d[2]);
+    low = std::min(low, height), high = std::max(high, height);
+    // Two points near each other: the change may not exceed the way between.
+    const double at = r * (1 + 0.2 * draw()), step = std::pow(10.0, 1.5 * draw());
+    const vec3 a(float(d[0] * at), float(d[1] * at), float(d[2] * at));
+    const vec3 b = a + vec3(float(draw() * step), float(draw() * step), float(draw() * step));
+    const double way = double(hlslpp::length(b - a));
+    if (way > 0.05) steepest = std::max(steepest, std::abs(double(planet::moon(a, extent)) - planet::moon(b, extent)) / way);
+  }
+  std::printf("[moon] relief %.1f to %.1f m, steepest change %.2f\n", low * r, high * r, steepest);
+  EXPECT_GT(low, planet::kMoonLow);
+  EXPECT_LT(high, planet::kMoonHigh);
+  EXPECT_LE(steepest, 1.01);
+  BrickField f;
+  f.generate(Scene::Moon, extent, 10);
+  EXPECT_TRUE(f.isAirless());
+  EXPECT_NEAR(f.planetRadius(), 1562.5, 1e-6);
+}
+
 TEST(CmsGenerated, CoarseBrickUsesItsOwnLattice) {
   BrickField generated;
   generated.generate(Scene::Combo, 3, 12);

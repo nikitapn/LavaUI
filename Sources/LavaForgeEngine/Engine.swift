@@ -1699,8 +1699,23 @@ final class Engine: @unchecked Sendable {
         case 5: return "Camera"
         case 6: return "Light"
         case 8: return "Crate"
+        case 9: return "Moon"
         default: return "Group"
         }
+    }
+
+    /// Where in the scene there is room for another planet: apart from the
+    /// others, as far as floats hold to some millimetres.
+    private func placeForPlanet() -> Vec3 {
+        let taken = authored.nodes.filter { $0.voxel?.isPlanet == true }.map(\.transform.position.x).max() ?? -60_000
+        return Vec3(max(0, taken + 60_000), 0, 0)
+    }
+
+    private func settleNewPlanets() {
+        guard var sky = scene.sky else { return }
+        settleMoons(&sky)
+        scene.sky = sky
+        authored.sky = sky
     }
 
     private func addNodeUnrecorded(kind: UInt8, parent: Int32) -> Int32 {
@@ -1760,12 +1775,18 @@ final class Engine: @unchecked Sendable {
                 mesh: crateMesh, color: Vec4(0.64, 0.47, 0.30, 1), roughness: 0.8
             )
             authored.update(id) { $0.loose = LooseBody() }
+        case 9: // Moon
+            id = authored.add(
+                uniqueName("Moon"), transform: Transform(position: placeForPlanet()),
+                color: Vec4(1, 1, 1, 1), roughness: 0.88, voxel: .moon
+            )
         default: // Group
             id = authored.add(uniqueName("Group"), parent: validParent)
         }
         if let created = authored[id] {
             scene.adopt(created)
         }
+        if kind == 9 { settleNewPlanets() }
         selected = id
         hoveredHandle = nil
         activeDrag = nil
@@ -1820,7 +1841,10 @@ final class Engine: @unchecked Sendable {
     }
 
     private func duplicateNodeUnrecorded(_ id: Int32) -> Int32 {
+        let room = placeForPlanet()
         guard let cloneID = authored.duplicate(id) else { return -1 }
+        let isPlanet = scene[id]?.voxel?.isPlanet == true
+        if isPlanet { authored.update(cloneID) { $0.transform.position = room } }
         if let node = scene[id], node.loose != nil {
             // On top of where the first one lies now.
             let size = meshes.bounds(of: node.mesh).map { ($0.max - $0.min) * node.transform.scale }
@@ -1835,6 +1859,7 @@ final class Engine: @unchecked Sendable {
         for node in authored.nodes where scene.index(of: node.id) == nil {
             scene.adopt(node)
         }
+        if isPlanet { settleNewPlanets() }
         selected = cloneID
         hoveredHandle = nil
         activeDrag = nil
@@ -2611,10 +2636,10 @@ final class Engine: @unchecked Sendable {
     }
 
     func setVoxelConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
-        let planet = seed == VoxelConfig.planet.seed
+        let planet = VoxelConfig(seed: seed).isPlanet, moon = VoxelConfig(seed: seed).isMoon
         let wasPlanet = scene[nodeID]?.voxel?.isPlanet == true
         let clampedDepth = max(1, min(brickDepth, planet ? 14 : 6))
-        let terrain = planet ? scene[nodeID]?.voxel?.planetFile : nil
+        let terrain = planet && !moon ? scene[nodeID]?.voxel?.planetFile : nil
         var clampedExtent = max(2.0, min(extent, planet ? 32_768 : 1024))
         if let terrain, let asset = planets[terrain] {
             // A baked radius is absolute. Shrinking the volume cannot rescale the surface.
@@ -2625,11 +2650,13 @@ final class Engine: @unchecked Sendable {
         let before = scene[nodeID]?.voxel
         let springs = before?.seed == seed && before?.extent == clampedExtent ? before?.springs ?? [] : []
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth,
-                              planetFile: terrain, procedural: planet ? scene[nodeID]?.voxel?.procedural : nil,
-                              seaLevel: planet ? scene[nodeID]?.voxel?.seaLevel : nil,
-                              gravity: planet ? scene[nodeID]?.voxel?.gravity : nil, springs: springs)
+                              planetFile: terrain, procedural: planet && !moon ? scene[nodeID]?.voxel?.procedural : nil,
+                              seaLevel: planet && !moon ? scene[nodeID]?.voxel?.seaLevel : nil,
+                              gravity: before?.seed == seed ? before?.gravity : moon ? VoxelConfig.moon.gravity : nil,
+                              springs: springs)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
+        if planet { matchSkyBody(nodeID) }
         if planet && !wasPlanet { framePlanet(nodeID) }
         if wasPlanet && !planet {
             camera.distance = 2.5 * cfg.extent
@@ -2665,10 +2692,7 @@ final class Engine: @unchecked Sendable {
         edit("Gravity", key: "gravity \(nodeID)") {
             scene.update(nodeID) { $0.voxel?.gravity = saved }
             authored.update(nodeID) { $0.voxel?.gravity = saved }
-            if skyHost?.id == nodeID {
-                scene.sky?.setHomeGravity(Double(pulls), at: skyTime)
-                authored.sky = scene.sky
-            }
+            matchSkyBody(nodeID)
         }
         dirty = true
         if nodeID == selected { sendScene() }
@@ -3741,6 +3765,10 @@ final class Engine: @unchecked Sendable {
         var cmsDebugLines: [LFOverlayVertex] = []
         var ocean: LFOcean?
         var oceanNode: Int32?
+        // The planet the camera is at has the ocean. Others that are bodies of
+        // the sky are drawn as that and not where the scene has them.
+        let here = world(at: camera.preciseEye, volumeFrames())?.volume.id
+        let skyOver = skyLights == nil ? nil : skyHost?.id
         for (i, node) in scene.nodes.enumerated() {
             let world = renderWorlds[i]
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
@@ -3840,18 +3868,18 @@ final class Engine: @unchecked Sendable {
                                                 entry.lodFocal(focalPx, eye: localEye), entry.pixelError)
                     }
                 }
-                guard !chunkHandles.isEmpty else { continue }
+                guard !chunkHandles.isEmpty, !isElsewhere(node.id, from: skyOver) else { continue }
                 let matHandle = textures.materialHandle(for: node, renderer: renderer,
                                                    overrides: scripts.textures.overrides(for: node.id))
                 // Rock beds wrap a planet at constant height (voxel_body.glsl).
                 let planetRadius = cmsVolumes[node.id].map { Float(lf_cms_planet_radius($0.vol)) } ?? 0
-                // The first planet with a sea level gets the ocean; its centre
+                // The planet here gets the ocean if it has a sea level; its centre
                 // is the node's origin in this frame's (eye-relative) space.
                 // A planet with volumetric water and no sea gets its frame
                 // only, for that water; so does a flat volume's flood, whose
                 // up is the frame's +y (LFOcean.flat).
                 let seaLevel = planetRadius > 0 ? node.voxel?.seaLevel : nil
-                if ocean == nil, (planetRadius > 0 && seaLevel != nil) || floods[node.id] != nil {
+                if ocean == nil, planetRadius <= 0 || here == nil || node.id == here, (planetRadius > 0 && seaLevel != nil) || floods[node.id] != nil {
                     let w = renderWorlds[i]
                     let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
                     var o = LFOcean()
@@ -3907,6 +3935,7 @@ final class Engine: @unchecked Sendable {
                     copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
                     copy([chunk.origin.x, chunk.origin.y, chunk.origin.z], into: &instance.voxel_origin)
                     instance.voxel_planet_radius = planetRadius
+                    instance.voxel_airless = node.voxel?.isMoon == true ? 1 : 0
                     // The planet whose frame the ocean carries, sea or not:
                     // its ground can stand in volumetric water.
                     if seaLevel != nil || oceanNode == node.id {
@@ -4038,14 +4067,16 @@ final class Engine: @unchecked Sendable {
         if !topLines.isEmpty {
             overlayLines.append(contentsOf: topLines)
         }
-        // Only the drawn ocean keeps its water map; a map is tens of MB.
-        for (id, map) in waterMaps where id != oceanNode {
+        // Only a planet with a sea keeps its water map; a map is tens of MB.
+        // Also while the camera is at another: its lakes are in there.
+        func isDry(_ id: Int32) -> Bool { id != oceanNode && (here == nil || id == here || scene[id]?.voxel?.seaLevel == nil) }
+        for (id, map) in waterMaps where isDry(id) {
             destroyWaterMap(map)
             waterMaps[id] = nil
         }
-        for id in wantedWaterMaps.keys where id != oceanNode { wantedWaterMaps[id] = nil }
-        for id in grounds.keys where id != oceanNode { grounds[id] = nil }
-        for id in Array(rivers.keys) where id != oceanNode { destroyRivers(id) }
+        for id in wantedWaterMaps.keys where isDry(id) { wantedWaterMaps[id] = nil }
+        for id in grounds.keys where isDry(id) { grounds[id] = nil }
+        for id in Array(rivers.keys) where isDry(id) { destroyRivers(id) }
         if var ocean {
             lf_renderer_set_ocean(renderer, &ocean)
         } else {

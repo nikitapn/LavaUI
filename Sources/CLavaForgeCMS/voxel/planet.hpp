@@ -80,4 +80,60 @@ inline float density(const vec3& p, float extent) {
   return float(carveCaves(p, r, rock(p, r)));
 }
 
+// A world without air, `x, y, z` a direction: craters over craters. Each size
+// of them has a lattice of its own with at most one to a cell, kept clear of
+// the cell's walls, so a point asks for one crater a size and no more. A
+// share of the radius, within kMoonLow and kMoonHigh.
+constexpr double kMoonLow = -0.105, kMoonHigh = 0.045;
+inline double moonHeight(double x, double y, double z) {
+  double height = 0.012 * noise(x * 1.6 + 3.1, y * 1.6 - 5.2, z * 1.6 + 0.7, 77) +
+                  0.003 * noise(x * 6.1, y * 6.1 + 1.3, z * 6.1, 78);
+  double f = 1.7;
+  for (u32 size = 0; size < 7; ++size, f *= 2.13) {
+    const double p[3] = {x * f + 11.3 + size * 5.7, y * f - 4.9, z * f + 2.2 * size};
+    u32 h = 0x9e3779b9u * (size + 1);
+    double at[3];
+    for (int a = 0; a < 3; ++a) {
+      const double cell = std::floor(p[a]);
+      at[a] = p[a] - cell;
+      h = (h ^ u32(int(cell))) * 0x8da6b343u;
+      h ^= h >> 15;
+    }
+    const auto draw = [&h] {
+      h = h * 0x7feb352du + 0x2545f491u;
+      const u32 v = (h ^ (h >> 16)) * 0x846ca68bu;
+      return double(v ^ (v >> 15)) / 4294967296.0;
+    };
+    if (draw() > 0.85) continue;
+    const double wide = 0.14 + 0.19 * draw(), reach = 1.5 * wide;
+    double far = 0;
+    for (double v : at) {
+      const double off = v - (reach + (1 - 2 * reach) * draw());
+      far += off * off;
+    }
+    if (far >= reach * reach) continue;
+    // Old ones have been worn down by those that came after.
+    const double t = std::sqrt(far) / wide, age = 0.35 + 0.65 * draw(), outside = (1.5 - t) * 2;
+    const double bowl = t < 1 ? std::max(-0.28 + 0.33 * t * t, size < 2 ? -0.18 : -1.0)
+                              : 0.05 * outside * outside;
+    height += age * bowl * wide / f;
+  }
+  return height;
+}
+
+inline float moon(const vec3& p, float extent) {
+  const double r = radius(extent);
+  const double x = double(p.x) / r, y = double(p.y) / r, z = double(p.z) / r;
+  const double radial = std::sqrt(x*x + y*y + z*z);
+  // A bowl's side falls by two thirds and seven may overlap, and a direction turns
+  // faster than its point nearer the middle than 1. Away from all relief the
+  // sphere itself is the better bound.
+  constexpr double kSteep = 6.3;
+  const double over = radial - 1 - kMoonHigh, under = radial - 1 - kMoonLow;
+  if (over > 0 && over * kSteep > radial - 1 - kMoonLow) return float(r * over);
+  if (under < 0 && under * kSteep < radial - 1 - kMoonHigh) return float(r * under);
+  const double d = (radial - 1 - moonHeight(x / radial, y / radial, z / radial)) / kSteep;
+  return float(r * (over > 0 ? std::max(d, over) : under < 0 ? std::min(d, under) : d));
+}
+
 } // namespace planet

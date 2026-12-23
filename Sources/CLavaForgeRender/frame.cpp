@@ -193,6 +193,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     out.waxParams[0] = in.voxel_planet_radius;
     out.waxParams[1] = in.voxel_sea_level;
     out.waxParams[2] = in.voxel_ocean && oceanFramed() ? 1.0f : 0.0f;
+    out.waxParams[3] = in.voxel_airless ? 1.0f : 0.0f;
   });
 
   std::vector<ScreenRect> batchRects;

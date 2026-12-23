@@ -51,6 +51,7 @@ enum class Scene : u32 {
   Terrain,
   RidgedMountains,
   Planet,
+  Moon,
   Count
 };
 
@@ -153,6 +154,8 @@ inline float evalScene(Scene scene, const vec3& p, float extent = 3.0f) {
       return noise::ridgedMountainField(p);
     case Scene::Planet:
       return planet::density(p, extent);
+    case Scene::Moon:
+      return planet::moon(p, extent);
     default:
       return sdf::box(p, vec3(0.0f), vec3(2.5f));
   }
@@ -174,6 +177,7 @@ inline const char* sceneName(Scene scene) {
     case Scene::Terrain:         return "terrain";
     case Scene::RidgedMountains: return "ridged_mountains";
     case Scene::Planet:          return "planet";
+    case Scene::Moon:            return "moon";
     default:                 return "box";
   }
 }

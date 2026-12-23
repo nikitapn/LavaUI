@@ -218,6 +218,7 @@ public:
   const std::optional<SourceIdentity>& sourceIdentity() const { return identity_; }
   double planetRadius() const { return generator_.planetRadius; }
   bool isPlanet() const { return planetRadius() > 0; }
+  bool isAirless() const { return generator_.airless; }
   bool generated() const { return bool(generator_.density); }
 
   bool hasEdits() const { return !nodes_.empty() && nodes_[0].editsBelow != 0; }

@@ -114,21 +114,28 @@ extension Engine {
         }
     }
 
-    /// Which way is up and how hard the ground pulls, m/s²: away from the
-    /// middle of the planet that pulls hardest there, and only that one, so
-    /// that water and floors on it are level. It weakens with height as a
-    /// planet's does (and the moons' orbits have it), and is the same all the
-    /// way down below the surface. The Y axis on flat ground.
-    func pull(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> (up: Vec3, gravity: Float) {
-        var up = Vec3(0, 1, 0), most = 0.0
+    /// The planet a place belongs to: of several the one it is fewest of whose
+    /// radii from the middle of. They lie in the scene to be apart and not
+    /// where they are among each other (SkySystem), so only the near one counts.
+    func world(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> (volume: VolumeFrame, up: Vec3, radii: Double)? {
+        var best: (volume: VolumeFrame, up: Vec3, radii: Double)?
         for volume in volumes where volume.radius > 0 {
             let out = p - SIMD3<Double>(volume.world.transformPoint(.zero)), far = (out * out).sum().squareRoot()
             let radius = Double(volume.radius) * Double(volume.world.transformDirection(Vec3(1, 0, 0)).length)
-            let near = min(1, radius / max(far, 1))
-            let pulls = Double(volume.gravity) * near * near
-            if far > 1, pulls > most { (most, up) = (pulls, Vec3(out / far)) }
+            if far > 1, far / radius < best?.radii ?? .infinity { best = (volume, Vec3(out / far), far / radius) }
         }
-        return (up, most > 0 ? Float(most) : VoxelConfig.earthGravity)
+        return best
+    }
+
+    /// Which way is up and how hard the ground pulls, m/s²: away from the
+    /// middle of the planet there, and only that one, so that water and floors
+    /// on it are level. It weakens with height as a
+    /// planet's does (and the moons' orbits have it), and is the same all the
+    /// way down below the surface. The Y axis on flat ground.
+    func pull(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> (up: Vec3, gravity: Float) {
+        guard let here = world(at: p, volumes) else { return (Vec3(0, 1, 0), VoxelConfig.earthGravity) }
+        let near = Float(min(1, 1 / here.radii))
+        return (here.up, here.volume.gravity * near * near)
     }
 
     func up(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> Vec3 { pull(at: p, volumes).up }
