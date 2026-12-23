@@ -1009,7 +1009,13 @@ final class Engine: @unchecked Sendable {
     var lastSculptCursor: (Float, Float)?
     var lastSculptLocal: Vec3?
     /// Modular 3D Build mode state (`0.25 m` construct grids).
-    var buildCatalog = PartCatalog.default
+    let buildCatalog = PartCatalog.default
+    private var deviceIndex = DeviceIndex()
+    /// The touchscreens, PLCs, gates and turbines in the scene as it is now.
+    var devices: DeviceIndex {
+        deviceIndex.update(scene.constructs, catalog: buildCatalog)
+        return deviceIndex
+    }
     /// What each volume's water knows to be built on it (followStructures).
     var structuresTold: [Int32: (vol: OpaquePointer, constructs: [Construct], gates: GateOpenings)] = [:]
     /// Where the gates' panels are, by construct and part, on their way to

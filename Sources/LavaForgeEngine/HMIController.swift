@@ -58,21 +58,11 @@ final class HMIManager {
         }
 
         // Collect gates/turbines once for default dashboard auto-wiring.
-        var gateIds: [PartRef] = []
-        var turbineIds: [PartRef] = []
-        var activeRefs: Set<PartRef> = []
-
-        for construct in engine.scene.constructs {
-            for part in construct.parts {
-                if let def = engine.buildCatalog[part.partId] {
-                    if def.panel != nil { gateIds.append(PartRef(construct: construct.id, part: part.id)) }
-                    if case .turbine = def.power?.role { turbineIds.append(PartRef(construct: construct.id, part: part.id)) }
-                }
-                if part.partId == "logic.hmi" {
-                    activeRefs.insert(PartRef(construct: construct.id, part: part.id))
-                }
-            }
-        }
+        let devices = engine.devices
+        guard !devices.hmis.isEmpty || !panels.isEmpty else { return }
+        let gateIds = devices.gates.map(\.ref)
+        let turbineIds = devices.turbines.map(\.ref)
+        let activeRefs = Set(devices.hmis.map(\.ref))
 
         var changedMaterials = false
         for ref in Array(panels.keys) where !activeRefs.contains(ref) {
@@ -83,29 +73,27 @@ final class HMIManager {
         }
 
         let now = ProcessInfo.processInfo.systemUptime
-        for construct in engine.scene.constructs {
-            for part in construct.parts where part.partId == "logic.hmi" {
-                let ref = PartRef(construct: construct.id, part: part.id)
-                let isPowered = (engine.power.level[ref] ?? 0) >= 0.5
-                let layout = part.state?.hmiLayout?.editable ?? HMILayout.defaultDashboard(gates: gateIds, turbines: turbineIds)
+        for device in devices.hmis {
+            let ref = device.ref, part = device.part
+            let isPowered = (engine.power.level[ref] ?? 0) >= 0.5
+            let layout = part.state?.hmiLayout?.editable ?? HMILayout.defaultDashboard(gates: gateIds, turbines: turbineIds)
 
-                if let existing = panels[ref] {
-                    if existing.powered != isPowered {
-                        existing.powered = isPowered
-                        existing.needsRedraw = true
-                    }
-                    if existing.layout != layout {
-                        existing.layout = layout
-                        existing.needsRedraw = true
-                    }
-                    if existing.pressedWidgetId != nil && now >= existing.pressedUntil {
-                        existing.pressedWidgetId = nil
-                        existing.needsRedraw = true
-                    }
-                } else if let created = createPanel(ref: ref, renderer: renderer, layout: layout, powered: isPowered) {
-                    panels[ref] = created
-                    changedMaterials = true
+            if let existing = panels[ref] {
+                if existing.powered != isPowered {
+                    existing.powered = isPowered
+                    existing.needsRedraw = true
                 }
+                if existing.layout != layout {
+                    existing.layout = layout
+                    existing.needsRedraw = true
+                }
+                if existing.pressedWidgetId != nil && now >= existing.pressedUntil {
+                    existing.pressedWidgetId = nil
+                    existing.needsRedraw = true
+                }
+            } else if let created = createPanel(ref: ref, renderer: renderer, layout: layout, powered: isPowered) {
+                panels[ref] = created
+                changedMaterials = true
             }
         }
 
@@ -246,16 +234,8 @@ final class HMIManager {
         }
 
         // Return current layout JSON + live device IDs for the HMI Builder.
-        var gateIds: [PartRef] = []
-        var turbineIds: [PartRef] = []
-        for construct in engine.scene.constructs {
-            for part in construct.parts {
-                if let def = engine.buildCatalog[part.partId] {
-                    if def.panel != nil { gateIds.append(PartRef(construct: construct.id, part: part.id)) }
-                    if case .turbine = def.power?.role { turbineIds.append(PartRef(construct: construct.id, part: part.id)) }
-                }
-            }
-        }
+        let gateIds = engine.devices.gates.map(\.ref)
+        let turbineIds = engine.devices.turbines.map(\.ref)
         let layout = panels[ref]?.layout
             ?? engine.scene.part(ref)?.1.state?.hmiLayout?.editable
             ?? HMILayout.defaultDashboard(

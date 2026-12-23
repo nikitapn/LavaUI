@@ -81,29 +81,27 @@ extension Engine {
     private func readTurbines() {
         var found: [PartRef: (flow: Double, head: Double)] = [:]
         var edges: [Int32: [UInt32: LFCmsTurbine]] = [:]
-        for construct in scene.constructs {
-            for part in construct.parts where turbineSpec(part) {
-                let host = construct.hostNodeId
-                if edges[host] == nil {
-                    // A flood asleep is one that settled: its water runs on
-                    // as it did, and the turbines in it.
-                    var out: [LFCmsTurbine] = []
-                    if let flood = floods[host] {
-                        let n = lf_cms_flood_turbines(flood.handle, nil, 0)
-                        out = [LFCmsTurbine](repeating: LFCmsTurbine(), count: Int(n))
-                        let now = lf_cms_flood_turbines(flood.handle, &out, n)
-                        out.removeLast(max(0, out.count - Int(now)))
-                    }
-                    edges[host] = Dictionary(out.map { ($0.edge, $0) }, uniquingKeysWith: { a, _ in a })
+        for device in devices.turbines {
+            let host = device.host, ref = device.ref
+            if edges[host] == nil {
+                // A flood asleep is one that settled: its water runs on
+                // as it did, and the turbines in it.
+                var out: [LFCmsTurbine] = []
+                if let flood = floods[host] {
+                    let n = lf_cms_flood_turbines(flood.handle, nil, 0)
+                    out = [LFCmsTurbine](repeating: LFCmsTurbine(), count: Int(n))
+                    let now = lf_cms_flood_turbines(flood.handle, &out, n)
+                    out.removeLast(max(0, out.count - Int(now)))
                 }
-                var flow = 0.0, power = 0.0
-                for lane in 0..<2 {
-                    guard let e = edges[host]?[PipeNetworkCompiler.turbineEdge(construct.id, part.id, lane)] else { continue }
-                    flow += Double(e.flow)
-                    power += Double(e.flow) * Double(e.head)
-                }
-                found[PartRef(construct: construct.id, part: part.id)] = (flow, flow > 0 ? power / flow : 0)
+                edges[host] = Dictionary(out.map { ($0.edge, $0) }, uniquingKeysWith: { a, _ in a })
             }
+            var flow = 0.0, power = 0.0
+            for lane in 0..<2 {
+                guard let e = edges[host]?[PipeNetworkCompiler.turbineEdge(ref.construct, ref.part, lane)] else { continue }
+                flow += Double(e.flow)
+                power += Double(e.flow) * Double(e.head)
+            }
+            found[ref] = (flow, flow > 0 ? power / flow : 0)
         }
         turbines = found
     }

@@ -235,36 +235,34 @@ final class PLCManager {
     func syncControllers(engine: Engine) {
         var activeIds: Set<String> = ["laptop"]
         var ledChanged = false
-        for construct in engine.scene.constructs {
-            for part in construct.parts where part.partId == "logic.plc" {
-                let cid = "\(construct.id):\(part.id)"
-                activeIds.insert(cid)
-                let ref = PartRef(construct: construct.id, part: part.id)
-                let isPowered = (engine.power.level[ref] ?? 0) >= 0.5
-                let label = part.state?.controllerName ?? "PLC #\(part.id)"
-                if let existing = instances[cid] {
-                    existing.name = label
-                    if existing.powered != isPowered {
-                        existing.powered = isPowered
-                        if !isPowered {
-                            existing.statusText = "NO POWER"
-                        } else if existing.running {
-                            existing.statusText = "RUNNING"
-                        } else if existing.statusText == "NO POWER" {
-                            existing.statusText = "STOPPED"
-                        }
-                        ledChanged = true
+        for device in engine.devices.plcs {
+            let ref = device.ref, part = device.part
+            let cid = ref.label
+            activeIds.insert(cid)
+            let isPowered = (engine.power.level[ref] ?? 0) >= 0.5
+            let label = part.state?.controllerName ?? "PLC #\(part.id)"
+            if let existing = instances[cid] {
+                existing.name = label
+                if existing.powered != isPowered {
+                    existing.powered = isPowered
+                    if !isPowered {
+                        existing.statusText = "NO POWER"
+                    } else if existing.running {
+                        existing.statusText = "RUNNING"
+                    } else if existing.statusText == "NO POWER" {
+                        existing.statusText = "STOPPED"
                     }
-                } else {
-                    let src = part.state?.program ?? Self.defaultSampleProgram
-                    let inst = Instance(id: cid, name: label, source: src)
-                    inst.powered = isPowered
-                    if !isPowered { inst.statusText = "NO POWER" }
-                    instances[cid] = inst
                     ledChanged = true
-                    if part.state?.programRunning == true {
-                        _ = deploy(engine: engine, controllerId: cid, source: src, persist: false)
-                    }
+                }
+            } else {
+                let src = part.state?.program ?? Self.defaultSampleProgram
+                let inst = Instance(id: cid, name: label, source: src)
+                inst.powered = isPowered
+                if !isPowered { inst.statusText = "NO POWER" }
+                instances[cid] = inst
+                ledChanged = true
+                if part.state?.programRunning == true {
+                    _ = deploy(engine: engine, controllerId: cid, source: src, persist: false)
                 }
             }
         }
