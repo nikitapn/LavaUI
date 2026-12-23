@@ -20,9 +20,10 @@ enum ScrollReveal {
     /// — or when it is mounted with it true — and not on every rebuild after.
     /// A level would drag the strip back to the active tab on every layout,
     /// and nobody could wheel away from it.
-    static func request(_ box: YogaBoxNode, active: Bool) {
+    static func request(_ box: YogaBoxNode, active: Bool, center: Bool = false) {
         if active, !box.revealWanted {
             box.revealPending = true
+            box.revealCenter = center
             anyPending = true
         }
         box.revealWanted = active
@@ -68,14 +69,16 @@ enum ScrollReveal {
                 anyPending = true
             } else if box.revealPending {
                 box.revealPending = false
+                let center = box.revealCenter
+                box.revealCenter = false
                 if let scroll {
                     let w = YGNodeLayoutGetWidth(yoga)
                     let h = YGNodeLayoutGetHeight(yoga)
                     switch scroll.axis {
                     case .horizontal:
-                        scroll.reveal(top: x, bottom: x + w, viewport: scroll.boxWidth, immediate: true)
+                        scroll.reveal(top: x, bottom: x + w, viewport: scroll.boxWidth, immediate: true, center: center)
                     case .vertical:
-                        scroll.reveal(top: y, bottom: y + h, viewport: scroll.boxHeight, immediate: true)
+                        scroll.reveal(top: y, bottom: y + h, viewport: scroll.boxHeight, immediate: true, center: center)
                     }
                 }
             }
@@ -99,10 +102,10 @@ extension View {
     ///
     /// Asks once per change rather than holding the view in place, so the
     /// container can still be scrolled away from it afterwards.
-    public func scrollIntoView(when active: Bool) -> BoxRegistrationView<Self> {
+    public func scrollIntoView(when active: Bool, center: Bool = false) -> BoxRegistrationView<Self> {
         BoxRegistrationView(
             label: "ScrollIntoView",
-            register: { ScrollReveal.request($0, active: active) },
+            register: { ScrollReveal.request($0, active: active, center: center) },
             content: self
         )
     }
@@ -112,7 +115,7 @@ extension View {
 
 extension View {
     /// No-op without Yoga (stubs).
-    public func scrollIntoView(when active: Bool) -> Self { self }
+    public func scrollIntoView(when active: Bool, center: Bool = false) -> Self { self }
 }
 
 #endif

@@ -399,6 +399,7 @@ class YogaBoxNode: AnyViewNode {
     /// `ScrollReveal`.
     var revealWanted = false
     var revealPending = false
+    var revealCenter = false
 
     /// Told where layout put this box, in window coordinates, after every
     /// layout pass that reaches it. See `View.onFrame(perform:)`.

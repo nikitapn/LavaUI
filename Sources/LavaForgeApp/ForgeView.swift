@@ -109,6 +109,33 @@ struct ForgeView: View {
                 break
             }
         }
+        if session.showsBuildCatalog && plain {
+            switch event.key {
+            case KeyCode.up:
+                session.buildCatalogState.moveHighlight(delta: -1, catalog: .default, selectedPartId: session.buildPartId)
+                return true
+            case KeyCode.down:
+                session.buildCatalogState.moveHighlight(delta: 1, catalog: .default, selectedPartId: session.buildPartId)
+                return true
+            case KeyCode.enter:
+                if let part = session.buildCatalogState.resolvedHighlightedPart(
+                    in: .default, selectedPartId: session.buildPartId
+                ) {
+                    session.setBuild(
+                        mode: session.buildMode >= 3 ? 0 : nil,
+                        category: part.category,
+                        partId: part.id
+                    )
+                    session.showsBuildCatalog = false
+                }
+                return true
+            case KeyCode.escape:
+                session.showsBuildCatalog = false
+                return true
+            default:
+                break
+            }
+        }
         // Here rather than as menu shortcuts, so a focused text field keeps
         // its own undo: this handler only hears keys nothing focused took.
         let ctrl = event.control && !event.alt && !event.superKey
@@ -131,10 +158,7 @@ struct ForgeView: View {
         case KeyCode.b where plain:
             if !session.buildActive {
                 session.setBuild(active: true)
-                session.showsBuildCatalog = true
-                if let current = PartCatalog.default[session.buildPartId] {
-                    session.buildCatalogState.reveal(current)
-                }
+                session.openBuildCatalog()
             } else {
                 session.toggleBuildCatalog()
             }
@@ -792,15 +816,13 @@ private struct Viewport: View {
                     resources: session.resources,
                     modelSearchDirs: BuildCatalogState.defaultModelSearchDirs(scenePath: session.scenePath),
                     state: session.buildCatalogState,
-                    onSelectPart: { part, closeOverlay in
+                    onSelectPart: { part in
                         session.setBuild(
                             mode: session.buildMode >= 3 ? 0 : nil,
                             category: part.category,
                             partId: part.id
                         )
-                        if closeOverlay {
-                            session.showsBuildCatalog = false
-                        }
+                        session.showsBuildCatalog = false
                     },
                     onClose: {
                         session.showsBuildCatalog = false

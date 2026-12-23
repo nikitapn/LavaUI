@@ -499,14 +499,16 @@ final class ScrollNode: YogaBoxNode {
     /// that scrolled. A lazy list asks from `settleWindow` just before it
     /// works out which rows to mount, from `effectiveOffset` — this offset —
     /// so it mounts for where the view is going in the same pass.
-    func reveal(top: Float, bottom: Float, viewport: Float, immediate: Bool = false) {
+    func reveal(top: Float, bottom: Float, viewport: Float, immediate: Bool = false, center: Bool = false) {
         guard viewport > 0 else { return }
         // The covered band is not part of the viewport for this question —
         // and a box whose top is inside the band at offset 0 is the first
         // thing in the content, which the clamp below sends to the top.
         let top = top - revealInset
         let target: Float
-        if top < scrollOffset {
+        if center {
+            target = (top + bottom - viewport) * 0.5
+        } else if top < scrollOffset {
             target = top
         } else if bottom > scrollOffset + viewport {
             target = bottom - viewport

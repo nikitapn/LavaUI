@@ -761,13 +761,16 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
+    func openBuildCatalog() {
+        buildCatalogState.prepareForOpen(selectedPartId: buildPartId, catalog: .default)
+        showsBuildCatalog = true
+    }
+
     func toggleBuildCatalog() {
-        showsBuildCatalog.toggle()
         if showsBuildCatalog {
-            buildCatalogState.hoveredPartId = nil
-            if let current = PartCatalog.default[buildPartId] {
-                buildCatalogState.reveal(current)
-            }
+            showsBuildCatalog = false
+        } else {
+            openBuildCatalog()
         }
     }
 
