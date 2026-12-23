@@ -194,6 +194,11 @@ struct HMIBuilderOverlay: View {
                             Button("H+", style: btn) { state.nudgeSelected(dx: 0, dy: 0, dw: 0, dh: 12) }
                         }
 
+                        if let channel = w.sendsOn {
+                            Text("PLC programs read this as", color: Theme.current.textSecondary, font: smallFont)
+                            Text("REMOTE('\(state.panelId).ch\(channel)')", color: Theme.current.textPrimary, font: smallFont)
+                        }
+
                         if state.layout.canRemove(w.id) {
                             Button("Delete Widget", style: dangerBtn) {
                                 state.removeSelected()

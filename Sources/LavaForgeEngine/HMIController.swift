@@ -33,6 +33,11 @@ final class HMIManager {
     }
 
     private var panels: [PartRef: PanelRuntime] = [:]
+    /// What each touchscreen's buttons sent last, by channel. Apart from the
+    /// panels, which go with their renderer.
+    private var published: [PartRef: [Int32: SignalBoard.Value]] = [:]
+    /// Those that sent something, the latest first.
+    private var senders: [PartRef] = []
     private var lastRenderer: OpaquePointer?
     private var accum: Double = 0
 
@@ -42,6 +47,24 @@ final class HMIManager {
             out[ref] = p.materialHandle
         }
         return out
+    }
+
+    /// Adds each touchscreen under its part's label, `5:4`. The one pressed
+    /// last comes first, so of two for the same thing the last press counts.
+    func addSignals(to board: inout SignalBoard, engine: Engine) {
+        for ref in senders {
+            board.add(
+                names: [ref.label], online: (engine.power.level[ref] ?? 0) >= 0.5, channels: published[ref] ?? [:]
+            )
+        }
+    }
+
+    private func publish(_ value: SignalBoard.Value, on channel: Int32, from ref: PartRef) {
+        published[ref, default: [:]][channel] = value
+        senders.removeAll { $0 == ref }
+        senders.insert(ref, at: 0)
+        // Its own readouts may show it.
+        for panel in panels.values { panel.needsRedraw = true }
     }
 
     func material(for ref: PartRef) -> UInt32 {
@@ -59,10 +82,14 @@ final class HMIManager {
 
         // Collect gates/turbines once for default dashboard auto-wiring.
         let devices = engine.devices
-        guard !devices.hmis.isEmpty || !panels.isEmpty else { return }
+        guard !devices.hmis.isEmpty || !panels.isEmpty || !senders.isEmpty else { return }
         let gateIds = devices.gates.map(\.ref)
         let turbineIds = devices.turbines.map(\.ref)
         let activeRefs = Set(devices.hmis.map(\.ref))
+        if !senders.allSatisfy(activeRefs.contains) {
+            senders.removeAll { !activeRefs.contains($0) }
+            published = published.filter { activeRefs.contains($0.key) }
+        }
 
         var changedMaterials = false
         for ref in Array(panels.keys) where !activeRefs.contains(ref) {
@@ -185,9 +212,9 @@ final class HMIManager {
         case .toggleTurbine(let turbine):
             engine.toggleTurbine(turbine)
         case .publishBool(let channel, let value):
-            engine.plc.publishFromHMI(channel: channel, boolValue: value)
+            publish(.bool(value), on: channel, from: panelRef)
         case .publishReal(let channel, let value):
-            engine.plc.publishFromHMI(channel: channel, realValue: value)
+            publish(.real(value), on: channel, from: panelRef)
         case .openBuilder:
             let pid = "\(panelRef.construct):\(panelRef.part)"
             engine.outbox?.sendUnreliable { $0.openHmi(panelId: pid) }
@@ -324,9 +351,9 @@ final class HMIManager {
             let open = engine.gatesAt[gate.construct]?[gate.part] ?? engine.scene.part(gate)?.1.state?.openFraction ?? 0
             return (String(format: "%.0f", open * 100), open * 100, false)
         case .plcSignal(let path):
-            if let sig = engine.plc.readSignal(path: path) {
-                let bad = (sig.quality & UInt32(STVM_Q_SEVERITY_MASK)) == UInt32(STVM_Q_BAD)
-                return (bad ? "BAD COMM" : String(format: "%.2f", sig.value), sig.value, bad)
+            if let sig = engine.plc.signals(engine: engine)[path] {
+                let value = sig.value.number
+                return (sig.online ? String(format: "%.2f", value) : "BAD COMM", value, !sig.online)
             }
             return ("NO SIGNAL", 0, true)
         }

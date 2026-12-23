@@ -41,8 +41,7 @@ final class PLCManager {
         var console: [String] = []
         var scanCount: UInt64 = 0
         var lastSteps: UInt64 = 0
-        var publishedReals: [Int32: Float] = [:]
-        var publishedBools: [Int32: Bool] = [:]
+        var published: [Int32: SignalBoard.Value] = [:]
 
         // Borrowed by `mod` / `vm` — kept alive and pinned for the lifetime of the loaded module.
         private var imageBuf: UnsafeMutableBufferPointer<UInt8>?
@@ -274,37 +273,15 @@ final class PLCManager {
         if ledChanged { engine.dirty = true }
     }
 
-    /// Reads any signal published by a PLC or HMI (for HMI readouts/gauges).
-    func readSignal(path: String) -> (value: Float, quality: UInt32)? {
-        for inst in instances.values {
-            let online = inst.running && inst.powered
-            let q: UInt32 = online ? UInt32(STVM_Q_GOOD) : UInt32(STVM_Q_BAD_NO_COMMUNICATION)
-            for (ch, val) in inst.publishedReals {
-                if path == "ch\(ch)" || path == "\(inst.id).ch\(ch)" || path == "\(inst.name).ch\(ch)" {
-                    return (val, q)
-                }
-            }
-            for (ch, val) in inst.publishedBools {
-                if path == "ch\(ch)" || path == "\(inst.id).ch\(ch)" || path == "\(inst.name).ch\(ch)" {
-                    return (val ? 1.0 : 0.0, q)
-                }
-            }
+    /// Every signal published now. PLCs come before touchscreens: a bare
+    /// `chN` is a program's running value before it is a button once pressed.
+    func signals(engine: Engine) -> SignalBoard {
+        var board = SignalBoard()
+        for inst in instances.values.sorted(by: { $0.id < $1.id }) where !inst.published.isEmpty {
+            board.add(names: [inst.id, inst.name], online: inst.running && inst.powered, channels: inst.published)
         }
-        return nil
-    }
-
-    /// Publishes a button command from an HMI touchscreen onto the Laptop PLC bus so
-    /// any PLC program reading `REMOTE('chN')` receives it with `GOOD` quality.
-    func publishFromHMI(channel: Int32, boolValue: Bool) {
-        if let laptop = instances["laptop"] {
-            laptop.publishedBools[channel] = boolValue
-        }
-    }
-
-    func publishFromHMI(channel: Int32, realValue: Float) {
-        if let laptop = instances["laptop"] {
-            laptop.publishedReals[channel] = realValue
-        }
+        engine.hmi.addSignals(to: &board, engine: engine)
+        return board
     }
 
     /// Ticks all running & powered PLC controllers at 10 Hz.
@@ -319,45 +296,32 @@ final class PLCManager {
         }
     }
 
-    private func publishRemoteTags(for inst: Instance) {
+    private func publishRemoteTags(for inst: Instance, engine: Engine) {
         guard let header = inst.mod.header else { return }
         let numTags = header.pointee.num_tags
         guard numTags > 0 else { return }
 
-        // Build lookup map of all published signals across controllers.
-        var signalMap: [String: (word: stvm_word_t, quality: UInt32)] = [:]
-        for other in instances.values {
-            let online = other.running && other.powered
-            let q: UInt32 = online ? UInt32(STVM_Q_GOOD) : UInt32(STVM_Q_BAD_NO_COMMUNICATION)
-            for (ch, val) in other.publishedReals {
-                var w = stvm_word_t(u: 0); w.f = val
-                signalMap["\(other.id).ch\(ch)"] = (w, q)
-                signalMap["\(other.name).ch\(ch)"] = (w, q)
-                if signalMap["ch\(ch)"] == nil || online {
-                    signalMap["ch\(ch)"] = (w, q)
-                }
-            }
-            for (ch, val) in other.publishedBools {
-                var w = stvm_word_t(u: 0); w.i = val ? 1 : 0
-                signalMap["\(other.id).ch\(ch)"] = (w, q)
-                signalMap["\(other.name).ch\(ch)"] = (w, q)
-                if signalMap["ch\(ch)"] == nil || online {
-                    signalMap["ch\(ch)"] = (w, q)
-                }
-            }
-        }
-
+        let board = signals(engine: engine)
         for t in 0..<numTags {
             guard let cPath = stvm_tag_value_path(&inst.mod, t) else { continue }
-            let path = String(cString: cPath)
-            if let entry = signalMap[path] {
-                _ = stvm_tag_write(&inst.vm, Int32(t), entry.word, entry.quality)
+            let signal = board[String(cString: cPath)]
+            var word = stvm_word_t(u: 0)
+            switch signal?.value {
+            case .real(let v): word.f = v
+            case .bool(let on): word.i = on ? 1 : 0
+            // Its sender is gone, or never was: the value stays as it is, but
+            // a program must not go on taking it for good.
+            case nil: word = inst.vm.globals[Int(inst.mod.tags[Int(t)].value_global)]
             }
+            let good = signal?.online ?? false
+            _ = stvm_tag_write(
+                &inst.vm, Int32(t), word, UInt32(good ? STVM_Q_GOOD : STVM_Q_BAD_NO_COMMUNICATION)
+            )
         }
     }
 
     private func runOneScan(engine: Engine, instance inst: Instance) {
-        publishRemoteTags(for: inst)
+        publishRemoteTags(for: inst, engine: engine)
 
         var ctx = SyscallContext(engine: engine, instance: inst)
         inst.vm.mod = withUnsafePointer(to: &inst.mod) { $0 }
@@ -441,8 +405,7 @@ final class PLCManager {
             inst.statusText = inst.powered ? "RUNNING" : "NO POWER"
             inst.scanCount = 0
             inst.console.removeAll()
-            inst.publishedReals.removeAll()
-            inst.publishedBools.removeAll()
+            inst.published.removeAll()
             if persist { persistPartState(engine: engine, controllerId: controllerId, source: source, running: true) }
             engine.dirty = true
             // Execute one immediate scan if powered so the player sees console output & actuator response right away.
@@ -661,12 +624,12 @@ final class PLCManager {
 
         case STVM_SYS_PUBLISH_REAL:
             guard let valWord = pop(), let chWord = pop() else { return 1 }
-            inst.publishedReals[chWord.i] = valWord.f
+            inst.published[chWord.i] = .real(valWord.f)
             return 0
 
         case STVM_SYS_PUBLISH_BOOL:
             guard let valWord = pop(), let chWord = pop() else { return 1 }
-            inst.publishedBools[chWord.i] = (valWord.i != 0)
+            inst.published[chWord.i] = .bool(valWord.i != 0)
             return 0
 
         default:

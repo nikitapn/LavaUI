@@ -87,6 +87,19 @@ END_VAR
 END_PROGRAM
 ```
 
+### Signals from touchscreens
+
+A touchscreen's `CH1 = ON` / `CH1 = OFF` buttons publish on that panel's own channels, whether or not the laptop or any other PLC runs. A program reads them by the panel's part number, which the HMI builder shows in its title and beside the button:
+
+```iecst
+VAR_EXTERNAL
+    start : BOOL QUALIFIED := REMOTE('5:4.ch1');
+END_VAR
+```
+
+- The signal is `BAD` until the button is first pressed, while the panel has no power, and once it is removed. When power returns, the last press counts again. Presses are not saved with the scene.
+- `REMOTE('ch1')` without a sender takes the channel from any that is online: PLCs first, then the panel pressed last. Name the panel where more than one thing sends on the channel.
+
 ---
 
 ## 4. VM Execution Model & Hardware Syscall ABI

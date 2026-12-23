@@ -78,6 +78,14 @@ public struct HMIWidget: Identifiable, Equatable, Codable, Sendable {
         self.color = color
     }
 
+    /// The channel its button publishes on, if it does.
+    public var sendsOn: Int32? {
+        switch action {
+        case .publishBool(let channel, _), .publishReal(let channel, _): kind == .button ? channel : nil
+        default: nil
+        }
+    }
+
     public var opensBuilder: Bool { kind == .button && action == .openBuilder }
 
     public func contains(px: Float, py: Float) -> Bool {
