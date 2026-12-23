@@ -256,8 +256,9 @@ It takes a channel to carry a river down to a lake or the sea.
 Reuses Forge's existing `GpuFloodDraw` indirect draw buffer and [`water.glsl`](../Sources/CLavaForgeRender/shaders/water.glsl) PBR water shading:
 
 1. **2.5D Surface Mesh (`flood.frag`):**
-   - Wet, non-roofed layers emit smooth heightfield quads (extrapolated slightly into adjacent rock walls so the terrain depth buffer cuts crisp shorelines).
-   - Pressurized `DROP` tunnel exits emit an exit-curtain quad blending into the MPM jet.
+   - Wet, non-roofed layers emit smooth heightfield quads. Neighbouring columns are one sheet wherever their water touches, however steep the step between them, so a wave's front has no holes in it.
+   - At its edge the sheet runs on to the middle of the dry column beside it, as the optical map's depths do: down to that column's bed, or level into a bank for the terrain's depth to cut. Shores and fronts are lines, not the columns' staircase.
+   - Where the ground drops away by more than a slope of 3 per column, the sheet ends in an upright lip, and the MPM jet or fall takes over. Never where water already stands against the edge.
 2. **MLS-MPM Splash & Jet Mesh:**
    - `P_MPM_P2G` already computes a smooth quadratic B-spline nodal mass field $m_i$ on the sparse `8³` MPM bricks every substep. Run a copy of [`volume_surface.comp`](../Sources/CLavaForgeCMS/shaders/volume_surface.comp) on $m_i / m_{\text{rest}}$ over active MPM bricks (< 0.5 ms), shaded with [`flood.frag`](../Sources/CLavaForgeRender/shaders/flood.frag).
 3. **2.5D Layered Underwater Optics ([`voxel_body.glsl`](../Sources/CLavaForgeRender/shaders/voxel_body.glsl)):**

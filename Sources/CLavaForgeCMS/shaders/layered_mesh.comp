@@ -8,7 +8,7 @@
 //
 // One 16x16 workgroup per wet tile, one invocation per column. The tile part
 // of HybridWater::buildSurfaceInto is the reference: the same corner heights,
-// rock-wall extrapolation, roofed-layer skip and drop curtains. Two
+// shores (skirtMask), roofed-layer skip and lips (lipAt). Two
 // differences, both because the GPU has no reason to share vertices: each
 // quad has four of its own, and their normals come from the four columns
 // around each corner rather than from summing quad normals, which shades the
@@ -131,25 +131,58 @@ bool resolve(inout int tid, inout int lx, inout int lz) {
   return tid >= 0;
 }
 
-// The water surface in a neighbouring column nearest refY, or kNone if
-// it is steeper to it than a sheet is drawn (kSteepest, about 72 degrees): HybridWater::buildSurfaceInto's sampleSurf.
+// The water of one layer of a column: its surface, bed and roof, and whether it
+// has a quad of its own (a lake's is the lake's to draw, and a flooded
+// tunnel's lies against its roof). x is kNone where there is none.
 const float kNone = -1e30;
+const vec4  kNoSheet = vec4(kNone, 0.0, 0.0, 0.0);
 const float kSteepest = 3.0;
 
-float sampleSurf(int tid, int lx, int lz, float refY) {
-  if (refY == kNone || !resolve(tid, lx, lz)) return kNone;
+vec4 sheetOf(int tid, int col, uint k, float area) {
+  const uint li = layerIndex(tid, col, k);
+  const vec4 g = layerGeo[li];
+  const uint fl = floatBitsToUint(g.w);
+  if ((fl & kLayerValid) == 0u) return kNoSheet;
+  const float d = u64ToFloat(layerState[li].xy) * quantum / area;
+  if (d < kVisDepth) return kNoSheet;
+  const float s = min(g.x + d, g.y);
+  const bool drawn = (fl & kLayerBoundary) == 0u && !((fl & kLayerRoofed) != 0u && s >= g.y - 0.02);
+  return vec4(s, g.x, g.y, drawn ? 1.0 : 0.0);
+}
+
+// Whether two neighbouring columns' waters are one body: they touch, however
+// far apart their surfaces are (a wave's front is as steep as the wave is
+// tall), or miss each other by no more than a slope of kSteepest (about 72
+// degrees) drops from one to the next, and no rock parts them. Past that it is
+// a fall, the splash particles' to draw.
+bool joined(vec4 a, vec4 b, float reach) {
+  const float bed = max(a.y, b.y);
+  return bed <= min(a.x, b.x) + reach && bed < min(a.z, b.z) - 0.02;
+}
+
+shared vec4 sSheet[256]; // a column's sheet, when it holds one
+shared uint sSheets[256]; // how many it holds
+
+// The sheet in a neighbouring column that `ref` is joined to, nearest its
+// surface: HybridWater::buildSurfaceInto's sampleSheet.
+vec4 sampleSheet(int tid, int lx, int lz, vec4 ref) {
+  if (ref.x == kNone) return kNoSheet;
+  const float reach = kSteepest * meta[tid].metric.x;
+  if (tid == int(wetList[gl_WorkGroupID.x]) && lx >= 0 && lz >= 0 && lx < kSide && lz < kSide) {
+    const int i = lz * kSide + lx;
+    if (sSheets[i] == 0u) return kNoSheet;
+    if (sSheets[i] == 1u) return joined(ref, sSheet[i], reach) ? sSheet[i] : kNoSheet;
+  }
+  if (!resolve(tid, lx, lz)) return kNoSheet;
   const int c = lz * kSide + lx;
   const float area = colArea[uint(tid) * kCols + uint(c)];
-  float best = kNone;
-  float bestDist = kSteepest * meta[tid].metric.x;
+  vec4 best = kNoSheet;
+  float bestDist = 1e30;
   for (uint k = 0u; k < kMaxLayers; ++k) {
-    const uint li = layerIndex(tid, c, k);
-    const vec4 g = layerGeo[li];
-    if ((floatBitsToUint(g.w) & kLayerValid) == 0u) break;
-    const float d = u64ToFloat(layerState[li].xy) * quantum / area;
-    if (d < kVisDepth) continue;
-    const float s = min(g.x + d, g.y);
-    const float dist = abs(s - refY);
+    if ((floatBitsToUint(layerGeo[layerIndex(tid, c, k)].w) & kLayerValid) == 0u) break;
+    const vec4 s = sheetOf(tid, c, k, area);
+    if (s.x == kNone || !joined(ref, s, reach)) continue;
+    const float dist = abs(s.x - ref.x);
     if (dist < bestDist) {
       bestDist = dist;
       best = s;
@@ -176,38 +209,100 @@ float wallAt(int tid, int lx, int lz, uint axis, int side, float y) {
   return -1.0;
 }
 
-// sampleSurf of the column beside this one, unless a structure is between.
-float beside(int tid, int lx, int lz, uint axis, int side, float refY) {
-  if (refY == kNone || wallAt(tid, lx, lz, axis, side, refY) >= 0.0) return kNone;
-  return sampleSurf(tid, lx + (axis == 0u ? side : 0), lz + (axis == 1u ? side : 0), refY);
+// sampleSheet of the column beside this one, unless a structure is between.
+vec4 beside(int tid, int lx, int lz, uint axis, int side, vec4 ref) {
+  if (ref.x == kNone || wallAt(tid, lx, lz, axis, side, ref.x) >= 0.0) return kNoSheet;
+  return sampleSheet(tid, lx + (axis == 0u ? side : 0), lz + (axis == 1u ? side : 0), ref);
+}
+
+// What a column without water of its own is to the sheet `ref` beside it.
+// The surface runs on to that column's middle, as the optical map's depths do
+// (water.glsl's floodMapDepth), so shores are lines and not the columns'
+// staircase, and a wave has a front.
+const int kGone = 0; // not loaded
+const int kFall = 1; // the ground drops away: the sheet ends at its edge (lipAt)
+const int kBank = 2; // ground above the surface, which runs level into it
+const int kBed = 3;  // lower ground, at `bed`: the surface comes down to it
+
+int dryAt(int tid, int lx, int lz, vec4 ref, out float bed) {
+  bed = 0.0;
+  const float reach = kSteepest * meta[tid].metric.x;
+  if (!resolve(tid, lx, lz)) return kGone;
+  const int c = lz * kSide + lx;
+  int kind = kBank;
+  bool bank = false;
+  for (uint k = 0u; k < kMaxLayers; ++k) {
+    const vec4 g = layerGeo[layerIndex(tid, c, k)];
+    if ((floatBitsToUint(g.w) & kLayerValid) == 0u) break;
+    if (max(g.x, ref.y) >= min(g.y, ref.z) - 0.02) continue; // rock between
+    if (g.x >= ref.x) {
+      bank = true;
+    } else if (ref.y <= g.x + reach) {
+      if (kind != kBed || g.x > bed) bed = g.x;
+      kind = kBed;
+    } else if (kind == kBank) {
+      kind = kFall;
+    }
+  }
+  return kind == kFall && bank ? kBank : kind;
 }
 
 // The sheets around the corner on side `to` (0 or 1 along u and v) of a column
-// whose own surface is `own`: a: -u-v, b: +u-v, c: -u+v, d: +u+v, kNone where
-// dry. Followed around the corner from one column to the next, so that all
-// four find the same ones however steep the water is: nearest to its own
-// surface alone, the far one can be out of reach. `eu` and `ev` are the
+// whose own is `own`: 0: -u-v, 1: +u-v, 2: -u+v, 3: +u+v. A dry one has x
+// kNone, its bed in y and what it is (dryAt) in z. Followed around the corner from one column to the next, so that all
+// four find the same ones however steep the water is. `eu` and `ev` are the
 // columns beside this one on those sides (beside).
-vec4 cornerSheets(int tid, int lx, int lz, ivec2 to, float own, float eu, float ev) {
+mat4 cornerSheets(int tid, int lx, int lz, ivec2 to, vec4 own, vec4 eu, vec4 ev) {
   const ivec2 s = 2 * to - 1;
-  float far = eu != kNone ? beside(tid, lx + s.x, lz, 1u, s.y, eu) : beside(tid, lx, lz + s.y, 0u, s.x, ev);
-  if (walls != 0u && far == kNone && eu != kNone) far = beside(tid, lx, lz + s.y, 0u, s.x, ev);
-  if (eu == kNone) eu = beside(tid, lx + s.x, lz + s.y, 1u, -s.y, far);
-  if (ev == kNone) ev = beside(tid, lx + s.x, lz + s.y, 0u, -s.x, far);
-  vec4 q;
+  vec4 far = eu.x != kNone ? beside(tid, lx + s.x, lz, 1u, s.y, eu) : beside(tid, lx, lz + s.y, 0u, s.x, ev);
+  if (far.x == kNone && eu.x != kNone) far = beside(tid, lx, lz + s.y, 0u, s.x, ev);
+  if (eu.x == kNone) eu = beside(tid, lx + s.x, lz + s.y, 1u, -s.y, far);
+  if (ev.x == kNone) ev = beside(tid, lx + s.x, lz + s.y, 0u, -s.x, far);
+  mat4 q;
   q[(1 - to.y) * 2 + 1 - to.x] = own;
   q[(1 - to.y) * 2 + to.x] = eu;
   q[to.y * 2 + 1 - to.x] = ev;
   q[to.y * 2 + to.x] = far;
-  return q;
+  if (eu.x != kNone && ev.x != kNone && far.x != kNone) return q;
+  mat4 r = q;
+  for (int j = 0; j < 4; ++j) {
+    if (q[j].x != kNone) continue;
+    // Seen from the wet column beside it, if no structure is between.
+    int from = -1;
+    bool behind = false;
+    for (int e = 0; e < 2 && from < 0; ++e) {
+      const int a = j ^ (1 << e);
+      if (q[a].x == kNone) continue;
+      const int side = 2 * ((j >> e) & 1) - 1;
+      if (wallAt(tid, lx + to.x - 1 + (a & 1), lz + to.y - 1 + (a >> 1), uint(e), side, q[a].x) >= 0.0) behind = true;
+      else from = a;
+    }
+    if (from < 0 && !behind) { // only the one across the corner is wet
+      const int a = j ^ 3;
+      const int ax = lx + to.x - 1 + (a & 1), az = lz + to.y - 1 + (a >> 1);
+      if (wallAt(tid, ax, az, 0u, 1 - 2 * (a & 1), q[a].x) < 0.0 && wallAt(tid, ax, az, 1u, 1 - 2 * (a >> 1), q[a].x) < 0.0) from = a;
+    }
+    float bed = 0.0;
+    int kind = kGone;
+    if (from >= 0) kind = dryAt(tid, lx + to.x - 1 + (j & 1), lz + to.y - 1 + (j >> 1), q[from], bed);
+    r[j] = vec4(kNone, bed, float(kind), 0.0);
+  }
+  return r;
 }
 
-// Their mean, the corner's height. Only of those with water: a dry column has
-// no height the others would agree on.
-float cornerHeight(vec4 q) {
+// Where the surface stands in each: a front's comes down to the bed before it,
+// and there is none to agree on under a bank or past a fall.
+vec4 surfaces(mat4 q) {
+  vec4 h;
+  for (int i = 0; i < 4; ++i) h[i] = q[i].x == kNone && int(q[i].z) == kBed ? q[i].y : q[i].x;
+  return h;
+}
+
+// Their mean, the corner's height.
+float cornerHeight(vec4 h) {
   float sum = 0.0, count = 0.0;
   for (int i = 0; i < 4; ++i)
-    if (q[i] != kNone) sum += q[i], count += 1.0;
+    if (h[i] != kNone) sum += h[i], count += 1.0;
   return sum / count;
 }
 
@@ -223,81 +318,27 @@ vec4 cornerFilled(vec4 q) {
   return r;
 }
 
-// No open interval of the neighbour reaches the surface: the quad runs on
-// into the rock, so the terrain's depth cuts a clean shoreline.
-bool isRockWall(int tid, int lx, int lz, float refSurf) {
-  if (!resolve(tid, lx, lz)) return false;
-  const int c = lz * kSide + lx;
-  for (uint k = 0u; k < kMaxLayers; ++k) {
-    const vec4 g = layerGeo[layerIndex(tid, c, k)];
-    if ((floatBitsToUint(g.w) & kLayerValid) == 0u) break;
-    if (g.x < refSurf + 0.05 && g.y > refSurf - 0.25) return false;
-  }
-  return true;
-}
-
-// How far a column's surface runs past its edge on one side, in columns: on
-// into rock, or to a structure, which may stand short of the edge (negative).
+// How far a column's surface runs past its edge on one side, in columns: to a
+// structure, which may stand short of the edge (negative).
 float edgePad(int tid, int lx, int lz, uint axis, int side, float surf) {
   const float wall = wallAt(tid, lx, lz, axis, side, surf);
-  if (wall >= 0.0) return wall - 0.5;
-  return isRockWall(tid, lx + (axis == 0u ? side : 0), lz + (axis == 1u ? side : 0), surf) ? 0.35 : 0.0;
+  return wall >= 0.0 ? wall - 0.5 : 0.0;
 }
 
-bool surfaceQuad(int tid, int col, uint k, float area, out float surf) {
-  surf = 0.0;
-  const uint li = layerIndex(tid, col, k);
-  const vec4 g = layerGeo[li];
-  const uint fl = floatBitsToUint(g.w);
-  if ((fl & kLayerValid) == 0u || (fl & kLayerBoundary) != 0u) return false;
-  const float d = u64ToFloat(layerState[li].xy) * quantum / area;
-  if (d < kVisDepth) return false;
-  surf = min(g.x + d, g.y);
-  return !((fl & kLayerRoofed) != 0u && surf >= g.y - 0.02);
-}
+// Where the surface goes in a dry column's middle: under the ground, which cuts
+// the shoreline.
+float shoreHeight(vec4 dry, float level) { return int(dry.z) == kBed ? dry.y - 0.05 : level; }
 
-// The front of the sheet going over a drop's lip, on this column's +X or
-// +Z face: as tall as that sheet, the critical depth of the face's
-// discharge per metre of width (what a free overfall settles to at its
-// brink), and facing the lower side, the open air, since flood.frag
-// discards faces turned from the eye. The fall below is the splash
-// particles', drawn as streaks (mpm_surface.comp). The curtain used to be
-// the opening up to 2 m, which on an open cliff (no lintel) stood a 2 m
-// wall on a few centimetres of water, and it faced into the rock.
-float sheetDepth(float q, float width) {
-  const float qw = abs(q) / max(width, 1e-3);
-  return pow(qw * qw / 9.81, 1.0 / 3.0);
-}
-
-// A lip is a face whose downstream floor lies this far under the sill. Not
-// the solver's drop flags: the CPU's copy of those is only as fresh as its
-// last rebuild (a sync brings back fluxes, not flags), and floors are the
-// same on both, so the two meshers agree.
-const float kCurtainDrop = 1.0;
-
-bool curtain(int tid, int lx, int lz, uint axis, uint p, out float y0, out float y1, out bool toB) {
-  y0 = 0.0;
-  y1 = 0.0;
-  toB = false;
-  const int col = lz * kSide + lx;
-  const uint pi = portalIndex(tid, axis, col, p);
-  const vec4 pg = portalGeo[pi];
-  const uint packed = floatBitsToUint(pg.w);
-  const float q = portalFlux[pi];
-  if ((((packed >> 8u) & 0xFFu) & kPortalValid) == 0u || abs(q) < 1e-3) return false;
-  toB = q > 0.0;
-  float below;
-  if (toB) {
-    int nt = tid, nx = lx + (axis == 0u ? 1 : 0), nz = lz + (axis == 1u ? 1 : 0);
-    if (!resolve(nt, nx, nz)) return false;
-    below = layerGeo[layerIndex(nt, nz * kSide + nx, (packed >> 4u) & 0xFu)].x;
-  } else {
-    below = layerGeo[layerIndex(tid, col, packed & 0xFu)].x;
-  }
-  if (!(below < pg.x - kCurtainDrop)) return false;
-  y0 = pg.x;
-  y1 = min(pg.y, y0 + min(sheetDepth(q, meta[tid].metric.x), 2.0));
-  return y1 > y0 + 0.02;
+// Whether a sheet ends over open air on one side, its water hanging above
+// whatever is there: drawn as an upright face from its bed to its surface,
+// turned outwards, since flood.frag discards faces turned from the eye. The
+// fall below is the splash particles', drawn as streaks (mpm_surface.comp).
+// Never where water stands against the edge from the other side: a pool on
+// a steep bed was full of upright panels.
+bool lipAt(int tid, int lx, int lz, uint axis, int side, vec4 own, vec4 next) {
+  if (next.x != kNone || wallAt(tid, lx, lz, axis, side, own.x) >= 0.0) return false;
+  float bed;
+  return dryAt(tid, lx + (axis == 0u ? side : 0), lz + (axis == 1u ? side : 0), own, bed) == kFall;
 }
 
 // The mean velocity of the sheet nearest refY in a column (sampleSurf's), m/s
@@ -363,25 +404,25 @@ void putVertex(uint v, vec3 p, vec3 n) {
   drawWords[w + 7u] = 0u;
 }
 
-void putQuad(uint i, uint v, bool ccw) {
+// `turn`: cut along the other diagonal, from vertex 1 to 3.
+void putQuad(uint i, uint v, bool ccw, bool turn) {
   const uint w = indexWord + i;
-  if (ccw) {
-    drawWords[w + 0u] = v + 0u; drawWords[w + 1u] = v + 1u; drawWords[w + 2u] = v + 2u;
-    drawWords[w + 3u] = v + 0u; drawWords[w + 4u] = v + 2u; drawWords[w + 5u] = v + 3u;
-  } else {
-    drawWords[w + 0u] = v + 0u; drawWords[w + 1u] = v + 3u; drawWords[w + 2u] = v + 2u;
-    drawWords[w + 3u] = v + 0u; drawWords[w + 4u] = v + 2u; drawWords[w + 5u] = v + 1u;
-  }
+  const uint a = turn ? 1u : 0u, b = a + 1u, c = a + 2u, d = (a + 3u) & 3u;
+  drawWords[w + 0u] = v + a; drawWords[w + 1u] = v + (ccw ? b : d); drawWords[w + 2u] = v + c;
+  drawWords[w + 3u] = v + a; drawWords[w + 4u] = v + c; drawWords[w + 5u] = v + (ccw ? d : b);
 }
+
+// Cut along its more level diagonal: a shore or a crest running askew to the
+// columns is a line then, where one cut for all left teeth along it.
+bool cutAcross(float y0, float y1, float y2, float y3) { return abs(y1 - y3) < abs(y0 - y2) - 1e-3; }
 
 shared uint sOffset[256];
 shared uint sTotal;
 shared uint sBaseV;
 shared uint sBaseI;
-shared float sSurf[256];   // a column's surface when it holds exactly one sheet
-shared vec2 sFlow[256];   // that sheet's velocity (columnFlow)
+shared vec2 sFlow[256];   // the velocity of sSheet (columnFlow)
 shared uint sOpen[256];    // 1: under the open sky
-shared uint sSimple[256];  // 1: one sheet, no rock wall beside it
+shared uint sSimple[256];  // 1: one sheet, joined to one in each of the eight columns around it; 2: all in this tile
 shared uint sBlockOk[64];  // per LOD block: drawn as one quad
 shared uint sBlock;        // LOD block side in columns (1: full detail)
 
@@ -405,7 +446,7 @@ vec3 cornerNormal(ivec4 key, float cx, float cz, vec4 q) {
 vec2 flowNear(int tid, int lx, int lz, float refY) {
   if (lx < 0 || lz < 0 || lx >= kSide || lz >= kSide) return columnFlow(tid, lx, lz, refY);
   const int i = lz * kSide + lx;
-  return abs(sSurf[i] - refY) < kSteepest * meta[tid].metric.x ? sFlow[i] : kNoFlow;
+  return abs(sSheet[i].x - refY) < kSteepest * meta[tid].metric.x ? sFlow[i] : kNoFlow;
 }
 
 // A corner's velocity from the sheets around it (cornerSheets).
@@ -425,6 +466,20 @@ vec2 cornerFlow(int tid, ivec4 key, int cx, int cz, vec4 q, bool open) {
   return packFlow(normalize(u) * sum.x + normalize(v) * sum.y, open);
 }
 
+// The shore around one corner of a column's quad: each dry column there takes a
+// quarter of a column of surface, from the corner to its middle. Several wet
+// columns share the corner, so the first of them with a quad draws it.
+// Returns the dry columns this one draws, as bits.
+uint skirtMask(ivec2 to, mat4 q) {
+  const int me = (1 - to.y) * 2 + 1 - to.x;
+  for (int i = 0; i < me; ++i)
+    if (q[i].w > 0.0) return 0u;
+  uint mask = 0u;
+  for (int j = 0; j < 4; ++j)
+    if (q[j].x == kNone && int(q[j].z) >= kBank) mask |= 1u << uint(j);
+  return mask;
+}
+
 void meshTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
   const int lz = int(gl_LocalInvocationID.y);
@@ -441,21 +496,31 @@ void meshTile(int tid) {
   // at full detail, so blocks meet their neighbours at the corners.
   {
     uint sheets = 0u;
-    float hS = 0.0;
+    vec4 own = kNoSheet;
     for (uint k = 0u; k < kMaxLayers; ++k) {
-      float h;
-      if (surfaceQuad(tid, col, k, area, h)) {
-        ++sheets;
-        hS = h;
-        sOpen[lane] = layerGeo[layerIndex(tid, col, k)].y >= kSkyCeil ? 1u : 0u;
-      }
+      const vec4 s = sheetOf(tid, col, k, area);
+      if (s.x == kNone) continue;
+      ++sheets;
+      own = s;
+      if (s.w > 0.0) sOpen[lane] = s.z >= kSkyCeil ? 1u : 0u;
     }
-    sSurf[lane] = hS;
-    sFlow[lane] = sheets > 0u ? columnFlow(tid, lx, lz, hS) : kNoFlow;
-    sSimple[lane] = (sheets == 1u && edgePad(tid, lx, lz, 0u, -1, hS) == 0.0 && edgePad(tid, lx, lz, 0u, 1, hS) == 0.0 &&
-                     edgePad(tid, lx, lz, 1u, -1, hS) == 0.0 && edgePad(tid, lx, lz, 1u, 1, hS) == 0.0)
-                        ? 1u
-                        : 0u;
+    sSheets[lane] = sheets;
+    sSheet[lane] = own;
+    sFlow[lane] = sheets > 0u ? columnFlow(tid, lx, lz, own.x) : kNoFlow;
+  }
+  barrier();
+  {
+    bool simple = sSheets[lane] == 1u && sSheet[lane].w > 0.0;
+    if (simple && walls != 0u)
+      for (int i = 0; i < 4 && simple; ++i) simple = wallAt(tid, lx, lz, uint(i >> 1), (i & 1) * 2 - 1, sSheet[lane].x) < 0.0;
+    const bool inside = lx > 0 && lz > 0 && lx < kSide - 1 && lz < kSide - 1;
+    bool single = inside;
+    for (int i = 0; i < 9 && simple; ++i) {
+      if (i == 4) continue;
+      simple = sampleSheet(tid, lx + i % 3 - 1, lz + i / 3 - 1, sSheet[lane]).x != kNone;
+      if (inside) single = single && sSheets[(lz + i / 3 - 1) * kSide + lx + i % 3 - 1] == 1u;
+    }
+    sSimple[lane] = simple ? (single ? 2u : 1u) : 0u;
   }
   barrier();
   if (lane == 0u) {
@@ -465,7 +530,7 @@ void meshTile(int tid) {
       for (int i = 0; i < 256 && first < 0; ++i)
         if (sSimple[i] != 0u) first = i;
       if (first >= 0) {
-        const float dist = length(worldPos(key, 8.0, 8.0, sSurf[first]) - eye.xyz);
+        const float dist = length(worldPos(key, 8.0, 8.0, sSheet[first].x) - eye.xyz);
         if (dist >= eye.w) block = 1u << uint(min(4.0, floor(log2(dist / eye.w)) + 1.0));
         const float tol = 0.05 + 0.002 * dist;
         const uint perSide = 16u / block;
@@ -477,8 +542,8 @@ void meshTile(int tid) {
             for (uint x = bx; ok && x < bx + block; ++x) {
               const uint i = z * 16u + x;
               ok = sSimple[i] != 0u;
-              lo = min(lo, sSurf[i]);
-              hi = max(hi, sSurf[i]);
+              lo = min(lo, sSheet[i].x);
+              hi = max(hi, sSheet[i].x);
             }
           sBlockOk[bi] = (ok && hi - lo <= tol) ? 1u : 0u;
         }
@@ -493,18 +558,33 @@ void meshTile(int tid) {
 
   // Count, reserve the tile's block with one atomic per counter, then emit.
   uint quads = 0u;
-  float surfDummy;
+  uvec4 skirts[4]; // per layer and corner
+  uint lips[4];
   if (coarse) {
     if (blockOwner) ++quads;
   } else {
-    for (uint k = 0u; k < kMaxLayers; ++k)
-      if (surfaceQuad(tid, col, k, area, surfDummy)) ++quads;
+    for (uint k = 0u; k < kMaxLayers; ++k) {
+      skirts[k] = uvec4(0u);
+      lips[k] = 0u;
+      const vec4 own = sheetOf(tid, col, k, area);
+      if (own.x == kNone) continue;
+      if (own.w > 0.0) ++quads;
+      if (sSimple[lane] != 0u || (floatBitsToUint(layerGeo[layerIndex(tid, col, k)].w) & kLayerBoundary) != 0u) continue;
+      vec4 near[4]; // -u, +u, -v, +v
+      for (int i = 0; i < 4; ++i) {
+        near[i] = beside(tid, lx, lz, uint(i >> 1), (i & 1) * 2 - 1, own);
+        if (lipAt(tid, lx, lz, uint(i >> 1), (i & 1) * 2 - 1, own, near[i])) {
+          lips[k] |= 1u << uint(i);
+          ++quads;
+        }
+      }
+      for (int i = 0; i < 4 && own.w > 0.0; ++i) {
+        const ivec2 to = ivec2(i & 1, i >> 1);
+        skirts[k][i] = skirtMask(to, cornerSheets(tid, lx, lz, to, own, near[to.x], near[2 + to.y]));
+        quads += uint(bitCount(skirts[k][i]));
+      }
+    }
   }
-  float y0, y1;
-  bool toB;
-  for (uint axis = 0u; axis < 2u; ++axis)
-    for (uint p = 0u; p < kMaxPortals; ++p)
-      if (curtain(tid, lx, lz, axis, p, y0, y1, toB)) ++quads;
   sOffset[lane] = quads;
   barrier();
   if (lane == 0u) {
@@ -525,20 +605,20 @@ void meshTile(int tid) {
   vec3 datumC, upC;
   columnRay(key, float(lx) + 0.5, float(lz) + 0.5, datumC, upC);
 
+  const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
   if (blockOwner) {
     const int b = int(block);
     vec4 q4[4];
     vec3 p[4];
     vec3 n[4];
-    const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
     for (int i = 0; i < 4; ++i) {
       const int cx = lx + corner[i].x * b, cz = lz + corner[i].y * b;
       // From the block's own column there.
       const int ox = cx - corner[i].x, oz = cz - corner[i].y;
       const ivec2 s = 2 * corner[i] - 1;
-      const float own = sSurf[oz * kSide + ox];
-      q4[i] = cornerSheets(tid, ox, oz, corner[i], own, beside(tid, ox, oz, 0u, s.x, own),
-                           beside(tid, ox, oz, 1u, s.y, own));
+      const vec4 own = sSheet[oz * kSide + ox];
+      q4[i] = surfaces(cornerSheets(tid, ox, oz, corner[i], own, beside(tid, ox, oz, 0u, s.x, own),
+                                    beside(tid, ox, oz, 1u, s.y, own)));
       p[i] = worldPos(key, float(cx), float(cz), cornerHeight(q4[i]));
       n[i] = cornerNormal(key, float(cx), float(cz), cornerFilled(q4[i]));
     }
@@ -550,69 +630,136 @@ void meshTile(int tid) {
       putVertex(v + uint(i), p[i], n[i]);
       putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x * b, lz + corner[i].y * b, q4[i], sOpen[lane] != 0u));
     }
-    putQuad(sBaseI + q * 6u, v, ccw);
+    putQuad(sBaseI + q * 6u, v, ccw, false);
     ++q;
+  }
+
+  // Most of a flood: the sheets around each corner are at hand.
+  const bool plain = !coarse && sSimple[lane] == 2u;
+  if (plain) {
+    vec3 p[4];
+    float y[4];
+    const uint v = sBaseV + q * 4u;
+    for (int i = 0; i < 4; ++i) {
+      const int cx = lx + corner[i].x, cz = lz + corner[i].y;
+      const int at = cz * kSide + cx;
+      const vec4 around = vec4(sSheet[at - kSide - 1].x, sSheet[at - kSide].x, sSheet[at - 1].x, sSheet[at].x);
+      y[i] = cornerHeight(around);
+      p[i] = worldPos(key, float(cx), float(cz), y[i]);
+      putVertex(v + uint(i), p[i], cornerNormal(key, float(cx), float(cz), around));
+      putFlow(v + uint(i), cornerFlow(tid, key, cx, cz, around, sOpen[lane] != 0u));
+    }
+    putQuad(sBaseI + q * 6u, v, dot(cross(p[1] - p[0], p[3] - p[0]), upC) >= 0.0, cutAcross(y[0], y[1], y[2], y[3]));
+    return;
   }
 
   for (uint k = 0u; k < kMaxLayers && !coarse; ++k) {
-    float hC;
-    if (!surfaceQuad(tid, col, k, area, hC)) continue;
-    const vec2 near[2] = vec2[2]( // -u, -v; +u, +v
-        vec2(beside(tid, lx, lz, 0u, -1, hC), beside(tid, lx, lz, 1u, -1, hC)),
-        vec2(beside(tid, lx, lz, 0u, 1, hC), beside(tid, lx, lz, 1u, 1, hC)));
-    vec4 q4[4];
-    const float padXm = edgePad(tid, lx, lz, 0u, -1, hC);
-    const float padXp = edgePad(tid, lx, lz, 0u, 1, hC);
-    const float padZm = edgePad(tid, lx, lz, 1u, -1, hC);
-    const float padZp = edgePad(tid, lx, lz, 1u, 1, hC);
-
+    const vec4 own = sheetOf(tid, col, k, area);
+    if (own.x == kNone || (own.w == 0.0 && lips[k] == 0u)) continue;
+    const bool open = own.z >= kSkyCeil;
+    vec4 near[4]; // -u, +u, -v, +v
+    float pad[4];
+    for (int i = 0; i < 4; ++i) {
+      near[i] = beside(tid, lx, lz, uint(i >> 1), (i & 1) * 2 - 1, own);
+      pad[i] = edgePad(tid, lx, lz, uint(i >> 1), (i & 1) * 2 - 1, own.x);
+    }
+    mat4 q4[4];
+    float y[4];
     vec3 p[4];
     vec3 n[4];
-    const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
+    vec2 flow[4];
     for (int i = 0; i < 4; ++i) {
       const int cx = corner[i].x, cz = corner[i].y;
-      q4[i] = cornerSheets(tid, lx, lz, corner[i], hC, near[cx].x, near[cz].y);
-      const float y = cornerHeight(q4[i]);
-      const float ux = float(lx + cx) + (cx == 0 ? -padXm : padXp);
-      const float uz = float(lz + cz) + (cz == 0 ? -padZm : padZp);
-      p[i] = worldPos(key, ux, uz, y);
-      n[i] = cornerNormal(key, float(lx + cx), float(lz + cz), cornerFilled(q4[i]));
+      q4[i] = cornerSheets(tid, lx, lz, corner[i], own, near[cx], near[2 + cz]);
+      const vec4 around = surfaces(q4[i]);
+      y[i] = cornerHeight(around);
+      p[i] = worldPos(key, float(lx + cx) + float(2 * cx - 1) * pad[cx], float(lz + cz) + float(2 * cz - 1) * pad[2 + cz], y[i]);
+      n[i] = cornerNormal(key, float(lx + cx), float(lz + cz), cornerFilled(around));
+      flow[i] = cornerFlow(tid, key, lx + cx, lz + cz, around, open);
     }
-    const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upC) >= 0.0;
-    const uint v = sBaseV + q * 4u;
-    for (int i = 0; i < 4; ++i) {
-      putVertex(v + uint(i), p[i], n[i]);
-      putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x, lz + corner[i].y, q4[i],
-                                        layerGeo[layerIndex(tid, col, k)].y >= kSkyCeil));
-    }
-    putQuad(sBaseI + q * 6u, v, ccw);
-    ++q;
-  }
-
-  for (uint axis = 0u; axis < 2u; ++axis) {
-    for (uint pp = 0u; pp < kMaxPortals; ++pp) {
-      if (!curtain(tid, lx, lz, axis, pp, y0, y1, toB)) continue;
-      vec3 c[4];
-      if (axis == 0u) {
-        c[0] = worldPos(key, float(lx + 1), float(lz), y0);
-        c[1] = worldPos(key, float(lx + 1), float(lz + 1), y0);
-        c[2] = worldPos(key, float(lx + 1), float(lz + 1), y1);
-        c[3] = worldPos(key, float(lx + 1), float(lz), y1);
-      } else {
-        c[0] = worldPos(key, float(lx), float(lz + 1), y0);
-        c[1] = worldPos(key, float(lx + 1), float(lz + 1), y0);
-        c[2] = worldPos(key, float(lx + 1), float(lz + 1), y1);
-        c[3] = worldPos(key, float(lx), float(lz + 1), y1);
-      }
-      vec3 nn = cross(c[1] - c[0], c[2] - c[0]);
-      nn = length(nn) > 1e-6 ? normalize(nn) : vec3(0.0, 1.0, 0.0);
-      // The quad's own normal points back into this column on an X face and
-      // into the neighbour on a Z face; turn it (winding too) to the lower side.
-      const bool flip = (axis == 0u) == toB;
-      if (flip) nn = -nn;
+    if (own.w > 0.0) {
+      const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upC) >= 0.0;
       const uint v = sBaseV + q * 4u;
-      for (int i = 0; i < 4; ++i) putVertex(v + uint(i), c[i], nn);
-      putQuad(sBaseI + q * 6u, v, !flip);
+      for (int i = 0; i < 4; ++i) {
+        putVertex(v + uint(i), p[i], n[i]);
+        putFlow(v + uint(i), flow[i]);
+      }
+      putQuad(sBaseI + q * 6u, v, ccw, cutAcross(y[0], y[1], y[2], y[3]));
+      ++q;
+    }
+
+    for (int i = 0; i < 4; ++i) {
+      const ivec2 to = corner[i];
+      const uint mask = skirts[k][to.y * 2 + to.x];
+      if (mask == 0u) continue;
+      const int me = (1 - to.y) * 2 + 1 - to.x;
+      const vec2 c = vec2(lx + to.x, lz + to.y);
+      for (int j = 0; j < 4; ++j) {
+        if (((mask >> uint(j)) & 1u) == 0u) continue;
+        const float hN = shoreHeight(q4[i][j], y[i]);
+        const vec2 out2 = vec2(2 * ivec2(j & 1, j >> 1) - 1) * 0.5;
+        // Along the edges it shares with the two columns next to it: the middle
+        // of a wet one's own edge, or halfway to a dry one's middle.
+        float hE[2];
+        for (int e = 0; e < 2; ++e) {
+          const int a = j ^ (1 << e);
+          if (q4[i][a].x != kNone) {
+            const int ax = lx + to.x - 1 + (a & 1), az = lz + to.y - 1 + (a >> 1);
+            ivec2 far = 1 - ivec2(a & 1, a >> 1); // its side with this corner
+            far[1 - e] = 1 - far[1 - e];          // and the next corner along the edge
+            const ivec2 fs = 2 * far - 1;
+            const vec4 as = q4[i][a];
+            hE[e] = 0.5 * (y[i] + cornerHeight(surfaces(cornerSheets(tid, ax, az, far, as, beside(tid, ax, az, 0u, fs.x, as),
+                                                                    beside(tid, ax, az, 1u, fs.y, as)))));
+          } else {
+            hE[e] = 0.5 * (hN + (int(q4[i][a].z) >= kBank ? shoreHeight(q4[i][a], y[i]) : hN));
+          }
+        }
+        // Along a structure on this column's other side, to where its own quad ends.
+        vec2 shift = vec2(0.0);
+        if (j == (me ^ 1)) shift.y = float(2 * to.y - 1) * pad[2 + to.y];
+        if (j == (me ^ 2)) shift.x = float(2 * to.x - 1) * pad[to.x];
+        vec3 w[4];
+        w[0] = worldPos(key, c.x + shift.x, c.y + shift.y, y[i]);
+        w[1] = worldPos(key, c.x + shift.x, c.y + out2.y, hE[0]);
+        w[2] = worldPos(key, c.x + out2.x, c.y + out2.y, hN);
+        w[3] = worldPos(key, c.x + out2.x, c.y + shift.y, hE[1]);
+        vec3 nn = cross(w[2] - w[0], w[3] - w[1]);
+        const bool ccw = dot(nn, upC) >= 0.0;
+        if (!ccw) nn = -nn;
+        nn = length(nn) > 1e-9 ? normalize(nn) : n[i];
+        // A steep front is lit as one: a normal shared with the level
+        // surface behind it turns its top from an eye below.
+        const bool steep = dot(nn, n[i]) < 0.7;
+        const uint v = sBaseV + q * 4u;
+        for (int e = 0; e < 4; ++e) {
+          const bool wetEdge = e == 0 || (e == 1 && q4[i][j ^ 1].x != kNone) || (e == 3 && q4[i][j ^ 2].x != kNone);
+          putVertex(v + uint(e), w[e], wetEdge && !steep ? n[i] : nn);
+          putFlow(v + uint(e), flow[i]);
+        }
+        putQuad(sBaseI + q * 6u, v, ccw, cutAcross(y[i], hE[0], hN, hE[1]));
+        ++q;
+      }
+    }
+
+    for (int i = 0; i < 4; ++i) {
+      if (((lips[k] >> uint(i)) & 1u) == 0u) continue;
+      // The two corners of that side, in `corner`'s order.
+      const int a = i == 0 ? 0 : i == 1 ? 1 : i == 2 ? 0 : 3;
+      const int b = i == 0 ? 3 : i == 1 ? 2 : i == 2 ? 1 : 2;
+      const float ya = max(own.w > 0.0 ? y[a] : own.x, own.y), yb = max(own.w > 0.0 ? y[b] : own.x, own.y);
+      vec3 w[4];
+      w[0] = worldPos(key, float(lx + corner[a].x), float(lz + corner[a].y), own.y);
+      w[1] = worldPos(key, float(lx + corner[b].x), float(lz + corner[b].y), own.y);
+      w[2] = worldPos(key, float(lx + corner[b].x), float(lz + corner[b].y), yb);
+      w[3] = worldPos(key, float(lx + corner[a].x), float(lz + corner[a].y), ya);
+      vec3 nn = cross(w[1] - w[0], w[2] + w[3] - w[0] - w[1]);
+      const bool flip = dot(nn, 0.5 * (w[0] + w[1]) - (datumC + upC * own.y)) < 0.0;
+      if (flip) nn = -nn;
+      nn = length(nn) > 1e-9 ? normalize(nn) : upC;
+      const uint v = sBaseV + q * 4u;
+      for (int e = 0; e < 4; ++e) putVertex(v + uint(e), w[e], nn);
+      putQuad(sBaseI + q * 6u, v, !flip, false);
       ++q;
     }
   }

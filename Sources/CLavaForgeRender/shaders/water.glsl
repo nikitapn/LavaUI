@@ -236,10 +236,13 @@ float floodMapColumn(vec3 p) {
     if (any(lessThan(n, ivec2(0))) || n.x >= int(floodCells.x) || n.y >= int(floodCells.z)) continue;
     ivec2 at = ivec2(4 * n.x, n.y + 1);
     float s0 = floodTexel(at + ivec2(1, 0)), s1 = floodTexel(at + ivec2(3, 0));
-    bool lower = abs(s1 - m.z) < abs(s0 - m.z);
+    float f0 = floodTexel(at), f1 = floodTexel(at + ivec2(2, 0));
+    // A wave's front passes through the depth of the sheets behind it.
+    float d0 = f0 > s0 ? 1e30 : max(m.z - s0, f0 - m.z), d1 = f1 > s1 ? 1e30 : max(m.z - s1, f1 - m.z);
+    bool lower = d1 < d0;
     float top = lower ? s1 : s0;
-    float bed = floodTexel(at + ivec2(lower ? 2 : 0, 0));
-    if (abs(top - m.z) > 2.0 || bed > top) continue; // another sheet, or none
+    float bed = lower ? f1 : f0;
+    if (min(d0, d1) > 2.0) continue; // another sheet, or none
     vec2 w = mix(1.0 - f, f, vec2(o));
     sum += w.x * w.y * (top - bed);
   }

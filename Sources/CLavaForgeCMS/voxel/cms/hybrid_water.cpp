@@ -638,7 +638,7 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
   }
   constexpr float kVisDepth = 0.01f;
 
-  // 1) Tier 2: Smooth 2.5D Multi-Layer heightfield quads + vertical drop curtains at the lips.
+  // 1) Tier 2: Smooth 2.5D Multi-Layer heightfield quads, their shores and the lips of falls.
   // Download ONLY awake wet tiles (never dry or sleeping tiles!), and cache each tile's mesh.
   if (swe_->hasAnyWater()) {
     swe_->syncWetTiles();
@@ -646,48 +646,52 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
     swe_->forEachTile([&](u32, const LayeredFlow::MeshTileView& v) { tiles.push_back(v); }, false);
 
     const bool planet = swe_->isPlanet();
-    constexpr float kNone = -1e30f, kSteepest = 3.0f; // as layered_mesh.comp
-    const auto sampleSurf = [&](u32 tid, i32 lx, i32 lz, float refY) -> float {
-      if (refY == kNone) return kNone;
-      if (lx < 0) {
-        tid = tiles[tid].near[1];
-        lx = LayeredFlow::kTileSide - 1;
-      } else if (lx >= LayeredFlow::kTileSide) {
-        tid = tiles[tid].near[0];
-        lx = 0;
-      }
-      if (tid == LayeredFlow::kNone) return kNone;
-      if (lz < 0) {
-        tid = tiles[tid].near[3];
-        lz = LayeredFlow::kTileSide - 1;
-      } else if (lz >= LayeredFlow::kTileSide) {
-        tid = tiles[tid].near[2];
-        lz = 0;
-      }
-      if (tid == LayeredFlow::kNone) return kNone;
-      const auto& v = tiles[tid];
-      if (!v.hasWater && !v.hasBoundary) return kNone;
-      const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
-      const double area = double((*v.area)[c]);
-      float best = kNone;
-      float bestDist = kSteepest * float(v.spacing);
+    // The rules, their names and the order things are summed in are
+    // layered_mesh.comp's, where they are explained.
+    constexpr i32 kSide = LayeredFlow::kTileSide;
+    constexpr float kNone = -1e30f, kSteepest = 3.0f;
+    struct Sheet {
+      float surf = kNone, bed = 0, roof = 0;
+      bool drawn = false;
+      bool wet() const { return surf != kNone; }
+    };
+    const auto resolve = [&](u32& tid, i32& lx, i32& lz) -> bool {
+      if (lx < 0 || lx >= kSide) tid = tiles[tid].near[lx < 0 ? 1 : 0], lx = lx < 0 ? kSide - 1 : 0;
+      if (tid == LayeredFlow::kNone) return false;
+      if (lz < 0 || lz >= kSide) tid = tiles[tid].near[lz < 0 ? 3 : 2], lz = lz < 0 ? kSide - 1 : 0;
+      return tid != LayeredFlow::kNone;
+    };
+    const auto sheetOf = [&](u32 tid, u32 c, u32 k) -> Sheet {
+      const auto& L = (*tiles[tid].layers)[c * LayeredFlow::kMaxLayers + k];
+      if (!(L.flags & LayeredFlow::kLayerValid)) return {};
+      const float d = float(double(L.waterQ) * kQuantum / double((*tiles[tid].area)[c]));
+      if (d < kVisDepth) return {};
+      const float s = std::min(L.floorY + d, L.ceilY);
+      return {s, L.floorY, L.ceilY,
+              !(L.flags & LayeredFlow::kLayerBoundary) && !((L.flags & LayeredFlow::kLayerRoofed) && s >= L.ceilY - 0.02f)};
+    };
+    const auto joined = [](const Sheet& a, const Sheet& b, float reach) {
+      const float bed = std::max(a.bed, b.bed);
+      return bed <= std::min(a.surf, b.surf) + reach && bed < std::min(a.roof, b.roof) - 0.02f;
+    };
+    const auto sampleSheet = [&](u32 tid, i32 lx, i32 lz, const Sheet& ref) -> Sheet {
+      if (!ref.wet()) return {};
+      const float reach = kSteepest * float(tiles[tid].spacing);
+      if (!resolve(tid, lx, lz)) return {};
+      if (!tiles[tid].hasWater && !tiles[tid].hasBoundary) return {};
+      Sheet best;
+      float bestDist = 1e30f;
       for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
-        const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
-        if (!(L.flags & LayeredFlow::kLayerValid)) continue;
-        const float d = float(double(L.waterQ) * kQuantum / area);
-        if (d < kVisDepth) continue;
-        const float s = std::min(L.floorY + d, L.ceilY);
-        const float dist = std::abs(s - refY);
-        if (dist < bestDist) {
-          bestDist = dist;
-          best = s;
-        }
+        const Sheet s = sheetOf(tid, u32(lz * kSide + lx), k);
+        if (!s.wet() || !joined(ref, s, reach)) continue;
+        const float dist = std::abs(s.surf - ref.surf);
+        if (dist < bestDist) bestDist = dist, best = s;
       }
       return best;
     };
 
     // How far from a column's middle a structure ends its surface, or -1:
-    // layered_mesh.comp's wallAt, beside and edgePad.
+    // layered_mesh.comp's wallAt.
     const bool walls = swe_->hasSolids();
     const auto wallAt = [&](u32 tid, i32 lx, i32 lz, u32 axis, i32 side, float y) -> float {
       if (!walls) return -1.0f;
@@ -704,59 +708,91 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
                                                                      : -1.0f;
       return -1.0f;
     };
-    const auto beside = [&](u32 tid, i32 lx, i32 lz, u32 axis, i32 side, float refY) -> float {
-      if (refY == kNone || wallAt(tid, lx, lz, axis, side, refY) >= 0.0f) return kNone;
-      return sampleSurf(tid, lx + (axis == 0 ? side : 0), lz + (axis == 1 ? side : 0), refY);
+    const auto beside = [&](u32 tid, i32 lx, i32 lz, u32 axis, i32 side, const Sheet& ref) -> Sheet {
+      if (!ref.wet() || wallAt(tid, lx, lz, axis, side, ref.surf) >= 0.0f) return {};
+      return sampleSheet(tid, lx + (axis == 0 ? side : 0), lz + (axis == 1 ? side : 0), ref);
     };
 
-    // A corner's height: the mean of the sheets around it, as layered_mesh.comp's
-    // cornerSheets finds them, the same from each of its four columns.
-    const auto cornerHeight = [&](u32 tid, i32 lx, i32 lz, i32 sx, i32 sz, float own, float eu, float ev) {
-      float far = eu != kNone ? beside(tid, lx + sx, lz, 1, sz, eu) : beside(tid, lx, lz + sz, 0, sx, ev);
-      if (walls && far == kNone && eu != kNone) far = beside(tid, lx, lz + sz, 0, sx, ev);
-      if (eu == kNone) eu = beside(tid, lx + sx, lz + sz, 1, -sz, far);
-      if (ev == kNone) ev = beside(tid, lx + sx, lz + sz, 0, -sx, far);
-      // Summed in the grid's order, so that rounding agrees too.
-      const float q[4] = {sz > 0 ? (sx > 0 ? own : eu) : (sx > 0 ? ev : far), sz > 0 ? (sx > 0 ? eu : own) : (sx > 0 ? far : ev),
-                          sz > 0 ? (sx > 0 ? ev : far) : (sx > 0 ? own : eu), sz > 0 ? (sx > 0 ? far : ev) : (sx > 0 ? eu : own)};
+    enum Dry { kGone, kFall, kBank, kBed };
+    const auto dryAt = [&](u32 tid, i32 lx, i32 lz, const Sheet& ref, float& bed) -> Dry {
+      bed = 0;
+      const float reach = kSteepest * float(tiles[tid].spacing);
+      if (!resolve(tid, lx, lz)) return kGone;
+      Dry kind = kBank;
+      bool bank = false;
+      for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+        const auto& L = (*tiles[tid].layers)[u32(lz * kSide + lx) * LayeredFlow::kMaxLayers + k];
+        if (!(L.flags & LayeredFlow::kLayerValid)) break;
+        if (std::max(L.floorY, ref.bed) >= std::min(L.ceilY, ref.roof) - 0.02f) continue;
+        if (L.floorY >= ref.surf) {
+          bank = true;
+        } else if (ref.bed <= L.floorY + reach) {
+          if (kind != kBed || L.floorY > bed) bed = L.floorY;
+          kind = kBed;
+        } else if (kind == kBank) {
+          kind = kFall;
+        }
+      }
+      return kind == kFall && bank ? kBank : kind;
+    };
+    struct Around : Sheet { // a dry column has its bed and what it is
+      Dry kind = kGone;
+      Around() = default;
+      Around(const Sheet& s) : Sheet(s) {}
+    };
+    using Corner = std::array<Around, 4>; // -u-v, +u-v, -u+v, +u+v
+    const auto cornerSheets = [&](u32 tid, i32 lx, i32 lz, i32 tu, i32 tv, const Sheet& own, Sheet eu, Sheet ev) -> Corner {
+      const i32 su = 2 * tu - 1, sv = 2 * tv - 1;
+      Sheet far = eu.wet() ? beside(tid, lx + su, lz, 1, sv, eu) : beside(tid, lx, lz + sv, 0, su, ev);
+      if (!far.wet() && eu.wet()) far = beside(tid, lx, lz + sv, 0, su, ev);
+      if (!eu.wet()) eu = beside(tid, lx + su, lz + sv, 1, -sv, far);
+      if (!ev.wet()) ev = beside(tid, lx + su, lz + sv, 0, -su, far);
+      Corner q;
+      q[(1 - tv) * 2 + 1 - tu] = own;
+      q[(1 - tv) * 2 + tu] = eu;
+      q[tv * 2 + 1 - tu] = ev;
+      q[tv * 2 + tu] = far;
+      const Corner wet = q;
+      for (i32 j = 0; j < 4; ++j) {
+        if (wet[j].wet()) continue;
+        i32 from = -1;
+        bool behind = false;
+        for (i32 e = 0; e < 2 && from < 0; ++e) {
+          const i32 a = j ^ (1 << e);
+          if (!wet[a].wet()) continue;
+          const i32 side = 2 * ((j >> e) & 1) - 1;
+          if (wallAt(tid, lx + tu - 1 + (a & 1), lz + tv - 1 + (a >> 1), u32(e), side, wet[a].surf) >= 0) behind = true;
+          else from = a;
+        }
+        if (from < 0 && !behind) { // only the one across the corner is wet
+          const i32 a = j ^ 3;
+          const i32 ax = lx + tu - 1 + (a & 1), az = lz + tv - 1 + (a >> 1);
+          if (wallAt(tid, ax, az, 0, 1 - 2 * (a & 1), wet[a].surf) < 0 && wallAt(tid, ax, az, 1, 1 - 2 * (a >> 1), wet[a].surf) < 0)
+            from = a;
+        }
+        if (from >= 0) q[j].kind = dryAt(tid, lx + tu - 1 + (j & 1), lz + tv - 1 + (j >> 1), wet[from], q[j].bed);
+      }
+      return q;
+    };
+    const auto cornerHeight = [](const Corner& q) {
       float sum = 0, count = 0;
-      for (const float v : q)
-        if (v != kNone) sum += v, count += 1;
+      for (const Around& s : q) {
+        if (s.wet()) sum += s.surf, count += 1;
+        else if (s.kind == kBed) sum += s.bed, count += 1;
+      }
       return sum / count;
     };
 
-    const auto isRockWall = [&](u32 tid, i32 lx, i32 lz, float refSurf) -> bool {
-      if (lx < 0) {
-        tid = tiles[tid].near[1];
-        lx = LayeredFlow::kTileSide - 1;
-      } else if (lx >= LayeredFlow::kTileSide) {
-        tid = tiles[tid].near[0];
-        lx = 0;
-      }
-      if (tid == LayeredFlow::kNone) return false;
-      if (lz < 0) {
-        tid = tiles[tid].near[3];
-        lz = LayeredFlow::kTileSide - 1;
-      } else if (lz >= LayeredFlow::kTileSide) {
-        tid = tiles[tid].near[2];
-        lz = 0;
-      }
-      if (tid == LayeredFlow::kNone) return false;
-      const auto& v = tiles[tid];
-      const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
-      for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
-        const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
-        if (!(L.flags & LayeredFlow::kLayerValid)) continue;
-        if (L.floorY < refSurf + 0.05f && L.ceilY > refSurf - 0.25f) return false;
-      }
-      return true;
+    const auto skirtMask = [&](i32 tu, i32 tv, const Corner& q) -> u32 {
+      const u32 me = u32((1 - tv) * 2 + 1 - tu);
+      for (u32 i = 0; i < me; ++i)
+        if (q[i].drawn) return 0;
+      u32 mask = 0;
+      for (u32 j = 0; j < 4; ++j)
+        if (!q[j].wet() && q[j].kind >= kBank) mask |= 1u << j;
+      return mask;
     };
-
-    const auto edgePad = [&](u32 tid, i32 lx, i32 lz, u32 axis, i32 side, float surf) -> float {
-      const float wall = wallAt(tid, lx, lz, axis, side, surf);
-      if (wall >= 0.0f) return wall - 0.5f;
-      return isRockWall(tid, lx + (axis == 0 ? side : 0), lz + (axis == 1 ? side : 0), surf) ? 0.35f : 0.0f;
-    };
+    const auto shoreHeight = [](const Around& dry, float level) { return dry.kind == kBed ? dry.bed - 0.05f : level; };
 
     if (meshCache_.size() < tiles.size()) meshCache_.resize(tiles.size());
 
@@ -791,24 +827,6 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
       activeMeshes.push_back(&cached);
     }
 
-    // A layer's floor in a column that may sit across a +X/+Z tile edge (NaN
-    // with no tile there): where a lip curtain's water lands
-    // (layered_mesh.comp's curtain and kCurtainDrop).
-    constexpr float kCurtainDrop = 1.0f;
-    const auto floorAt = [&](u32 tid, i32 lx, i32 lz, u32 k) -> float {
-      if (lx >= LayeredFlow::kTileSide) {
-        tid = tiles[tid].near[0];
-        lx = 0;
-      }
-      if (tid == LayeredFlow::kNone) return std::numeric_limits<float>::quiet_NaN();
-      if (lz >= LayeredFlow::kTileSide) {
-        tid = tiles[tid].near[2];
-        lz = 0;
-      }
-      if (tid == LayeredFlow::kNone || k >= LayeredFlow::kMaxLayers) return std::numeric_limits<float>::quiet_NaN();
-      return (*tiles[tid].layers)[u32(lz * LayeredFlow::kTileSide + lx) * LayeredFlow::kMaxLayers + k].floorY;
-    };
-
     // Mesh all dirty wet tiles in parallel across CPU cores.
     parallelFor(dirtyJobs.size(), [&](size_t j) {
       const u32 tid = dirtyJobs[j].tid;
@@ -821,9 +839,9 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
       // own, so a flood carried 4x the vertices through meshing, the copy and
       // the upload. Each of the 17x17 corners keeps a short chain, one vertex
       // per water sheet through it (layered columns stack several), matched
-      // by height to the millimetre. Corners pushed into a rock wall, and
-      // drop curtains, keep vertices of their own: their positions are not the
-      // corner's. Normals are summed and normalised once the tile is done, so
+      // by height to the millimetre. Corners moved to a structure, shores
+      // and lips keep vertices of their own: their positions are not the
+      // corner's, or their normals. Normals are summed and normalised once the tile is done, so
       // shared corners shade smoothly.
       constexpr u32 kNoVertex = ~u32(0);
       constexpr u32 kCorners = 17 * 17;
@@ -856,8 +874,6 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
       };
 
       const float h = float(v.spacing);
-      const float ox = float(v.tx * LayeredFlow::kTileSide) * h;
-      const float oz = float(v.tz * LayeredFlow::kTileSide) * h;
 
       // Precompute 17x17 corner rays once per tile on planets (4x fewer cube projections).
       std::array<vec3, 17 * 17> cornerDatum{}, cornerUp{};
@@ -870,125 +886,125 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
       for (i32 lz = 0; lz < LayeredFlow::kTileSide; ++lz) {
         for (i32 lx = 0; lx < LayeredFlow::kTileSide; ++lx) {
           const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
-          const double area = double((*v.area)[c]);
           for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
-            const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
-            if (!(L.flags & LayeredFlow::kLayerValid) || (L.flags & LayeredFlow::kLayerBoundary)) continue;
-            const float d = float(double(L.waterQ) * kQuantum / area);
-            if (d < kVisDepth) continue;
-            const float surf = std::min(L.floorY + d, L.ceilY);
-            // Skip completely roofed full interior cells (water touches solid ceiling).
-            if ((L.flags & LayeredFlow::kLayerRoofed) && surf >= L.ceilY - 0.02f) continue;
+            const Sheet own = sheetOf(tid, c, k);
+            if (!own.wet() || ((*v.layers)[c * LayeredFlow::kMaxLayers + k].flags & LayeredFlow::kLayerBoundary)) continue;
+            Sheet near[4]; // -u, +u, -v, +v
+            float pad[4];  // to a structure, in columns
+            bool lip[4];
+            for (u32 i = 0; i < 4; ++i) {
+              const u32 axis = i >> 1;
+              const i32 side = i32(i & 1) * 2 - 1;
+              near[i] = beside(tid, lx, lz, axis, side, own);
+              const float wall = wallAt(tid, lx, lz, axis, side, own.surf);
+              pad[i] = wall >= 0 ? wall - 0.5f : 0.0f;
+              float bed;
+              lip[i] = !near[i].wet() && wall < 0 &&
+                       dryAt(tid, lx + (axis == 0 ? side : 0), lz + (axis == 1 ? side : 0), own, bed) == kFall;
+            }
+            if (!own.drawn && !lip[0] && !lip[1] && !lip[2] && !lip[3]) continue;
 
-            const float hC = surf;
-            const float eXm = beside(tid, lx, lz, 0, -1, hC), eXp = beside(tid, lx, lz, 0, 1, hC);
-            const float eZm = beside(tid, lx, lz, 1, -1, hC), eZp = beside(tid, lx, lz, 1, 1, hC);
-            const float y00 = cornerHeight(tid, lx, lz, -1, -1, hC, eXm, eZm);
-            const float y10 = cornerHeight(tid, lx, lz, 1, -1, hC, eXp, eZm);
-            const float y01 = cornerHeight(tid, lx, lz, -1, 1, hC, eXm, eZp);
-            const float y11 = cornerHeight(tid, lx, lz, 1, 1, hC, eXp, eZp);
-            const auto orOwn = [&](float e) { return e != kNone ? e : hC; };
-            const float hXm = orOwn(eXm), hXp = orOwn(eXp), hZm = orOwn(eZm), hZp = orOwn(eZp);
-
-            // Extrapolate water quad slightly (0.35 cells) into adjacent solid rock walls
-            // so the terrain depth buffer clips crisp, gap-free shorelines; end it
-            // at a structure.
-            const float padXm = edgePad(tid, lx, lz, 0, -1, hC);
-            const float padXp = edgePad(tid, lx, lz, 0, 1, hC);
-            const float padZm = edgePad(tid, lx, lz, 1, -1, hC);
-            const float padZp = edgePad(tid, lx, lz, 1, 1, hC);
-
-            vec3 p00, p10, p11, p01, n;
-            bool ccw = false;
-            if (!planet) {
-              const float x0 = ox + (float(lx) - padXm) * h, x1 = ox + (float(lx + 1) + padXp) * h;
-              const float z0 = oz + (float(lz) - padZm) * h, z1 = oz + (float(lz + 1) + padZp) * h;
-              p00 = vec3(x0, y00, z0);
-              p10 = vec3(x1, y10, z0);
-              p11 = vec3(x1, y11, z1);
-              p01 = vec3(x0, y01, z1);
-              n = hlslpp::normalize(vec3((hXm - hXp) / (2.0f * h), 1.0f, (hZm - hZp) / (2.0f * h)));
-              ccw = false; // flat (0,3,2),(0,2,1) has +Y normal
-            } else {
-              if (padXm == 0.0f && padXp == 0.0f && padZm == 0.0f && padZp == 0.0f) {
-                const u32 i00 = u32(lz * 17 + lx);
-                const u32 i10 = u32(lz * 17 + lx + 1);
-                const u32 i11 = u32((lz + 1) * 17 + lx + 1);
-                const u32 i01 = u32((lz + 1) * 17 + lx);
-                p00 = cornerDatum[i00] + cornerUp[i00] * y00;
-                p10 = cornerDatum[i10] + cornerUp[i10] * y10;
-                p11 = cornerDatum[i11] + cornerUp[i11] * y11;
-                p01 = cornerDatum[i01] + cornerUp[i01] * y01;
+            // Around the quad: (0,0), (1,0), (1,1), (0,1).
+            static constexpr i32 kCorner[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+            const vec3 upDir = planet ? cornerUp[lz * 17 + lx] : vec3(0, 1, 0);
+            const auto at = [&](double u, double w, float y) { return swe_->worldPos(v.key, u, w, double(y)); };
+            const auto quad = [&](const std::array<u32, 4>& id, bool ccw, bool turn) {
+              const u32 o = turn ? 1 : 0, a = id[o], b = id[o + 1], c = id[o + 2], d = id[(o + 3) & 3];
+              if (ccw) cached.indices.insert(cached.indices.end(), {a, b, c, a, c, d});
+              else cached.indices.insert(cached.indices.end(), {a, d, c, a, c, b});
+            };
+            const auto cutAcross = [](float y0, float y1, float y2, float y3) {
+              return std::abs(y1 - y3) < std::abs(y0 - y2) - 1e-3f;
+            };
+            Corner q4[4];
+            float y[4];
+            vec3 p[4];
+            for (u32 i = 0; i < 4; ++i) {
+              const i32 cu = kCorner[i][0], cv = kCorner[i][1];
+              q4[i] = cornerSheets(tid, lx, lz, cu, cv, own, near[cu], near[2 + cv]);
+              y[i] = cornerHeight(q4[i]);
+              const float pu = float(2 * cu - 1) * pad[cu], pv = float(2 * cv - 1) * pad[2 + cv];
+              const u32 ci = u32((lz + cv) * 17 + lx + cu);
+              if (planet && pu == 0 && pv == 0) p[i] = cornerDatum[ci] + cornerUp[ci] * y[i];
+              else p[i] = at(double(lx + cu) + double(pu), double(lz + cv) + double(pv), y[i]);
+            }
+            if (own.drawn) {
+              vec3 n = hlslpp::cross(p[1] - p[0], p[3] - p[0]);
+              const bool ccw = float(hlslpp::dot(n, upDir)) >= 0.0f;
+              if (!planet) {
+                const auto orOwn = [&](const Sheet& e) { return e.wet() ? e.surf : own.surf; };
+                n = hlslpp::normalize(vec3((orOwn(near[0]) - orOwn(near[1])) / (2.0f * h), 1.0f,
+                                           (orOwn(near[2]) - orOwn(near[3])) / (2.0f * h)));
               } else {
-                const double ux0 = double(lx) - double(padXm), ux1 = double(lx + 1) + double(padXp);
-                const double uz0 = double(lz) - double(padZm), uz1 = double(lz + 1) + double(padZp);
-                p00 = swe_->worldPos(v.key, ux0, uz0, double(y00));
-                p10 = swe_->worldPos(v.key, ux1, uz0, double(y10));
-                p11 = swe_->worldPos(v.key, ux1, uz1, double(y11));
-                p01 = swe_->worldPos(v.key, ux0, uz1, double(y01));
+                if (!ccw) n = -n;
+                const float len = float(hlslpp::length(n));
+                n = len > 1e-6f ? n / len : upDir;
               }
-              const vec3& upDir = cornerUp[lz * 17 + lx];
-              vec3 gN = hlslpp::cross(p10 - p00, p01 - p00);
-              const float gDot = float(hlslpp::dot(gN, upDir));
-              ccw = gDot >= 0.0f;
-              if (!ccw) gN = -gN;
-              const float gLen = float(hlslpp::length(gN));
-              n = gLen > 1e-6f ? gN / gLen : upDir;
+              std::array<u32, 4> id;
+              for (u32 i = 0; i < 4; ++i) {
+                const i32 cu = kCorner[i][0], cv = kCorner[i][1];
+                id[i] = pad[cu] != 0 || pad[2 + cv] != 0 ? newVertex(p[i], n)
+                                                         : cornerVertex(u32((lz + cv) * 17 + lx + cu), y[i], p[i], n);
+              }
+              quad(id, ccw, cutAcross(y[0], y[1], y[2], y[3]));
+
+              // The shores around its corners.
+              for (u32 i = 0; i < 4; ++i) {
+                const i32 tu = kCorner[i][0], tv = kCorner[i][1];
+                const Corner& q = q4[i];
+                const u32 mask = skirtMask(tu, tv, q);
+                const u32 me = u32((1 - tv) * 2 + 1 - tu);
+                for (u32 j = 0; j < 4; ++j) {
+                  if (!((mask >> j) & 1u)) continue;
+                  const float hN = shoreHeight(q[j], y[i]);
+                  const double ou = double(j & 1) - 0.5, ov = double(j >> 1) - 0.5;
+                  float hE[2];
+                  for (u32 e = 0; e < 2; ++e) {
+                    const u32 a = j ^ (1u << e);
+                    if (q[a].wet()) {
+                      const i32 ax = lx + tu - 1 + i32(a & 1), az = lz + tv - 1 + i32(a >> 1);
+                      i32 fu = 1 - i32(a & 1), fv = 1 - i32(a >> 1);
+                      if (e == 0) fv = 1 - fv;
+                      else fu = 1 - fu;
+                      hE[e] = 0.5f * (y[i] + cornerHeight(cornerSheets(tid, ax, az, fu, fv, q[a],
+                                                                      beside(tid, ax, az, 0, 2 * fu - 1, q[a]),
+                                                                      beside(tid, ax, az, 1, 2 * fv - 1, q[a]))));
+                    } else {
+                      hE[e] = 0.5f * (hN + (q[a].kind >= kBank ? shoreHeight(q[a], y[i]) : hN));
+                    }
+                  }
+                  const double su = j == (me ^ 2) ? double(float(2 * tu - 1) * pad[tu]) : 0.0;
+                  const double sv = j == (me ^ 1) ? double(float(2 * tv - 1) * pad[2 + tv]) : 0.0;
+                  const double cu = double(lx + tu), cv = double(lz + tv);
+                  const vec3 w[4] = {at(cu + su, cv + sv, y[i]), at(cu + su, cv + ov, hE[0]), at(cu + ou, cv + ov, hN),
+                                     at(cu + ou, cv + sv, hE[1])};
+                  vec3 nn = hlslpp::cross(w[2] - w[0], w[3] - w[1]);
+                  const bool wound = float(hlslpp::dot(nn, upDir)) >= 0.0f;
+                  if (!wound) nn = -nn;
+                  const float len = float(hlslpp::length(nn));
+                  nn = len > 1e-9f ? nn / len : upDir;
+                  quad({newVertex(w[0], nn), newVertex(w[1], nn), newVertex(w[2], nn), newVertex(w[3], nn)}, wound,
+                       cutAcross(y[i], hE[0], hN, hE[1]));
+                }
+              }
             }
 
-            const u32 c00 = u32(lz * 17 + lx), c10 = u32(lz * 17 + lx + 1);
-            const u32 c11 = u32((lz + 1) * 17 + lx + 1), c01 = u32((lz + 1) * 17 + lx);
-            const u32 v00 = (padXm != 0.0f || padZm != 0.0f) ? newVertex(p00, n) : cornerVertex(c00, y00, p00, n);
-            const u32 v10 = (padXp != 0.0f || padZm != 0.0f) ? newVertex(p10, n) : cornerVertex(c10, y10, p10, n);
-            const u32 v11 = (padXp != 0.0f || padZp != 0.0f) ? newVertex(p11, n) : cornerVertex(c11, y11, p11, n);
-            const u32 v01 = (padXm != 0.0f || padZp != 0.0f) ? newVertex(p01, n) : cornerVertex(c01, y01, p01, n);
-            if (ccw) {
-              cached.indices.insert(cached.indices.end(), {v00, v10, v11, v00, v11, v01});
-            } else {
-              cached.indices.insert(cached.indices.end(), {v00, v01, v11, v00, v11, v10});
-            }
-          }
-
-          // The front of the sheet going over a drop's lip, facing the
-          // lower side: layered_mesh.comp's curtain.
-          for (u32 axis = 0; axis < 2; ++axis) {
-            const auto* ps = &(*v.portals)[(axis * LayeredFlow::kTileCols + c) * LayeredFlow::kMaxPortals];
-            for (u32 p = 0; p < LayeredFlow::kMaxPortals; ++p) {
-              const auto& P = ps[p];
-              if (!(P.flags & LayeredFlow::kPortalValid) || std::abs(P.fluxQ) < 1e-3f) continue;
-              const bool toB = P.fluxQ > 0.0f;
-              const float below = toB ? floorAt(tid, lx + (axis == 0 ? 1 : 0), lz + (axis == 1 ? 1 : 0), P.layerB)
-                                      : floorAt(tid, lx, lz, P.layerA);
-              if (!(below < P.sillY - kCurtainDrop)) continue;
-              const float qw = std::abs(P.fluxQ) / std::max(h, 1e-3f);
-              const float sheet = std::cbrt(qw * qw / 9.81f);
-              const float y0 = P.sillY;
-              const float y1 = std::min(P.lintelY, y0 + std::min(sheet, 2.0f));
-              if (y1 <= y0 + 0.02f) continue;
-
-              vec3 q0, q1, q2, q3;
-              if (axis == 0) {
-                q0 = swe_->worldPos(v.key, double(lx + 1), double(lz), double(y0));
-                q1 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y0));
-                q2 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y1));
-                q3 = swe_->worldPos(v.key, double(lx + 1), double(lz), double(y1));
-              } else {
-                q0 = swe_->worldPos(v.key, double(lx), double(lz + 1), double(y0));
-                q1 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y0));
-                q2 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y1));
-                q3 = swe_->worldPos(v.key, double(lx), double(lz + 1), double(y1));
-              }
-              vec3 n = hlslpp::cross(q1 - q0, q2 - q0);
-              const float nLen = float(hlslpp::length(n));
-              n = nLen > 1e-6f ? n / nLen : vec3(0.0f, 1.0f, 0.0f);
-              // The quad's own normal points back into this column on an X
-              // face and into the neighbour on a Z face; turn it (winding
-              // too) to the lower side.
-              const bool flip = (axis == 0) == toB;
-              if (flip) n = -n;
-              const u32 a = newVertex(q0, n), b = newVertex(q1, n), c = newVertex(q2, n), d = newVertex(q3, n);
-              if (flip) cached.indices.insert(cached.indices.end(), {a, d, c, a, c, b});
-              else cached.indices.insert(cached.indices.end(), {a, b, c, a, c, d});
+            // The lips, where it hangs over open air.
+            static constexpr u32 kEdge[4][2] = {{0, 3}, {1, 2}, {0, 1}, {3, 2}};
+            for (u32 i = 0; i < 4; ++i) {
+              if (!lip[i]) continue;
+              const u32 a = kEdge[i][0], b = kEdge[i][1];
+              const float ya = std::max(own.drawn ? y[a] : own.surf, own.bed), yb = std::max(own.drawn ? y[b] : own.surf, own.bed);
+              const double ua = double(lx + kCorner[a][0]), va = double(lz + kCorner[a][1]);
+              const double ub = double(lx + kCorner[b][0]), vb = double(lz + kCorner[b][1]);
+              const vec3 w[4] = {at(ua, va, own.bed), at(ub, vb, own.bed), at(ub, vb, yb), at(ua, va, ya)};
+              vec3 nn = hlslpp::cross(w[1] - w[0], w[2] + w[3] - w[0] - w[1]);
+              const bool flip =
+                  float(hlslpp::dot(nn, (w[0] + w[1]) * 0.5f - at(double(lx) + 0.5, double(lz) + 0.5, own.bed))) < 0.0f;
+              if (flip) nn = -nn;
+              const float len = float(hlslpp::length(nn));
+              nn = len > 1e-9f ? nn / len : upDir;
+              quad({newVertex(w[0], nn), newVertex(w[1], nn), newVertex(w[2], nn), newVertex(w[3], nn)}, !flip, false);
             }
           }
         }

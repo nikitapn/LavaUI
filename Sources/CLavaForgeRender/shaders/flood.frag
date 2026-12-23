@@ -47,6 +47,12 @@ vec4 streakShade(vec3 hit, vec3 N, vec3 V, float body, float ambientScale) {
   return vec4(hdrEncode(col) * alpha, alpha); // premultiplied, as waterShadeNormal
 }
 
+// A visible face's normal, no further from the eye than edge-on.
+vec3 turned(vec3 n, vec3 d) {
+  float away = dot(n, d) + 0.05;
+  return away > 0.0 ? normalize(n - d * away) : n;
+}
+
 void main() {
   // The planet's frame, with or without a sea (LFOcean::no_sea), or a flat
   // volume's (LFOcean::flat).
@@ -63,8 +69,10 @@ void main() {
   // the water it is the surface seen from below; from outside, it is seen
   // through the water, which the ground behind already carries
   // (voxel_body.glsl's floodPath), and drawing it would darken the water
-  // twice.
-  bool below = dot(d, facing) > 0.0;
+  // twice. The triangle's own side, not its normals': those are shared along
+  // the sheet, and on a sharp crest they turned faces in plain view away,
+  // which left dark notches in it.
+  bool below = !gl_FrontFacing;
   // A streak faces the eye it was built for, a step ago: either side is it.
   bool streak = vUv.y > 0.5;
   if (below && !streak && !(floodOn() && floodAt(floodEye.xyz) > 0.5)) discard;
@@ -87,12 +95,13 @@ void main() {
     float across = 2.0 * (vUv.y - 1.5);
     float body = 1.0 - across * across;
     if (body <= 0.0) discard;
-    if (below) facing = -facing;
+    if (dot(d, facing) > 0.0) facing = -facing;
     gl_FragDepth = max(gl_FragCoord.z - 3.0 / 16777216.0, 0.0);
     outColor = streakShade(hit, facing, -d, body, max(pc.eye.w, 0.0));
     return;
   }
   facing = normalize(mix(oceanUp(q), facing, shore));
+  if (!below) facing = turned(facing, d);
   // As the lakes': three depth steps toward the eye so the floor under a
   // thin sheet does not z-fight it.
   gl_FragDepth = max(gl_FragCoord.z - 3.0 / 16777216.0, 0.0);
@@ -120,7 +129,7 @@ void main() {
   vec4 ripples = streamRipples(vLocal, velocity, normal, footprint / oceanMap.w, 0.2);
   float depth = floodMapColumn(vLocal);
   ripples.w *= smoothstep(0.05, 0.25, depth); // a film on the banks does not foam
-  vec3 N = normalize(oceanWorldOffset(ripples.xyz));
+  vec3 N = turned(normalize(oceanWorldOffset(ripples.xyz)), d);
   vec4 stream = waterShadeNormal(hit, q, N, d, false, ambient);
   stream = streamBody(stream, q, d, depth, ambient);
   stream = streamFoam(stream, ripples.w, hit, N, ambient);

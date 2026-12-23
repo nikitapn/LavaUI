@@ -1086,7 +1086,7 @@ TEST(CmsHybridWater, GpuMeshCarriesTheWatersVelocity) {
     size_t moving = 0, outward = 0, open = 0, sheets = 0;
     float fastest = 0.0f;
     for (const auto& v : verts) {
-      if (v.uv[1] > -50.0f) continue; // a streak or a curtain
+      if (v.uv[1] > -50.0f) continue; // a streak or a lip
       ++sheets;
       const bool sky = v.uv[1] < -200.0f;
       open += sky;
@@ -1182,6 +1182,101 @@ TEST(CmsHybridWater, SteepWaterIsOneSheet) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// The surface has no holes where water stands: over every point the ground is
+// tinted at as under water there is a surface, up a wave's front, along a shore
+// askew to the columns and wherever neighbouring columns differ by more than
+// any slope. And none of it stands upright under the water, as the lips of
+// falls did all over a pool's steep bed.
+TEST(CmsHybridWater, TheSurfaceCoversTheWaterAndNothingStandsInIt) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  struct Case {
+    const char* name;
+    std::function<float(const vec3&)> ground;
+    std::function<void(HybridWater&)> pour;
+    int ticks;
+  };
+  // A steep-sided bowl, and level ground a tall block of water is let go on.
+  const auto bowl = [](const vec3& p) {
+    const float r = std::hypot(float(p.x) - 24.0f, float(p.z) - 24.0f);
+    return (float(p.y) - std::min(1.6f * std::max(r - 4.0f, 0.0f), 24.0f)) * 0.5f;
+  };
+  const Case cases[] = {
+      {"bowl", bowl, [](HybridWater& w) { w.fillBox({12, 0, 12}, {30, 20, 36}); }, 12},
+      {"wave", [](const vec3& p) { return float(p.y) - 0.15f * (float(p.x) + 0.6f * float(p.z)) * 0.5f; },
+       [](HybridWater& w) {
+         for (int i = 0; i < 12; ++i) w.fillBox({14.0 + i, 0, 26.0 - i}, {22.0 + i, 14, 34.0 - i});
+       }, 6},
+  };
+  for (const Case& c : cases) {
+    HybridWater::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -4.0;
+    s.scanMaxY = 40.0;
+    s.meshLodNear = 0.0f;
+    HybridWater hw(c.ground, s, &test::headless().ctx);
+    c.pour(hw);
+    hw.advance(c.ticks);
+    auto draw = hw.buildDraw(vec3(24, 10, 24), VK_QUEUE_FAMILY_IGNORED);
+    ASSERT_TRUE(draw);
+    std::vector<SurfaceVertex> gv, cv;
+    std::vector<u32> gi, ci;
+    std::vector<u8> grid;
+    hw.gpuSwe()->readDraw(*draw, gv, gi, grid);
+    hw.buildSurfaceInto(cv, ci, nullptr);
+    const MapReader map(draw->grid, grid);
+    const auto check = [&](const std::vector<SurfaceVertex>& v, const std::vector<u32>& idx, const char* path) {
+      // The surface's heights over a grid of points, from its triangles.
+      constexpr int kN = 192; // 0.25 m
+      std::vector<float> top(size_t(kN) * kN, -1e30f);
+      size_t upright = 0;
+      const auto each = [&](const float* a, const float* b, const float* p, auto&& fn) {
+        const float det = (b[0] - a[0]) * (p[2] - a[2]) - (p[0] - a[0]) * (b[2] - a[2]);
+        if (std::abs(det) < 1e-7f) return;
+        const int x0 = std::max(0, int(std::min({a[0], b[0], p[0]}) * 4 - 1)), x1 = std::min(kN - 1, int(std::max({a[0], b[0], p[0]}) * 4 + 1));
+        const int z0 = std::max(0, int(std::min({a[2], b[2], p[2]}) * 4 - 1)), z1 = std::min(kN - 1, int(std::max({a[2], b[2], p[2]}) * 4 + 1));
+        for (int z = z0; z <= z1; ++z)
+          for (int x = x0; x <= x1; ++x) {
+            const float px = (float(x) + 0.37f) / 4, pz = (float(z) + 0.41f) / 4;
+            const float u = ((px - a[0]) * (p[2] - a[2]) - (p[0] - a[0]) * (pz - a[2])) / det;
+            const float w = ((b[0] - a[0]) * (pz - a[2]) - (px - a[0]) * (b[2] - a[2])) / det;
+            if (u >= -1e-4f && w >= -1e-4f && u + w <= 1.0002f) fn(size_t(z) * kN + x, a[1] + u * (b[1] - a[1]) + w * (p[1] - a[1]));
+          }
+      };
+      for (size_t t = 0; t + 2 < idx.size(); t += 3)
+        each(v[idx[t]].position, v[idx[t + 1]].position, v[idx[t + 2]].position,
+             [&](size_t at, float y) { top[at] = std::max(top[at], y); });
+      for (size_t t = 0; t + 2 < idx.size(); t += 3) {
+        const auto& a = v[idx[t]];
+        if (std::abs(a.normal[1]) > 1e-3f || a.uv[1] > 0.5f) continue;
+        const float x = (a.position[0] + v[idx[t + 1]].position[0] + v[idx[t + 2]].position[0]) / 3 + 0.05f * a.normal[0];
+        const float z = (a.position[2] + v[idx[t + 1]].position[2] + v[idx[t + 2]].position[2]) / 3 + 0.05f * a.normal[2];
+        const float y = std::max({a.position[1], v[idx[t + 1]].position[1], v[idx[t + 2]].position[1]});
+        const int gx = int(x * 4), gz = int(z * 4);
+        if (gx >= 0 && gz >= 0 && gx < kN && gz < kN && top[size_t(gz) * kN + gx] > y + 0.2f) ++upright;
+      }
+      size_t wet = 0, bare = 0;
+      for (int z = 0; z < kN; ++z)
+        for (int x = 0; x < kN; ++x) {
+          const float px = (float(x) + 0.37f) / 4, pz = (float(z) + 0.41f) / 4;
+          float lo = -4, hi = 40; // the ground there
+          for (int i = 0; i < 24; ++i) (c.ground(vec3(px, 0.5f * (lo + hi), pz)) < 0 ? lo : hi) = 0.5f * (lo + hi);
+          if (map.depth(vec3(px, hi + 0.01f, pz)) < 0.25) continue;
+          ++wet;
+          bare += top[size_t(z) * kN + x] < hi - 0.25f;
+        }
+      std::printf("[cover] %s, %s: %zu of %zu points under water have no surface over them; %zu upright triangles in it\n", c.name,
+                  path, bare, wet, upright);
+      EXPECT_GT(wet, 2000u) << c.name << path;
+      EXPECT_LE(bare, wet / 200) << c.name << path;
+      EXPECT_EQ(upright, 0u) << c.name << path;
+    };
+    check(gv, gi, "GPU");
+    check(cv, ci, "CPU");
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 // Water pouring off a 6 m cliff: the fall is the splash particles', each
 // drawn as a streak facing the eye, since a stream thinner than the splash
 // grid's cells never shows in its surface. The lip keeps only the front of
@@ -1218,10 +1313,10 @@ TEST(CmsHybridWater, WaterGoingOverACliffFallsAsStreaks) {
       const bool outside = p.x < 8.0f || p.x > 24.0f || p.z < 8.0f || p.z > 24.0f;
       falling += outside && p.y > 0.0f && p.y < 7.5f;
     } else if (std::abs(float(n.y)) < 0.1f) {
-      lipTop = std::max(lipTop, float(p.y)); // a lip curtain
+      lipTop = std::max(lipTop, float(p.y)); // a lip
     }
   }
-  std::printf("[streaks] %zu particles: %zu streak vertices, %zu facing the eye, %zu over the drop; lip curtains "
+  std::printf("[streaks] %zu particles: %zu streak vertices, %zu facing the eye, %zu over the drop; lips "
               "reach %.2f m\n",
               size_t(hw.stats().mpmParticles), streakVerts, facing, falling, lipTop);
   ASSERT_GT(streakVerts, 0u);
