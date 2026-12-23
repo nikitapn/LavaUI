@@ -4,9 +4,9 @@ import XCTest
 /// A walker on box floors and steps, at the origin and on the side of a
 /// planet, where up is a slant and floats alone are a millimetre coarse.
 final class WalkerTests: XCTestCase {
-    private typealias V = SIMD3<Double>
+    typealias V = SIMD3<Double>
 
-    private final class Place {
+    final class Place {
         let physics = lf_physics_create()!
         var meshes: [OpaquePointer] = []
         let origin: V, up: V, along: V, side: V
@@ -42,7 +42,57 @@ final class WalkerTests: XCTestCase {
             let indices = quads.flatMap { [$0[0], $0[1], $0[2], $0[0], $0[2], $0[3]] }
             let mesh = lf_physics_mesh_create(xyz, 12, 8, indices, UInt32(indices.count))!
             meshes.append(mesh)
-            _ = lf_physics_add(physics, mesh, [origin.x, origin.y, origin.z], rotation)
+            fixed.append(lf_physics_add(physics, mesh, [origin.x, origin.y, origin.z], rotation))
+        }
+
+        var fixed: [UInt64] = []
+        var loose: [UInt64] = []
+        /// Held up by hand, and where.
+        var held: (body: UInt64, at: V)?
+
+        /// A crate of `side` metres about its middle.
+        @discardableResult
+        func crate(_ x: Double, _ y: Double, _ z: Double, side a: Float = 0.6, tall: Float? = nil, density: Float = 250) -> UInt64 {
+            let h = a / 2, t = (tall ?? a) / 2
+            var xyz: [Float] = []
+            for i in 0..<8 { xyz += [i & 1 == 0 ? -h : h, i & 2 == 0 ? -t : t, i & 4 == 0 ? -h : h] }
+            let p = world(x, y, z)
+            loose.append(lf_loose_add(physics, xyz, [8], 1, density, [p.x, p.y, p.z], rotation, 1))
+            return loose.last!
+        }
+
+        func step() {
+            let down = f(up * -9.81)
+            let pulls = loose.map { id in
+                var pull = LFPull()
+                pull.body = id
+                pull.gravity = down
+                if let water {
+                    let p = world(0, water, 0)
+                    (pull.wet, pull.surface, pull.flow) = (1, (p.x, p.y, p.z), f(along * current))
+                }
+                if let held, held.body == id {
+                    pull.carried = 1
+                    pull.hands = (held.at.x, held.at.y, held.at.z)
+                    pull.turn = (rotation[0], rotation[1], rotation[2], rotation[3])
+                }
+                return pull
+            }
+            lf_physics_step(physics, pulls, UInt32(pulls.count), 1 / 60)
+        }
+
+        func run(_ seconds: Double) { for _ in 0..<Int(seconds * 60) { step() } }
+
+        func state(_ id: UInt64) -> LFLoose {
+            var out = LFLoose()
+            XCTAssertEqual(lf_loose_get(physics, id, &out), 1)
+            return out
+        }
+
+        /// Where a crate's middle is, in the place's own axes.
+        func at(_ id: UInt64) -> V {
+            let s = state(id), d = V(s.middle.0, s.middle.1, s.middle.2) - origin
+            return V((d * side).sum(), (d * up).sum(), (d * along).sum())
         }
 
         func stand(_ x: Double, _ y: Double, _ z: Double) {
@@ -63,10 +113,11 @@ final class WalkerTests: XCTestCase {
                                           depth: Float((water ?? -1e6) - at.y), flow: f(along * current),
                                           rise: rise ? 1 : 0, sink: sink ? 1 : 0)
                 lf_walker_step(physics, &walker, &input, 1 / 60)
+                if !loose.isEmpty { step() }
             }
         }
 
-        private func f(_ v: V) -> (Float, Float, Float) { (Float(v.x), Float(v.y), Float(v.z)) }
+        func f(_ v: V) -> (Float, Float, Float) { (Float(v.x), Float(v.y), Float(v.z)) }
 
         /// Where it is, in the place's own axes.
         var at: V {

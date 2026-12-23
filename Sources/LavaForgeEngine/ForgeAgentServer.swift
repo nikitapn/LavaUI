@@ -494,13 +494,19 @@ extension Engine {
             return ["ok": true, "label": label]
 
         case "walk":
-            // {active}, {keys: FlyKeys' mask}, {look: [dx, dy]}, all optional;
+            // {active}, {keys: FlyKeys' mask}, {look: [dx, dy]}, {aim: the
+            // pointer is held}, {button: 0 left, 1 right: a click}, all optional;
             // answers where the walker is.
             if let active = params["active"] as? Bool {
                 do { try setWalking(active) } catch { return ["ok": false, "error": "\(error)"] }
             }
             if let keys = params["keys"] as? Int { setFlyKeys(UInt16(truncatingIfNeeded: keys)) }
             if let look = params["look"] as? [Double], look.count == 2 { turnWalk(dx: Float(look[0]), dy: Float(look[1])) }
+            if let aim = params["aim"] as? Bool { setWalkPointer(aim) }
+            if let button = params["button"] as? Int {
+                walkButton(UInt8(clamping: button), pressed: true)
+                walkButton(UInt8(clamping: button), pressed: false)
+            }
             guard let walk else { return ["ok": true, "walking": false] }
             let p = walk.position, v = walk.velocity
             return ["ok": true, "walking": true, "position": [p.x, p.y, p.z], "speed": Double(v.length),
@@ -508,7 +514,8 @@ extension Engine {
                     "heading": [Double(walk.heading.x), Double(walk.heading.y), Double(walk.heading.z)],
                     "on_ground": walk.walker.on_ground != 0, "swimming": walk.swimming, "depth": Double(walk.depth),
                     "flow": [Double(walk.flow.x), Double(walk.flow.y), Double(walk.flow.z)], "camera_distance": Double(walk.room),
-                    "blocks": walk.blocks.count, "pieces": walk.pieces.count, "nodes": walk.nodes.count]
+                    "blocks": walk.solid.blocks.count, "pieces": walk.solid.pieces.count, "nodes": walk.solid.nodes.count,
+                    "aim": Int(walk.aimed?.rawValue ?? 0), "carrying": Int(walk.hold?.node ?? -1), "standing_on_loose": walk.walker.standing != 0]
 
         case "frame_selected":
             guard scene[selected] != nil else { return ["ok": false, "error": "nothing selected"] }
@@ -575,8 +582,8 @@ extension Engine {
 
         case "add_node":
             let rawKind = (params["kind"] as? Int) ?? 1
-            guard (0...6).contains(rawKind) else {
-                return ["ok": false, "error": "kind \(rawKind) is not 0 group … 6 light"]
+            guard (0...6).contains(rawKind) || rawKind == 8 else {
+                return ["ok": false, "error": "kind \(rawKind) is not 0 group … 6 light, 8 crate"]
             }
             let kind = UInt8(rawKind)
             let parent = Int32((params["parent"] as? Int) ?? -1)
@@ -590,6 +597,17 @@ extension Engine {
                 return id
             }
             return ["ok": true, "id": newId]
+
+        // {node, density: kg/m3, 0 for fixed}, both optional: answers with what
+        // is loose, where it is and whether it moves.
+        case "set_loose":
+            if let id = params["node"] as? Int {
+                setLoose(node: Int32(id), density: (params["density"] as? NSNumber)?.floatValue ?? LooseBody().density)
+            }
+            return ["ok": true, "loose": (solid?.loose ?? [:]).sorted { $0.key < $1.key }.map { id, t in
+                ["node": Int(id), "middle": [t.middle.x, t.middle.y, t.middle.z], "awake": t.awake, "mass": Double(t.mass),
+                 "near": t.body != 0, "lost": t.lost, "depth": t.depth.isFinite ? Double(t.depth) : -1] as [String: Any]
+            }]
 
         case "delete_node":
             guard let id = params["node"] as? Int else {
@@ -618,7 +636,8 @@ extension Engine {
                   let existing = authored[Int32(id)] else {
                 return ["ok": false, "error": "unknown node"]
             }
-            var t = existing.transform
+            // What is loose is moved from where it lies.
+            var t = existing.loose != nil ? scene[Int32(id)]?.transform ?? existing.transform : existing.transform
             if let p = floatArray(params["position"], count: 3) {
                 t.position = Vec3(p[0], p[1], p[2])
             }

@@ -355,11 +355,12 @@ float lf_cms_spring_radius(float flow);
 /// water lf_cms_flood_grid sends.
 int32_t lf_cms_flood_step(LFCmsFlood *flood, uint32_t ticks, float focus_x, float focus_y,
                           float focus_z);
-/// Somebody stands at `pos` (the volume's frame; NULL: nobody any more): each
-/// step from the next one copies the water around them. A hybrid flood only.
+/// Somebody or something is at each of `count` points (the volume's frame; 0:
+/// nobody any more): each step from the next one copies the water around
+/// them. A hybrid flood only.
 /// 1 when the copy no longer reaches far enough and the flood rests: ask for
 /// a step of 0 ticks. A flood that was paged out left a copy of everything.
-int32_t lf_cms_flood_watch(LFCmsFlood *flood, const float pos[3]);
+int32_t lf_cms_flood_watch(LFCmsFlood *flood, const float *points, uint32_t count);
 /// The flood's water at `pos` in the last copy: 1 water, 0 the flood's own
 /// ground but dry, -1 none of its ground: ask the lakes and rivers.
 /// Never waits.

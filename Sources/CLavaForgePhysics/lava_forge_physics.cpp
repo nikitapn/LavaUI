@@ -4,6 +4,7 @@
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 #include "box3d/box3d.h"
@@ -11,9 +12,26 @@
 
 static_assert(sizeof(b3Pos) == 3 * sizeof(double), "Box3D must be built for large worlds");
 
+// What is carried has this category instead, for the walker and his camera to
+// look through.
+constexpr uint64_t kCarried = 1ull << 62;
+
 struct LFPhysics {
   b3WorldId world;
+  struct Loose {
+    // The box round it in its own space, for how deep it is in water.
+    b3Vec3 middle, half;
+    float volume;
+    bool carried = false;
+  };
+  std::unordered_map<uint64_t, Loose> loose{};
 };
+
+static b3QueryFilter notCarried() {
+  b3QueryFilter filter = b3DefaultQueryFilter();
+  filter.maskBits &= ~kCarried;
+  return filter;
+}
 
 struct LFPhysicsMesh {
   b3MeshData* data;
@@ -91,14 +109,172 @@ void lf_physics_move(LFPhysics*, uint64_t body, const double position[3], const 
   if (b3Body_IsValid(id)) b3Body_SetTransform(id, pos(position), quat(rotation));
 }
 
-void lf_physics_remove(LFPhysics*, uint64_t body) {
+void lf_physics_remove(LFPhysics* physics, uint64_t body) {
   const b3BodyId id = b3LoadBodyId(body);
+  physics->loose.erase(body);
   if (b3Body_IsValid(id)) b3DestroyBody(id);
 }
 
 float lf_physics_ray(LFPhysics* physics, const double origin[3], const float ray[3]) {
-  const b3RayResult r = b3World_CastRayClosest(physics->world, pos(origin), vec(ray), b3DefaultQueryFilter());
+  return lf_physics_ray_loose(physics, origin, ray, nullptr);
+}
+
+float lf_physics_ray_loose(LFPhysics* physics, const double origin[3], const float ray[3], uint64_t* body) {
+  const b3RayResult r = b3World_CastRayClosest(physics->world, pos(origin), vec(ray), notCarried());
+  if (body) {
+    *body = 0;
+    if (r.hit) {
+      const b3BodyId id = b3Shape_GetBody(r.shapeId);
+      if (b3Body_GetType(id) == b3_dynamicBody) *body = b3StoreBodyId(id);
+    }
+  }
   return r.hit ? r.fraction : 1.0f;
+}
+
+uint64_t lf_loose_add(LFPhysics* physics, const float* xyz, const uint32_t* counts, uint32_t hulls, float density,
+                      const double position[3], const float rotation[4], uint32_t awake) {
+  std::vector<b3HullData*> made;
+  b3Vec3 lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+  for (uint32_t h = 0; h < hulls; xyz += size_t(counts[h]) * 3, ++h) {
+    std::vector<b3Vec3> points(counts[h]);
+    for (uint32_t i = 0; i < counts[h]; ++i) points[i] = {xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]};
+    b3HullData* hull = points.size() < 4 ? nullptr : b3CreateHull(points.data(), int(points.size()), 32);
+    if (!hull) continue;
+    made.push_back(hull);
+    for (const b3Vec3& p : points) lo = b3Min(lo, p), hi = b3Max(hi, p);
+  }
+  if (made.empty()) return 0;
+  b3BodyDef def = b3DefaultBodyDef();
+  def.type = b3_dynamicBody;
+  def.position = pos(position);
+  def.rotation = quat(rotation);
+  def.isAwake = awake != 0;
+  def.angularDamping = 0.1f;
+  const b3BodyId body = b3CreateBody(physics->world, &def);
+  b3ShapeDef shape = b3DefaultShapeDef();
+  shape.density = density;
+  shape.baseMaterial.friction = 0.6f;
+  shape.baseMaterial.restitution = 0.1f;
+  for (b3HullData* hull : made) {
+    b3CreateHullShape(body, &shape, hull);
+    b3DestroyHull(hull);
+  }
+  const uint64_t id = b3StoreBodyId(body);
+  physics->loose[id] = {b3MulSV(0.5f, b3Add(lo, hi)), b3MulSV(0.5f, b3Sub(hi, lo)), b3Body_GetMass(body) / density};
+  return id;
+}
+
+void lf_loose_place(LFPhysics*, uint64_t body, const double position[3], const float rotation[4]) {
+  const b3BodyId id = b3LoadBodyId(body);
+  if (!b3Body_IsValid(id)) return;
+  b3Body_SetTransform(id, pos(position), quat(rotation));
+  b3Body_SetAwake(id, true);
+  b3Body_SetLinearVelocity(id, b3Vec3_zero);
+  b3Body_SetAngularVelocity(id, b3Vec3_zero);
+}
+
+void lf_loose_set_velocity(LFPhysics*, uint64_t body, const float velocity[3]) {
+  const b3BodyId id = b3LoadBodyId(body);
+  if (!b3Body_IsValid(id)) return;
+  b3Body_SetAwake(id, true);
+  b3Body_SetLinearVelocity(id, vec(velocity));
+}
+
+void lf_loose_wake(LFPhysics*, uint64_t body) {
+  const b3BodyId id = b3LoadBodyId(body);
+  if (b3Body_IsValid(id)) b3Body_SetAwake(id, true);
+}
+
+uint32_t lf_loose_get(LFPhysics* physics, uint64_t body, LFLoose* out) {
+  const b3BodyId id = b3LoadBodyId(body);
+  const auto known = physics->loose.find(body);
+  if (known == physics->loose.end() || !b3Body_IsValid(id)) return 0;
+  const b3WorldTransform at = b3Body_GetTransform(id);
+  const b3Vec3 v = b3Body_GetLinearVelocity(id);
+  const b3Pos middle = b3OffsetPos(at.p, b3RotateVector(at.q, known->second.middle));
+  *out = {{at.p.x, at.p.y, at.p.z},
+          {at.q.v.x, at.q.v.y, at.q.v.z, at.q.s},
+          {v.x, v.y, v.z},
+          b3Body_GetMass(id),
+          b3Length(known->second.half),
+          {middle.x, middle.y, middle.z},
+          b3Body_IsAwake(id) ? 1u : 0u};
+  return 1;
+}
+
+namespace {
+
+// Each eighth of the box round it is pushed up by the water it is in and
+// dragged along by it, so that it rights itself and turns with the stream.
+void buoy(b3BodyId id, const LFPhysics::Loose& it, const LFPull& pull, float dt) {
+  constexpr float kWater = 1000.0f;
+  const b3Vec3 g = vec(pull.gravity), flow = vec(pull.flow);
+  const float pulls = b3Length(g);
+  if (pulls <= 0) return;
+  const b3Vec3 up = b3MulSV(-1 / pulls, g);
+  const b3WorldTransform at = b3Body_GetTransform(id);
+  const float mass = b3Body_GetMass(id), share = it.volume / 8;
+  // How far an eighth reaches up and down, as it is turned.
+  const b3Vec3 axes[3] = {b3RotateVector(at.q, {1, 0, 0}), b3RotateVector(at.q, {0, 1, 0}), b3RotateVector(at.q, {0, 0, 1})};
+  const float tall = 0.5f * (it.half.x * fabsf(b3Dot(axes[0], up)) + it.half.y * fabsf(b3Dot(axes[1], up)) +
+                             it.half.z * fabsf(b3Dot(axes[2], up)));
+  const float width = 2 * cbrtf(it.half.x * it.half.y * it.half.z);
+  for (int i = 0; i < 8; ++i) {
+    const b3Vec3 off = {it.half.x * (i & 1 ? 0.5f : -0.5f), it.half.y * (i & 2 ? 0.5f : -0.5f), it.half.z * (i & 4 ? 0.5f : -0.5f)};
+    const b3Pos p = b3OffsetPos(at.p, b3RotateVector(at.q, b3Add(it.middle, off)));
+    const float under = b3Dot(b3SubPos(pos(pull.surface), p), up);
+    const float wet = b3ClampFloat(0.5f + 0.5f * under / b3MaxFloat(tall, 1e-3f), 0, 1);
+    if (wet <= 0) continue;
+    const b3Vec3 slip = b3Sub(flow, b3Body_GetWorldPointVelocity(id, p));
+    // Skin and waves, and the shape's own drag; never so much that a step
+    // would turn it round.
+    const float drag = b3MinFloat(kWater * share * wet * 1.2f + 0.5f * kWater * 0.9f * width * width / 8 * wet * b3Length(slip),
+                                  0.3f * mass / 8 / dt);
+    b3Body_ApplyForce(id, b3MulAdd(b3MulSV(kWater * share * wet * pulls, up), drag, slip), p, false);
+  }
+}
+
+void carry(b3BodyId id, const LFPhysics::Loose& it, const LFPull& pull) {
+  const b3WorldTransform at = b3Body_GetTransform(id);
+  const b3Vec3 way = b3SubPos(pos(pull.hands), b3OffsetPos(at.p, b3RotateVector(at.q, it.middle)));
+  b3Vec3 v = b3MulSV(12.0f, way);
+  const float fast = b3Length(v);
+  if (fast > 9.0f) v = b3MulSV(9.0f / fast, v);
+  b3Quat q = b3MulQuat(quat(pull.turn), b3Conjugate(at.q));
+  if (q.s < 0) q = {b3Neg(q.v), -q.s};
+  b3Body_SetAwake(id, true);
+  b3Body_SetLinearVelocity(id, v);
+  b3Body_SetAngularVelocity(id, b3MulSV(2 * 10.0f, q.v));
+}
+
+} // namespace
+
+void lf_physics_step(LFPhysics* physics, const LFPull* pulls, uint32_t count, float dt) {
+  if (dt <= 0) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const LFPull& pull = pulls[i];
+    const b3BodyId id = b3LoadBodyId(pull.body);
+    const auto known = physics->loose.find(pull.body);
+    if (known == physics->loose.end() || !b3Body_IsValid(id)) continue;
+    auto& it = known->second;
+    if (it.carried != (pull.carried != 0)) {
+      it.carried = pull.carried != 0;
+      b3ShapeId shapes[16];
+      const int n = b3Body_GetShapes(id, shapes, 16);
+      for (int s = 0; s < n; ++s) {
+        b3Filter filter = b3DefaultShapeDef().filter;
+        if (it.carried) filter.categoryBits = kCarried;
+        b3Shape_SetFilter(shapes[s], filter, true);
+      }
+    }
+    if (it.carried) {
+      carry(id, it, pull);
+    } else if (b3Body_IsAwake(id)) {
+      b3Body_ApplyForceToCenter(id, b3MulSV(b3Body_GetMass(id), vec(pull.gravity)), false);
+      if (pull.wet) buoy(id, it, pull, dt);
+    }
+  }
+  b3World_Step(physics->world, dt, 4);
 }
 
 namespace {
@@ -106,12 +282,27 @@ namespace {
 struct Planes {
   std::array<b3CollisionPlane, 24> planes;
   int count = 0;
+  // The loose things among them, over the whole step.
+  struct Touch {
+    b3BodyId body;
+    b3Vec3 normal;
+    b3Pos point;
+  };
+  std::array<Touch, 8> touches;
+  int touched = 0;
+  b3Pos at;
 };
 
-bool gather(b3ShapeId, const b3PlaneResult* found, int n, void* context) {
+bool gather(b3ShapeId shape, const b3PlaneResult* found, int n, void* context) {
   auto& p = *static_cast<Planes*>(context);
   for (int i = 0; i < n && p.count < int(p.planes.size()); ++i)
     p.planes[p.count++] = {found[i].plane, FLT_MAX, 0.0f, true};
+  const b3BodyId body = b3Shape_GetBody(shape);
+  if (n > 0 && p.touched < int(p.touches.size()) && b3Body_GetType(body) == b3_dynamicBody) {
+    for (int i = 0; i < p.touched; ++i)
+      if (B3_ID_EQUALS(p.touches[i].body, body)) return true;
+    p.touches[p.touched++] = {body, found[0].plane.normal, b3OffsetPos(p.at, found[0].point)};
+  }
   return true;
 }
 
@@ -121,9 +312,10 @@ bool gather(b3ShapeId, const b3PlaneResult* found, int n, void* context) {
 // direction for up.
 void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input, float dt) {
   if (dt <= 0) return;
-  constexpr float kGravity = 9.81f, kJump = 4.4f, kSteepest = 0.64f; // 50 degrees
+  constexpr float kGravity = 9.81f, kJump = 4.4f, kSteepest = 0.64f, // 50 degrees
+                  kWeight = 80.0f, kPush = 420.0f;
   const b3Vec3 up = b3Normalize(vec(input->up));
-  const b3QueryFilter filter = b3DefaultQueryFilter();
+  const b3QueryFilter filter = notCarried();
   // The capsule stops a step's height over the ground and the spring's ray
   // goes the rest of the way.
   const float rest = LF_WALKER_STEP + LF_WALKER_RADIUS;
@@ -155,6 +347,11 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
   const float wade = b3ClampFloat(depth / LF_WALKER_FLOAT, 0, 1);
   if (w->swimming) wish = b3Add(wish, flow);
   else if (depth > 0) wish = b3MulAdd(b3MulSV(1 - 0.6f * wade, wish), 0.6f * b3MaxFloat(0, wade - 0.3f), flow);
+  const b3Vec3 leans = wish; // before what it stands on takes it along
+  if (w->on_ground && w->standing) {
+    const b3Vec3 under = vec(w->carried);
+    wish = b3Add(wish, b3MulSub(under, b3Dot(under, up), up));
+  }
   const b3Vec3 change = b3Sub(wish, across);
   const float most = (w->swimming ? 6.0f : w->on_ground ? 30.0f : 5.0f) * dt, much = b3Length(change);
   across = b3MulAdd(across, much > most ? most / much : 1.0f, change);
@@ -210,17 +407,49 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
   } else {
     w->spring = 0;
   }
+  // Its weight is on what it stands on, which may give or drift away.
+  const uint64_t stood = w->standing;
+  w->standing = 0;
+  w->carried[0] = w->carried[1] = w->carried[2] = 0;
+  if (w->on_ground) {
+    const b3BodyId body = b3Shape_GetBody(below.shapeId);
+    if (b3Body_GetType(body) == b3_dynamicBody) {
+      w->standing = b3StoreBodyId(body);
+      const b3Vec3 moves = b3Body_GetWorldPointVelocity(body, below.point);
+      w->carried[0] = moves.x, w->carried[1] = moves.y, w->carried[2] = moves.z;
+      b3Body_ApplyLinearImpulse(body, b3MulSV(-kWeight * kGravity * dt, up), below.point, stood != w->standing);
+    }
+  }
 
   const b3Pos target = b3OffsetPos(at, b3MulSV(dt, b3MulAdd(v, w->spring, up)));
   Planes planes;
   for (int i = 0; i < 5; ++i) {
     planes.count = 0;
+    planes.at = at;
     b3World_CollideMover(physics->world, at, &capsule, filter, gather, &planes);
     const b3PlaneSolverResult solved = b3SolvePlanes(b3SubPos(target, at), planes.planes.data(), planes.count);
     const float share = b3World_CastMover(physics->world, at, &capsule, solved.delta, filter, nullptr, nullptr);
     const b3Vec3 delta = b3MulSV(share, solved.delta);
     at = b3OffsetPos(at, delta);
     if (b3LengthSquared(delta) < 1e-6f) break;
+  }
+  // What it leans on is pushed no harder than somebody can. From above it is
+  // held off the head.
+  for (int i = 0; i < planes.touched; ++i) {
+    const auto& t = planes.touches[i];
+    const float level = b3Dot(t.normal, up);
+    if (level > 0.7f || !b3Body_IsValid(t.body)) continue;
+    const bool over = level < -0.7f;
+    const b3Vec3 into = over ? up : b3Normalize(b3Neg(b3MulSub(t.normal, level, up)));
+    const b3Pos middle = b3Body_GetWorldCenter(t.body);
+    // Pushed at the height of its middle, or it would tip over at once.
+    b3Vec3 off = b3SubPos(t.point, middle);
+    off = b3MulSub(off, b3Dot(off, up), up);
+    const b3Pos p = b3OffsetPos(middle, off);
+    const float gain = b3Dot(b3Sub(over ? b3Vec3_zero : leans, b3Body_GetWorldPointVelocity(t.body, p)), into);
+    if (gain <= 0) continue;
+    const float most = (over ? 3 : 1) * kPush * dt;
+    b3Body_ApplyLinearImpulse(t.body, b3MulSV(b3MinFloat(gain * b3Body_GetMass(t.body), most), into), p, true);
   }
   v = b3ClipVector(v, planes.planes.data(), planes.count);
 

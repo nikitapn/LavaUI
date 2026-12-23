@@ -764,6 +764,27 @@ final class SceneFileTests: XCTestCase {
         }
     }
 
+    func testLooseNodesAreSavedAndOldOnesStayFixed() throws {
+        var meshes = MeshLibrary()
+        let crate = meshes.add("Crate", bounds: MeshData.crate.bounds!, source: .primitive(.crate))
+        var scene = Scene()
+        let id = scene.add("Crate", mesh: crate), fixed = scene.add("Wall", mesh: crate)
+        scene.update(id) { $0.loose = LooseBody(density: 700) }
+        let data = try SceneDocument(scene: scene, meshes: meshes).encodeJSON()
+        let back = try SceneDocument.decodeJSON(data).buildScene { _ in crate }
+        XCTAssertEqual(back[id]?.loose, LooseBody(density: 700))
+        XCTAssertNil(back[fixed]?.loose)
+        XCTAssertEqual(SceneSummary(back, selected: id, paused: false).selectedDensity, 700)
+        XCTAssertEqual(SceneSummary(back, selected: fixed, paused: false).selectedDensity, 0)
+    }
+
+    func testACrateIsAsWideEveryWay() {
+        let b = MeshData.crate.bounds!
+        for v in [b.max, b.min * -1] {
+            for x in [v.x, v.y, v.z] { XCTAssertEqual(x, 0.3, accuracy: 1e-5) }
+        }
+    }
+
     func testRemoveAndDuplicateSubtree() {
         var scene = Scene()
         let group = scene.add("Rig")

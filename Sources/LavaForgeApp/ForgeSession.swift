@@ -397,6 +397,14 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetLightConfig") { try await $0.setLightConfig(node: id, config: fl) }
     }
 
+    /// 0 for fixed.
+    func setDensity(_ density: Float) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedDensity = density
+        link.send("SetLoose") { try await $0.setLoose(node: id, density: density) }
+    }
+
     func toggleStudioLight() {
         let next = !scene.studioLight
         scene.studioLight = next

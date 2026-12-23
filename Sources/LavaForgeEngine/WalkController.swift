@@ -6,14 +6,14 @@ import LavaForgeAPI
 import LavaForgeCore
 import LavaForgeMath
 
-/// Somebody on foot in the scene, and what is solid round them. The solid
-/// things exist only near the walker: the terrain in blocks made from its
-/// finest cells, the build parts and the scene's meshes as they are drawn.
+/// Somebody on foot in the scene.
 final class Walk {
     /// Solid things nearer than this are kept, metres.
     static let reach = 40.0
+    /// What can be lifted, kg, and from how far off, metres from the head.
+    static let strength: Float = 90, armsReach: Float = 2.8
 
-    let physics: OpaquePointer = lf_physics_create()
+    let solid: SolidWorld
     var walker = LFWalker()
     var up = Vec3(0, 1, 0)
     /// Where the camera looks: along the ground, and up from it, radians.
@@ -47,33 +47,21 @@ final class Walk {
     /// Since it was put there, seconds.
     var age = 0.0
 
-    struct BlockKey: Hashable { var volume: Int32, x: Int32, y: Int32, z: Int32 }
-    struct Block {
-        var vol: OpaquePointer
-        var edits: Int
-        var mesh: OpaquePointer?
-        var body: UInt64
+    /// A loose thing in the hands: turned so against the way they face.
+    struct Hold {
+        var node: Int32
+        var turn: Quat
+        /// How long it has been caught on something, seconds.
+        var strained = 0.0
     }
-    var blocks: [BlockKey: Block] = [:]
+    var hold: Hold?
+    /// How far the arms are round it, 0...1.
+    var holding: Float = 0
 
-    struct PieceKey: Hashable { var part: PartRef, piece: Int }
-    var pieces: [PieceKey: (body: UInt64, mesh: Int32, at: Mat4)] = [:]
-    var pieceMeshes: [Int32: OpaquePointer] = [:]
-    var piecesFor: (constructs: [Construct], gates: Engine.GateOpenings, at: SIMD3<Double>)?
-
-    var nodes: [Int32: (body: UInt64, meshId: Int32, mesh: OpaquePointer, world: Mat4)] = [:]
-
-    init(looking forward: Vec3) {
+    init(looking forward: Vec3, in solid: SolidWorld) {
+        self.solid = solid
         heading = forward
         facing = forward
-    }
-
-    deinit {
-        // The meshes must outlive the bodies made of them.
-        lf_physics_destroy(physics)
-        for block in blocks.values { lf_physics_mesh_destroy(block.mesh) }
-        for mesh in pieceMeshes.values { lf_physics_mesh_destroy(mesh) }
-        for node in nodes.values { lf_physics_mesh_destroy(node.mesh) }
     }
 
     var position: SIMD3<Double> {
@@ -90,12 +78,13 @@ final class Walk {
     var forward: Vec3 { (heading * cosf(pitch) + up * sinf(pitch)).normalized }
 
     /// How far along `ray` something solid is, 0...1.
-    func cast(_ origin: SIMD3<Double>, _ ray: Vec3) -> Float {
-        lf_physics_ray(physics, [origin.x, origin.y, origin.z], [ray.x, ray.y, ray.z])
-    }
+    func cast(_ origin: SIMD3<Double>, _ ray: Vec3) -> Float { solid.cast(origin, ray) }
 
-    func add(_ mesh: OpaquePointer, at p: SIMD3<Double>, _ q: Quat = .identity) -> UInt64 {
-        lf_physics_add(physics, mesh, [p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
+    /// The way they face, standing up.
+    var bearing: Quat {
+        let right = up.cross(heading).normalized
+        return Quat(rotationMatrix: Mat4(Vec4(right.x, right.y, right.z, 0), Vec4(up.x, up.y, up.z, 0),
+                                         Vec4(heading.x, heading.y, heading.z, 0), Vec4(0, 0, 0, 1)))
     }
 
     /// Keeps headings on the ground as it curves away under the walker.
@@ -105,21 +94,6 @@ final class Walk {
         return up.cross(abs(up.x) < 0.9 ? Vec3(1, 0, 0) : Vec3(0, 0, 1)).normalized
     }
 
-    /// `data` through the linear part of `m`, as something solid.
-    static func mesh(_ data: MeshData, _ m: Mat4 = .identity) -> OpaquePointer? {
-        var xyz: [Float] = []
-        xyz.reserveCapacity(data.positions.count * 3)
-        for p in data.positions {
-            let q = m.transformDirection(p)
-            xyz += [q.x, q.y, q.z]
-        }
-        var indices = data.indices
-        let x = Vec3(m.c0.x, m.c0.y, m.c0.z), y = Vec3(m.c1.x, m.c1.y, m.c1.z), z = Vec3(m.c2.x, m.c2.y, m.c2.z)
-        if x.cross(y).dot(z) < 0 { // mirrored
-            for i in Swift.stride(from: 0, to: indices.count - 2, by: 3) { indices.swapAt(i + 1, i + 2) }
-        }
-        return lf_physics_mesh_create(xyz, 12, UInt32(data.positions.count), indices, UInt32(indices.count))
-    }
 }
 
 /// The walking figure's model: limbs hang from their joints and turn there.
@@ -141,8 +115,9 @@ extension Engine {
     }
 
     func stopWalking() {
-        guard walk != nil else { return }
-        walk = nil
+        guard let walk else { return }
+        letGo(walk, throwing: false)
+        self.walk = nil
         forgetAim()
         forgetWatchedWater()
         dirty = true
@@ -164,11 +139,12 @@ extension Engine {
             let far = Double((Vec3(p - eye)).length)
             if far < best { (best, aim) = (far, p) }
         }
-        let up = walkUp(at: aim)
-        let next = Walk(looking: Walk.across(look, up))
+        let solid = solidWorld(), volumes = volumeFrames(), worlds = scene.worldMatrices()
+        let up = up(at: aim, volumes)
+        let next = Walk(looking: Walk.across(look, up), in: solid)
         next.up = up
         next.position = aim
-        surround(next, waiting: true)
+        surround(solid, volumes, worlds, falling: syncLoose(solid, worlds), waiting: true, walker: next)
         // Whatever is built there is in front of the terrain behind it.
         let from = aim - SIMD3<Double>(look) * min(Double(Vec3(aim - eye).length), Walk.reach * 0.75)
         let sight = Vec3(aim - from) + look
@@ -184,39 +160,35 @@ extension Engine {
         moveWalkCamera(next, 0)
     }
 
-    /// Away from the middle of a planet; the Y axis on flat ground.
-    private func walkUp(at p: SIMD3<Double>) -> Vec3 {
-        var up = Vec3(0, 1, 0), nearest = Double.infinity
-        for (id, entry) in cmsVolumes {
-            guard lf_cms_planet_radius(entry.vol) > 0, let world = worldMatrix(of: id) else { continue }
-            let out = p - SIMD3<Double>(world.transformPoint(.zero)), far = (out * out).sum().squareRoot()
-            if far > 1, far < nearest { (nearest, up) = (far, Vec3(out / far)) }
-        }
-        return up
-    }
-
     // MARK: A frame
 
-    func advanceWalk(_ delta: Double) {
+    /// `ready`: the ground they stand on is there.
+    func advanceWalk(_ delta: Double, _ volumes: [VolumeFrame], ready: Bool) {
         guard let walk else { return }
         defer { aimWalk(walk) }
         let flyKeys = walk.panel == nil ? self.flyKeys : []
         if walk.panel != nil { walk.jump = false }
-        let up = walkUp(at: walk.position)
+        let up = up(at: walk.position, volumes)
         walk.up = up
         walk.heading = Walk.across(walk.heading, up)
         walk.facing = Walk.across(walk.facing, up)
         // Held still rather than dropped through terrain not made yet.
-        guard surround(walk, waiting: false) else {
+        guard ready else {
             moveWalkCamera(walk, Float(delta))
             return
         }
-        unbury(walk)
+        // Whoever ground is heaped on comes out on top of it.
+        let lift = buried(at: walk.position + SIMD3<Double>(up) * 0.9, up: up, volumes)
+        if lift > 0 {
+            walk.position += SIMD3<Double>(up) * lift
+            walk.walker.velocity = (0, 0, 0)
+        }
+        checkHold(walk, delta)
         let right = walk.heading.cross(up)
         let along: Float = (flyKeys.contains(.forward) ? 1 : 0) - (flyKeys.contains(.backward) ? 1 : 0)
         let aside: Float = (flyKeys.contains(.right) ? 1 : 0) - (flyKeys.contains(.left) ? 1 : 0)
         let span = min(delta, 0.1), steps = max(1, Int((span * 60).rounded(.up)))
-        let water = water(at: walk.position)
+        let water = water(at: walk.position, volumes)
         let depth = water?.depth ?? 0
         // The solver's surface moves twenty times a second, in steps.
         walk.depth = abs(depth - walk.depth) > 0.6 || depth <= 0 ? depth : walk.depth + (depth - walk.depth) * (1 - expf(-10 * Float(span)))
@@ -228,7 +200,6 @@ extension Engine {
             walk.position += SIMD3<Double>(up * (walk.depth - LF_WALKER_FLOAT))
             walk.depth = LF_WALKER_FLOAT
             walk.age = 1
-            surround(walk, waiting: true)
         }
         // Under water, or looking well down to dive, it swims where it looks.
         let dives = walk.swimming && (walk.depth > 1.9 || walk.pitch < -0.7)
@@ -244,7 +215,7 @@ extension Engine {
             var input = LFWalkerInput(up: (up.x, up.y, up.z), wish: (wish.x, wish.y, wish.z), jump: walk.jump ? 1 : 0,
                                       depth: surface > 0 ? surface - risen : 0, flow: (flow.x, flow.y, flow.z),
                                       rise: flyKeys.contains(.up) ? 1 : 0, sink: flyKeys.contains(.down) ? 1 : 0)
-            lf_walker_step(walk.physics, &walk.walker, &input, Float(span) / Float(steps))
+            lf_walker_step(walk.solid.physics, &walk.walker, &input, Float(span) / Float(steps))
             walk.jump = false
         }
         if surface > 0 { walk.depth = surface - Vec3(walk.position - start).dot(up) }
@@ -263,7 +234,10 @@ extension Engine {
         // A swimmer moves its limbs against the water, not the banks.
         let through = walk.swimming ? walk.velocity - flow : walk.velocity
         let v = through - up * through.dot(up), speed = v.length
-        if speed > 0.3 {
+        if walk.hold != nil {
+            // They face what they carry, and walk backwards or aside with it.
+            walk.facing = Walk.across(walk.facing + (walk.heading - walk.facing) * (1 - expf(-14 * Float(span))), up)
+        } else if speed > 0.3 {
             let turn = 1 - expf(-10 * Float(span))
             walk.facing = Walk.across(walk.facing + (v / speed - walk.facing) * turn, up)
         }
@@ -275,30 +249,13 @@ extension Engine {
         walk.stride += (wide - walk.stride) * (1 - expf(-9 * Float(span)))
         let ease = 1 - expf(-4 * Float(span))
         let strokes = walk.swimming && wish.length > 0 && through.length > 0.2
+        walk.holding += ((walk.hold != nil ? 1 : 0) - walk.holding) * (1 - expf(-12 * Float(span)))
         walk.swim += ((walk.swimming ? 1 : 0) - walk.swim) * ease
         walk.stroke += ((strokes ? 1 : 0) - walk.stroke) * ease
         let lean = strokes ? acosf(min(max(through.normalized.dot(up), -1), 1)) * 0.93 : walk.swimming ? 0.15 : 0
         walk.lean += (lean - walk.lean) * ease
         moveWalkCamera(walk, Float(delta))
         dirty = true
-    }
-
-    /// The terrain's triangles are solid from outside only: whoever ground
-    /// is heaped on comes out on top of it.
-    private func unbury(_ walk: Walk) {
-        for (id, entry) in cmsVolumes {
-            guard let world = worldMatrix(of: id), let inverse = world.inverse else { continue }
-            func buried(_ rise: Double) -> Bool {
-                let p = inverse.transformPoint(Vec3(walk.position + SIMD3<Double>(walk.up) * (rise + 0.9)))
-                return lf_cms_solid_at(entry.vol, [p.x, p.y, p.z]) != 0
-            }
-            guard buried(0) else { continue }
-            var rise = 0.5
-            while rise < 500, buried(rise) { rise += 0.5 }
-            walk.position += SIMD3<Double>(walk.up) * (rise + 0.5)
-            walk.walker.velocity = (0, 0, 0)
-            surround(walk, waiting: true)
-        }
     }
 
     func turnWalk(dx: Float, dy: Float) {
@@ -338,172 +295,6 @@ extension Engine {
         let room = max(0.05, min(free, most))
         walk.room = room < walk.room ? room : walk.room + (room - walk.room) * (1 - expf(-6 * delta))
         camera.follow(past, forward: forward, up: walk.up, distance: walk.room)
-    }
-
-    // MARK: What is solid
-
-    /// Returns whether the terrain the walker is in is there to stand on.
-    @discardableResult
-    private func surround(_ walk: Walk, waiting: Bool) -> Bool {
-        let ready = surroundTerrain(walk, waiting: waiting)
-        surroundParts(walk)
-        surroundNodes(walk)
-        return ready
-    }
-
-    private func surroundTerrain(_ walk: Walk, waiting: Bool) -> Bool {
-        var ready = true
-        var budget = 2
-        for (key, block) in walk.blocks where cmsVolumes[key.volume]?.vol != block.vol { drop(key, of: walk) }
-        for (id, entry) in cmsVolumes {
-            guard let world = worldMatrix(of: id), let inverse = world.inverse else { continue }
-            let size = lf_cms_collision_block_size(entry.vol)
-            guard size > 0 else { continue }
-            let p = inverse.transformPoint(Vec3(walk.position + SIMD3<Double>(walk.up * 0.9)))
-            let scale = max(world.transformDirection(Vec3(1, 0, 0)).length, 1e-6)
-            var here = [Int32](repeating: 0, count: 3)
-            lf_cms_collision_block_at(entry.vol, [p.x, p.y, p.z], &here)
-            // Eight metres round, or three blocks of a finely cut volume.
-            let around = Int32(min(max((8 / (size * scale)).rounded(.up), 1), 3))
-            for (key, _) in walk.blocks where key.volume == id
-                && max(abs(key.x - here[0]), abs(key.y - here[1]), abs(key.z - here[2])) > around + 1 { drop(key, of: walk) }
-            var wanted: [(key: Walk.BlockKey, far: Int32)] = []
-            for x in -around...around {
-                for y in -around...around {
-                    for z in -around...around {
-                        let key = Walk.BlockKey(volume: id, x: here[0] + x, y: here[1] + y, z: here[2] + z)
-                        if let known = walk.blocks[key], known.edits == terrainEdits { continue }
-                        wanted.append((key, x * x + y * y + z * z))
-                    }
-                }
-            }
-            for (key, far) in wanted.sorted(by: { $0.far < $1.far }) {
-                // Of the blocks touching the walker's own none may be missing.
-                let touching = far <= 3 && walk.blocks[key] == nil
-                guard waiting || touching || budget > 0 else { break }
-                if !touching { budget -= 1 }
-                let block = [key.x, key.y, key.z]
-                var made: OpaquePointer?
-                guard lf_cms_collision_block(entry.vol, block, waiting ? 1 : 0, &made) != 0 else {
-                    // The volume's worker has the field; it is soon done.
-                    if touching { ready = false }
-                    break
-                }
-                drop(key, of: walk)
-                var corner = [Float](repeating: 0, count: 3)
-                lf_cms_collision_block_corner(entry.vol, block, &corner)
-                let mesh = made.flatMap { solid($0, world) }
-                let at = world.relative(to: .zero, localOrigin: .zero)
-                let c = Vec3(corner[0], corner[1], corner[2])
-                // In doubles: the corner is kilometres from the volume's middle.
-                let place = SIMD3<Double>(Double(at.c3.x), Double(at.c3.y), Double(at.c3.z))
-                    + SIMD3<Double>(Double(at.c0.x), Double(at.c0.y), Double(at.c0.z)) * Double(c.x)
-                    + SIMD3<Double>(Double(at.c1.x), Double(at.c1.y), Double(at.c1.z)) * Double(c.y)
-                    + SIMD3<Double>(Double(at.c2.x), Double(at.c2.y), Double(at.c2.z)) * Double(c.z)
-                walk.blocks[key] = Walk.Block(vol: entry.vol, edits: terrainEdits, mesh: mesh,
-                                              body: mesh.map { walk.add($0, at: place) } ?? 0)
-            }
-        }
-        return ready
-    }
-
-    /// Takes a block's triangles, and gives them the volume's scale and turn.
-    private func solid(_ made: OpaquePointer, _ world: Mat4) -> OpaquePointer? {
-        defer { lf_cms_collision_mesh_destroy(made) }
-        var xyz: UnsafePointer<Float>?, indices: UnsafePointer<UInt32>?
-        var vertices: UInt32 = 0, count: UInt32 = 0
-        lf_cms_collision_mesh_data(made, &xyz, &vertices, &indices, &count)
-        guard let xyz, let indices else { return nil }
-        let positions = (0..<Int(vertices)).map { Vec3(xyz[$0 * 3], xyz[$0 * 3 + 1], xyz[$0 * 3 + 2]) }
-        return Walk.mesh(MeshData(positions: positions, normals: [], uvs: [],
-                                  indices: Array(UnsafeBufferPointer(start: indices, count: Int(count)))), world)
-    }
-
-    private func drop(_ key: Walk.BlockKey, of walk: Walk) {
-        guard let block = walk.blocks.removeValue(forKey: key) else { return }
-        if block.body != 0 { lf_physics_remove(walk.physics, block.body) }
-        lf_physics_mesh_destroy(block.mesh)
-    }
-
-    private func surroundParts(_ walk: Walk) {
-        if let known = walk.piecesFor, known.constructs == scene.constructs, known.gates == gatesAt,
-           Vec3(known.at - walk.position).length < 5 { return }
-        let anchor = walk.position
-        walk.piecesFor = (scene.constructs, gatesAt, anchor)
-        var gone = Set(walk.pieces.keys)
-        let reach = Vec3(repeating: Float(Walk.reach)), here = Vec3(anchor)
-        let near = Dictionary(grouping: finder.touching(Box(min: here - reach, max: here + reach)), by: \.construct)
-        for construct in scene.constructs {
-            for (_, part) in near[construct.id] ?? [] {
-                guard let def = buildCatalog[part.partId] else { continue }
-                let base = partMatrix(part, in: construct, relativeTo: anchor)
-                guard Double(Vec3(base.c3.x, base.c3.y, base.c3.z).length) < Walk.reach else { continue }
-                let ref = PartRef(construct: construct.id, part: part.id)
-                for (i, piece) in partPieces(def).enumerated() where piece.motion != .rotor {
-                    var m = base
-                    if case .panel(let travel) = piece.motion {
-                        let open = gatesAt[construct.id]?[part.id] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0
-                        m = m * Mat4.translation(Vec3(0, open * travel, 0))
-                    }
-                    let key = Walk.PieceKey(part: ref, piece: i)
-                    gone.remove(key)
-                    // Compared where it is in the world, not from the walker.
-                    let world = m.relative(to: -anchor)
-                    if let known = walk.pieces[key] {
-                        if known.mesh == piece.mesh, known.at == world { continue }
-                        lf_physics_remove(walk.physics, known.body)
-                    }
-                    if walk.pieceMeshes[piece.mesh] == nil, let data = meshData[piece.mesh] {
-                        // A model's own turn and scale go into its mesh.
-                        walk.pieceMeshes[piece.mesh] = Walk.mesh(data, piece.local)
-                    }
-                    guard let mesh = walk.pieceMeshes[piece.mesh] else {
-                        walk.pieces[key] = nil
-                        continue
-                    }
-                    let at = m.transformPoint(piece.local.transformPoint(.zero))
-                    let body = walk.add(mesh, at: anchor + SIMD3<Double>(at), Quat(rotationMatrix: m))
-                    walk.pieces[key] = (body, piece.mesh, world)
-                }
-            }
-        }
-        for key in gone { lf_physics_remove(walk.physics, walk.pieces.removeValue(forKey: key)!.body) }
-    }
-
-    /// The scene's own meshes. Scripts move them, so they are looked at anew
-    /// every frame.
-    private func surroundNodes(_ walk: Walk) {
-        var gone = Set(walk.nodes.keys)
-        for (node, world) in zip(scene.nodes, scene.worldMatrices()) {
-            let meshId = node.mesh
-            guard node.volume == nil, node.voxel == nil, let data = meshData[meshId],
-                  let bounds = meshes.bounds(of: meshId) else { continue }
-            let scale = max(world.transformDirection(Vec3(1, 0, 0)).length, world.transformDirection(Vec3(0, 1, 0)).length,
-                            world.transformDirection(Vec3(0, 0, 1)).length)
-            let center = world.transformPoint((bounds.min + bounds.max) * 0.5)
-            let radius = (bounds.max - bounds.min).length * 0.5 * scale
-            guard Vec3(SIMD3<Double>(center) - walk.position).length - radius < Float(Walk.reach) else { continue }
-            gone.remove(node.id)
-            let at = SIMD3<Double>(Double(world.c3.x), Double(world.c3.y), Double(world.c3.z))
-            if let known = walk.nodes[node.id] {
-                if known.world == world, known.meshId == meshId { continue }
-                if known.meshId == meshId, known.world.c0 == world.c0, known.world.c1 == world.c1, known.world.c2 == world.c2 {
-                    lf_physics_move(walk.physics, known.body, [at.x, at.y, at.z], [0, 0, 0, 1])
-                    walk.nodes[node.id]!.world = world
-                    continue
-                }
-                remove(node.id, of: walk)
-            }
-            guard let mesh = Walk.mesh(data, world) else { continue }
-            walk.nodes[node.id] = (walk.add(mesh, at: at), meshId, mesh, world)
-        }
-        for id in gone { remove(id, of: walk) }
-    }
-
-    private func remove(_ id: Int32, of walk: Walk) {
-        guard let node = walk.nodes.removeValue(forKey: id) else { return }
-        lf_physics_remove(walk.physics, node.body)
-        lf_physics_mesh_destroy(node.mesh)
     }
 
     // MARK: The figure
@@ -562,8 +353,8 @@ extension Engine {
             case "leg": return -0.42 * swing * s - 0.12 * run
             // It bends while the leg comes forward.
             case "shin": return 0.08 * swing + (0.75 * swing + 0.5 * run) * max(0, c)
-            case "arm": return 0.38 * swing * s
-            case "fore": return -0.12 - 0.2 * swing - 1.0 * run
+            case "arm": return (1 - walk.holding) * 0.38 * swing * s - walk.holding * (0.95 + min(max(walk.pitch, -0.7), 0.9))
+            case "fore": return (1 - walk.holding) * (-0.12 - 0.2 * swing - 1.0 * run) - walk.holding * 0.45
             default: return 0
             }
         }

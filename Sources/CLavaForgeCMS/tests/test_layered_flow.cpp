@@ -92,7 +92,7 @@ TEST_F(CmsLayeredFlow, ViewAnswersAfterTheFlowMovedOnCpuAndGpu) {
     flow.fillBox({0, 0, 0}, {16, 8, 16});
     flow.advance(4);
     const vec3 wet(10.5f, 2, 8.5f), dry(27.5f, 0.1f, 8.5f);
-    const auto near = WaterView::of(flow, wet);
+    const auto near = WaterView::near(flow, std::span(&wet, 1));
     ASSERT_TRUE(near->at(wet));
     EXPECT_NEAR(near->at(wet)->floor, 0, 0.05);
     EXPECT_NEAR(near->at(wet)->surface, 8, 2.5);
@@ -104,7 +104,7 @@ TEST_F(CmsLayeredFlow, ViewAnswersAfterTheFlowMovedOnCpuAndGpu) {
     const float before = near->at(wet)->surface;
     flow.advance(400);
     EXPECT_EQ(near->at(wet)->surface, before);
-    const auto all = WaterView::of(flow, std::nullopt);
+    const auto all = WaterView::all(flow);
     EXPECT_NEAR(all->at(vec3(36.5f, 1, 8.5f))->surface, 3.2, 0.8) << "it spread";
   }
 }

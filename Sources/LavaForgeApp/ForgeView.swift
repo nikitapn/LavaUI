@@ -367,6 +367,7 @@ private struct SceneTree: View {
                         addMenuItem("Cube") { session.addNode(kind: 1) }
                         addMenuItem("Sphere") { session.addNode(kind: 2) }
                         addMenuItem("Plane") { session.addNode(kind: 3) }
+                        addMenuItem("Crate") { session.addNode(kind: 8) }
                         addMenuItem("Group") { session.addNode(kind: 0) }
                         Divider()
                         addMenuItem("Fluid Volume") { session.addNode(kind: 4) }
@@ -893,7 +894,7 @@ private struct Viewport: View {
         .overlay(alignment: .center) {
             // Where the walker aims. On a touchscreen its own cursor does.
             if session.walkPointerHeld, session.walkAim != 2 {
-                let usable = session.walkAim == 1
+                let usable = session.walkAim == 1 || session.walkAim == 4
                 Canvas(label: "aim", width: .pt(18), height: .pt(18)) { list, frame in
                     let r: Float = usable ? 7 : 3, x = frame.x + frame.w / 2, y = frame.y + frame.h / 2
                     func disc(_ r: Float, _ color: Color) {
@@ -930,6 +931,8 @@ private struct Viewport: View {
     private var walkHint: String {
         if !session.walkPointerHeld { return "Click the view to look about   WASD walk   Esc stop" }
         if session.walkAim == 2 { return "Click to press   Right-click to step back" }
+        if session.walkAim == 3 { return "Click to put it down   Right-click to throw it" }
+        if session.walkAim == 4 { return "Click to pick it up   WASD walk   Tab pointer   Esc stop" }
         return "WASD walk   Shift run   Space jump   C dive   Click use   Tab pointer   Esc stop"
     }
 
@@ -1042,6 +1045,11 @@ private struct PropertiesPanel: View {
                                 MaterialSection(session: session)
                             }
                         }
+                        if entry.shape == .mesh || entry.shape == .group {
+                            CollapsibleSection(title: "Physics") {
+                                LooseSection(session: session)
+                            }
+                        }
                         if entry.shape == .voxel {
                             CollapsibleSection(title: "Voxel & CSG") {
                                 VoxelSection(session: session)
@@ -1097,6 +1105,36 @@ private struct PropertiesPanel: View {
         case .voxel: kind = "Voxel"
         }
         return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
+    }
+}
+
+/// Whether the selected thing stays put, or falls and is pushed about.
+private struct LooseSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let btn = ButtonStyle(background: Theme.current.background, hover: Theme.current.hover, cornerRadius: 6, padding: 6)
+        let activeBtn = ButtonStyle(background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
+                                    cornerRadius: 6, padding: 6)
+        let density = session.scene.selectedDensity
+        return VStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
+                Text(density <= 0 ? "Stays where it is" : density < 1000 ? "Falls, and floats" : "Falls, and sinks",
+                     color: Theme.current.textSecondary)
+                Spacer()
+                Button("Fixed", style: density <= 0 ? activeBtn : btn) { session.setDensity(0) }
+                    .agentId("loose-off")
+                Button("Loose", style: density > 0 ? activeBtn : btn) {
+                    if density <= 0 { session.setDensity(LooseBody().density) }
+                }
+                .agentId("loose-on")
+            }
+            if density > 0 {
+                FluidSlider(label: "Density (kg/m³)", value: density, range: LooseBody.densities, decimals: 0, logarithmic: true) {
+                    session.setDensity($0)
+                }
+            }
+        }
     }
 }
 

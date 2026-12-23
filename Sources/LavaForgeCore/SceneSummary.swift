@@ -37,6 +37,8 @@ public struct SceneSummary: Equatable, Sendable {
     /// Light config of `selected` (default when `selected` is not a light).
     public var selectedLight: LightConfig
     public var selectedVoxel: VoxelConfig
+    /// Of `selected` if it is loose, kg/m3; 0 for fixed.
+    public var selectedDensity: Float
     /// Which of `selectedVoxel.springs` the flow slider sets, or -1.
     public var selectedSpring: Int32
     /// Whether the editor's auxiliary studio light and ambient IBL are active.
@@ -80,6 +82,7 @@ public struct SceneSummary: Equatable, Sendable {
         selectedCamera: CameraConfig = CameraConfig(),
         selectedLight: LightConfig = LightConfig(),
         selectedVoxel: VoxelConfig = VoxelConfig(),
+        selectedDensity: Float = 0,
         selectedSpring: Int32 = -1,
         studioLight: Bool = true,
         rayTracing: Bool = true, waterAging: Bool = true, walking: Bool = false,
@@ -108,6 +111,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedCamera = selectedCamera
         self.selectedLight = selectedLight
         self.selectedVoxel = selectedVoxel
+        self.selectedDensity = selectedDensity
         self.selectedSpring = selectedSpring
         self.studioLight = studioLight
         self.rayTracing = rayTracing
@@ -147,6 +151,7 @@ public struct SceneSummary: Equatable, Sendable {
             selectedCamera: sel?.camera ?? CameraConfig(),
             selectedLight: sel?.light ?? LightConfig(),
             selectedVoxel: sel?.voxel ?? VoxelConfig(),
+            selectedDensity: sel?.loose?.density ?? 0,
             selectedSpring: selectedSpring,
             studioLight: studioLight,
             rayTracing: rayTracing, waterAging: waterAging, walking: walking,

@@ -24,6 +24,7 @@ final class Engine: @unchecked Sendable {
     private var meshesWithLevels: Set<Int32> = []
     private(set) var meshData: [Int32: MeshData] = [:]
     let cubeMesh: Int32
+    let crateMesh: Int32
     let sphereMesh: Int32
     let planeMesh: Int32
     /// Cached asset mesh IDs by standardized file path, so loading a scene
@@ -648,14 +649,13 @@ final class Engine: @unchecked Sendable {
 
     /// How far the water's surface is above a point of the world, and how the
     /// water runs there: the flood's where it has ground, else the lakes, the
-    /// sea and the resting rivers. Nil in the dry. Tells the floods to keep a
-    /// copy of what is round the point, so it is for one point a frame.
-    func water(at p: SIMD3<Double>) -> (depth: Float, flow: Vec3)? {
+    /// sea and the resting rivers. Nil in the dry. The floods answer
+    /// near the points they were told to watch (watchWater).
+    func water(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> (depth: Float, flow: Vec3)? {
         var deepest: (depth: Float, flow: Vec3)?
-        for (id, entry) in cmsVolumes {
-            guard let world = worldMatrix(of: id), let inverse = world.inverse else { continue }
-            let local = inverse.transformPoint(Vec3(p)), at = [local.x, local.y, local.z]
-            let radius = lf_cms_planet_radius(entry.vol)
+        for volume in volumes {
+            let id = volume.id, world = volume.world, radius = volume.radius
+            let local = volume.inverse.transformPoint(Vec3(p)), at = [local.x, local.y, local.z]
             let elevation = radius > 0 ? Double(local.length) - Double(radius) : Double(local.y)
             func take(_ w: LFCmsWaterAt) {
                 let depth = Float(Double(w.surface) - elevation) * world.transformDirection(Vec3(1, 0, 0)).length
@@ -664,11 +664,7 @@ final class Engine: @unchecked Sendable {
             }
             var found = LFCmsWaterAt()
             var floods = false
-            if let flood = self.floods[id], flood.vol == entry.vol {
-                if lf_cms_flood_watch(flood.handle, at) == 1, flood.sleeping || paused, !flood.failed, !flood.waitingForLakes {
-                    let eye = inverse.transformPoint(camera.eye)
-                    _ = lf_cms_flood_step(flood.handle, 0, eye.x, eye.y, eye.z)
-                }
+            if let flood = self.floods[id], flood.vol == volume.vol {
                 let state = lf_cms_flood_water_at(flood.handle, at, &found)
                 if state == 1 { take(found) }
                 floods = state >= 0
@@ -688,7 +684,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func forgetWatchedWater() {
-        for flood in floods.values { lf_cms_flood_watch(flood.handle, nil) }
+        for flood in floods.values { lf_cms_flood_watch(flood.handle, nil, 0) }
     }
 
     /// Hand the flood's trade to the lakes' snapshot, unless a solve is
@@ -1035,6 +1031,8 @@ final class Engine: @unchecked Sendable {
     var walkFigure: WalkFigure?
     /// Counts edits of any terrain, for what is made from it.
     var terrainEdits = 0
+    /// While somebody walks, or something is loose.
+    var solid: SolidWorld?
     var pipesTold: (volumes: [Int32: OpaquePointer], constructs: [Construct]) = ([:], [])
     /// The electricity (PowerController), and the turbines' rotors: how far
     /// round each is, and how fast it turns, in radians.
@@ -1146,6 +1144,8 @@ final class Engine: @unchecked Sendable {
         meshData[sphereMesh] = MeshData.sphere
         planeMesh = meshes.add("Plane", bounds: MeshData.plane.bounds!, source: .primitive(.plane))
         meshData[planeMesh] = MeshData.plane
+        crateMesh = meshes.add("Crate", bounds: MeshData.crate.bounds!, source: .primitive(.crate))
+        meshData[crateMesh] = MeshData.crate
         authored = DemoScene.make(cube: cubeMesh)
         scene = authored
         let envPort = ProcessInfo.processInfo.environment["LAVA_FORGE_AGENT_PORT"]
@@ -1686,6 +1686,7 @@ final class Engine: @unchecked Sendable {
         case 4: return "Fluid Volume"
         case 5: return "Camera"
         case 6: return "Light"
+        case 8: return "Crate"
         default: return "Group"
         }
     }
@@ -1741,6 +1742,12 @@ final class Engine: @unchecked Sendable {
                 color: Vec4(1.0, 1.0, 1.0, 1.0), roughness: 0.88,
                 voxel: VoxelConfig(seed: 7, extent: 32.0, brickDepth: 3)
             )
+        case 8: // Crate
+            id = authored.add(
+                uniqueName("Crate"), transform: dropPlace(tall: 0.6),
+                mesh: crateMesh, color: Vec4(0.64, 0.47, 0.30, 1), roughness: 0.8
+            )
+            authored.update(id) { $0.loose = LooseBody() }
         default: // Group
             id = authored.add(uniqueName("Group"), parent: validParent)
         }
@@ -1802,6 +1809,16 @@ final class Engine: @unchecked Sendable {
 
     private func duplicateNodeUnrecorded(_ id: Int32) -> Int32 {
         guard let cloneID = authored.duplicate(id) else { return -1 }
+        if let node = scene[id], node.loose != nil {
+            // On top of where the first one lies now.
+            let size = meshes.bounds(of: node.mesh).map { ($0.max - $0.min) * node.transform.scale }
+            let up = up(at: worldMatrix(of: id)?.position ?? .zero, volumeFrames())
+            let inverse = worldMatrix(of: node.parent)?.inverse ?? .identity
+            authored.update(cloneID) {
+                $0.transform = node.transform
+                $0.transform.position += inverse.transformDirection(up * ((size?.length ?? 1) * 0.6 + 0.05))
+            }
+        }
         // Mirror the newly created nodes into the playing scene with matching IDs.
         for node in authored.nodes where scene.index(of: node.id) == nil {
             scene.adopt(node)
@@ -1846,6 +1863,7 @@ final class Engine: @unchecked Sendable {
 
     func newScene() {
         walk = nil
+        solid = nil
         var fresh = Scene()
         fresh.add(
             "Ground",
@@ -1877,6 +1895,7 @@ final class Engine: @unchecked Sendable {
         let baseDir = url.deletingLastPathComponent()
         var saved = authored
         saved.sky?.time = skyTime
+        for node in scene.nodes where node.loose != nil { saved.update(node.id) { $0.transform = node.transform } }
         var updates: [(Int32, VoxelConfig)] = []
         for node in authored.nodes {
             let id = node.id
@@ -1955,6 +1974,7 @@ final class Engine: @unchecked Sendable {
                 case .cube: return cubeMesh
                 case .sphere: return sphereMesh
                 case .plane: return planeMesh
+                case .crate: return crateMesh
                 }
             case .asset(let rawPath, let index):
                 let resolvedURL = rawPath.hasPrefix("/")
@@ -2043,8 +2063,10 @@ final class Engine: @unchecked Sendable {
         for id in Array(floods.keys) { dropFlood(id) }
         planets = newPlanets
         recipes = newRecipes
+        let hadSky = authored.sky != nil
         authored = loaded
         walk = nil
+        solid = nil
         scene = loaded
         history.clear()
         pruneVolumes()
@@ -2072,7 +2094,8 @@ final class Engine: @unchecked Sendable {
         scripts.bind(scene)
         dirty = true
         skyTime = loaded.sky?.time ?? 0
-        if loaded.sky != nil { studioLight = false }
+        // Lit by its sky; after one with a sky, one without would be dark.
+        if loaded.sky != nil { studioLight = false } else if hadSky { studioLight = true }
         sendScene()
         log("loaded scene from \(url.path) (\(authored.nodes.count) node(s))")
     }
@@ -2390,6 +2413,11 @@ final class Engine: @unchecked Sendable {
         for node in authored.nodes {
             if wasAuthored[node.id] == node, let live = wasPlaying[node.id] {
                 playing.adopt(live)
+            } else if node.loose != nil, let live = wasPlaying[node.id], wasAuthored[node.id]?.transform == node.transform {
+                // It lies where it fell, whatever else about it changed.
+                var kept = node
+                kept.transform = live.transform
+                playing.adopt(kept)
             } else {
                 playing.adopt(node)
             }
@@ -2925,7 +2953,9 @@ final class Engine: @unchecked Sendable {
             powerMadeKw: power.madeWatts / 1000,
             powerUsedKw: power.usedWatts / 1000,
             turbineFlow: Float(turbines.values.reduce(0) { $0 + $1.flow }),
-            skyHour: Float(skyHour ?? -1)
+            skyHour: Float(skyHour ?? -1),
+            looseCount: UInt32(solid?.loose.count ?? 0),
+            looseAwake: UInt32(solid?.loose.values.reduce(0) { $0 + ($1.awake ? 1 : 0) } ?? 0)
         )
         outbox.sendUnreliable { $0.perfStats(stats: msg) }
     }
@@ -3540,7 +3570,7 @@ final class Engine: @unchecked Sendable {
         }
         syncSprings()
         moveGates(paused ? 0 : delta)
-        advanceWalk(delta)
+        advancePhysics(delta)
         followStructures()
         followRivers()
         if !paused { advanceRivers(delta) }

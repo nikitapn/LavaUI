@@ -395,6 +395,16 @@ public struct ScriptBinding: Equatable, Sendable {
     }
 }
 
+/// Something that falls, is pushed and carried about, and floats.
+public struct LooseBody: Codable, Equatable, Sendable {
+    /// kg/m3: under 1000 it floats.
+    public var density: Float
+    public static let densities: ClosedRange<Float> = 20...12000
+
+    /// Light wood and air: a 0.6 m crate of it is 54 kg.
+    public init(density: Float = 250) { self.density = density }
+}
+
 public struct SceneNode: Equatable, Sendable {
     public var id: Int32
     public var name: String
@@ -423,6 +433,8 @@ public struct SceneNode: Equatable, Sendable {
     public var light: LightConfig?
     /// Optional CMS voxel / CSG sculptable object.
     public var voxel: VoxelConfig?
+    /// Moves by itself, with what hangs on it. Nil for what stays put.
+    public var loose: LooseBody?
 
     public var shape: Shape {
         if camera != nil { return .camera }
@@ -438,8 +450,9 @@ public struct SceneNode: Equatable, Sendable {
         emissive: Float = 0, metallic: Float = 0, roughness: Float = 0.45,
         script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
         glass: Glass? = nil, camera: CameraConfig? = nil, light: LightConfig? = nil,
-        voxel: VoxelConfig? = nil
+        voxel: VoxelConfig? = nil, loose: LooseBody? = nil
     ) {
+        self.loose = loose
         self.id = id
         self.name = name
         self.parent = parent

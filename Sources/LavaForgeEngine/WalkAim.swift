@@ -11,7 +11,7 @@ extension Engine {
     static let walkReach: Double = 6
 
     /// What the app draws in the middle of the view (`WalkAim`).
-    enum WalkAimState: UInt8 { case none, usable, panel }
+    enum WalkAimState: UInt8 { case none, usable, panel, carrying, liftable }
 
     /// The app holds the pointer, or gave it back.
     func setWalkPointer(_ held: Bool) {
@@ -39,6 +39,10 @@ extension Engine {
         } else if buildActive, buildMode != 3 {
             walk.panel = nil
             updateBuildHover(x: 0.5, y: 0.5)
+        } else if walk.hold != nil {
+            walk.panel = nil
+            forgetAim()
+            state = .carrying
         } else {
             walk.panel = nil
             let target = walkTarget(walk)
@@ -47,7 +51,7 @@ extension Engine {
                 dirty = true
             }
             hmi.hover(target?.screen == nil ? nil : target?.hit.ref, at: target?.screen, pointing: false, engine: self)
-            if target != nil { state = .usable }
+            if target != nil { state = .usable } else if liftable(walk) != nil { state = .liftable }
         }
         if state != walk.aimed {
             walk.aimed = state
@@ -63,6 +67,8 @@ extension Engine {
         guard let ray = buildWorldRay(x: 0.5, y: 0.5), let hit = operableHit(ray) else { return nil }
         let off = ray.origin + ray.dir * Double(hit.distance) - walk.head
         guard (off * off).sum() < Self.walkReach * Self.walkReach else { return nil }
+        // Nor behind something that can be lifted out of the way.
+        if let thing = liftable(walk), thing.far < Double(hit.distance) { return nil }
         guard isHMI(hit) else { return (hit, nil) }
         // Not its back, nor its frame.
         guard let at = hmi.screenPixel(worldRay: ray, hit: hit, engine: self) else { return nil }
@@ -80,12 +86,20 @@ extension Engine {
             }
             return
         }
+        if walk.hold != nil {
+            if pressed { letGo(walk, throwing: button == 1) }
+            return
+        }
         guard button == 0 else { return }
         if buildActive, buildMode != 3 {
             if pressed { pointerDown(x: 0.5, y: 0.5) } else { pointerUp(x: 0.5, y: 0.5, moved: 0) }
             return
         }
-        guard pressed, let target = walkTarget(walk) else { return }
+        guard pressed else { return }
+        guard let target = walkTarget(walk) else {
+            if let thing = liftable(walk) { pickUp(thing.node, walk) }
+            return
+        }
         if let screen = target.screen {
             walk.panel = (target.hit.ref, screen)
             dirty = true

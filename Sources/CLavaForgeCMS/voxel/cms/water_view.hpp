@@ -9,6 +9,8 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace cms {
 
@@ -21,11 +23,13 @@ struct WaterAt {
 
 class WaterView {
 public:
-  // The tiles within a tile's side of `centre`, or every wet one without.
+  // The tiles within a tile's side of any of `centres`, or every wet one.
   // Reads the few back from the GPU that are only there.
-  static std::shared_ptr<const WaterView> of(const LayeredFlow& flow, const std::optional<vec3>& centre);
+  static std::shared_ptr<const WaterView> near(const LayeredFlow& flow, std::span<const vec3> centres);
+  static std::shared_ptr<const WaterView> all(const LayeredFlow& flow);
 
-  const std::optional<vec3>& centre() const { return centre_; }
+  // Whether it was made for somewhere within `far` of `pos`.
+  bool madeFor(const vec3& pos, float far) const;
   // Whether the flood had a tile over `pos`; its water there, if any stands
   // about that height. Feet a little under a floor still count, as a column
   // has one floor for a metre of slope.
@@ -42,10 +46,11 @@ private:
     std::vector<Water> water;
   };
   LayeredFlow::Settings settings_;
-  std::optional<vec3> centre_;
+  std::vector<vec3> centres_;
   HashMap<u64, Tile> tiles_;
   static_assert(LayeredFlow::kTileCols <= 256);
 
+  static std::shared_ptr<WaterView> of(const LayeredFlow& flow, const std::vector<LayeredFlow::TileKey>& keys);
   const Tile* find(const vec3& pos, i32& lx, i32& lz, double& elev) const;
 };
 

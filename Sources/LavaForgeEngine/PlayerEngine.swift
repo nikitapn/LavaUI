@@ -59,6 +59,7 @@ final class PlayerEngine: @unchecked Sendable {
     /// Each `lamp` volume's wax, by node; stepped once a frame.
     private var lampModels: [Int32: LavaLampModel] = [:]
     private let cubeMesh: Int32
+    private let crateMesh: Int32
     private let sphereMesh: Int32
     private let planeMesh: Int32
 
@@ -85,6 +86,7 @@ final class PlayerEngine: @unchecked Sendable {
         cubeMesh = meshes.add("Cube", bounds: MeshData.cube.bounds!, source: .primitive(.cube))
         sphereMesh = meshes.add("Sphere", bounds: MeshData.sphere.bounds!, source: .primitive(.sphere))
         planeMesh = meshes.add("Plane", bounds: MeshData.plane.bounds!, source: .primitive(.plane))
+        crateMesh = meshes.add("Crate", bounds: MeshData.crate.bounds!, source: .primitive(.crate))
     }
 
     func start(
@@ -107,6 +109,7 @@ final class PlayerEngine: @unchecked Sendable {
             try upload(MeshData.cube, as: cubeMesh, name: "Cube")
             try upload(MeshData.sphere, as: sphereMesh, name: "Sphere")
             try upload(MeshData.plane, as: planeMesh, name: "Plane")
+            try upload(MeshData.crate, as: crateMesh, name: "Crate")
         }
 
         let url = URL(fileURLWithPath: scenePath).standardizedFileURL
@@ -126,6 +129,7 @@ final class PlayerEngine: @unchecked Sendable {
                 case .cube: return cubeMesh
                 case .sphere: return sphereMesh
                 case .plane: return planeMesh
+                case .crate: return crateMesh
                 }
             case .asset(let rawPath, let index):
                 let resolvedURL = rawPath.hasPrefix("/")

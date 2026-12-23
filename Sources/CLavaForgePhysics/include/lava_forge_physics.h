@@ -32,6 +32,48 @@ void lf_physics_remove(LFPhysics *physics, uint64_t body);
 /// How far along `ray` something is hit, 0...1; 1 when nothing is.
 float lf_physics_ray(LFPhysics *physics, const double origin[3], const float ray[3]);
 
+/// The same, and which loose body it was: 0 for none, or something fixed. One
+/// that is carried is looked through.
+float lf_physics_ray_loose(LFPhysics *physics, const double origin[3], const float ray[3], uint64_t *body);
+
+/// Something that falls, is pushed about and floats, and sleeps once it lies
+/// still. Made of convex hulls round `counts[i]` points each, in the body's own
+/// space. `density` in kg/m3. Returns 0 for points with no room between them.
+uint64_t lf_loose_add(LFPhysics *physics, const float *xyz, const uint32_t *counts, uint32_t hulls, float density,
+                      const double position[3], const float rotation[4], uint32_t awake);
+/// Puts it somewhere, still, and wakes it.
+void lf_loose_place(LFPhysics *physics, uint64_t body, const double position[3], const float rotation[4]);
+void lf_loose_set_velocity(LFPhysics *physics, uint64_t body, const float velocity[3]);
+void lf_loose_wake(LFPhysics *physics, uint64_t body);
+
+typedef struct LFLoose {
+  double   position[3];
+  float    rotation[4];
+  float    velocity[3];
+  float    mass;     ///< kg
+  float    reach;    ///< no part of it is further from its middle, m
+  double   middle[3];
+  uint32_t awake;
+} LFLoose;
+/// Returns 0 for a body that is not there.
+uint32_t lf_loose_get(LFPhysics *physics, uint64_t body, LFLoose *out);
+
+/// What acts on an awake body during a step.
+typedef struct LFPull {
+  uint64_t body;
+  float    gravity[3];  ///< m/s2
+  uint32_t wet;
+  double   surface[3];  ///< a point of the water's surface over it
+  float    flow[3];     ///< the water's velocity, m/s
+  /// Held in the air at a place instead, by somebody.
+  uint32_t carried;
+  double   hands[3];
+  float    turn[4];
+} LFPull;
+/// One step, of no more than 1/30 s. Sleeping bodies cost nothing in it and are
+/// not woken by their pull.
+void lf_physics_step(LFPhysics *physics, const LFPull *pulls, uint32_t count, float seconds);
+
 /// Somebody on foot: a capsule moved by hand, not a body, held up over the
 /// ground by a spring so that it walks up steps. In deep water it swims.
 typedef struct LFWalker {
@@ -41,6 +83,8 @@ typedef struct LFWalker {
   uint32_t on_ground;
   uint32_t swimming;
   float    climb;       ///< seconds left to get out of the water over an edge
+  uint64_t standing;    ///< the loose body underfoot, 0 for none
+  float    carried[3];  ///< its velocity there, m/s
 } LFWalker;
 
 typedef struct LFWalkerInput {

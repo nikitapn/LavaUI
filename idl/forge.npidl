@@ -161,6 +161,8 @@ message ForgeScene {
   /// (-1 for none).
   voxelSprings: vector<ForgeSpring>;
   selectedSpring: i32;
+  /// The selected node's density if it is loose, kg/m3; 0 for fixed.
+  selectedDensity: f32;
   /// Whether the editor's auxiliary studio light and ambient IBL are on.
   studioLight: boolean;
   /// Whether the renderer was made with hardware ray tracing asked for.
@@ -309,6 +311,9 @@ message ForgePerfStats {
   turbineFlow: f32;
   /// The hour by the sun where the camera is, 0 to 24; below 0 without a sky.
   skyHour: f32;
+  /// Loose things in the scene, and those that move.
+  looseCount: u32;
+  looseAwake: u32;
 }
 
 /// Hosted by the app. Every call comes from the engine.
@@ -361,7 +366,8 @@ interface ForgeViewport {
   [unreliable] void OpenHmi(panelId: in string);
   /// What the middle of the view is on while the pointer is held: 0 nothing
   /// to use, 1 something, 2 a touchscreen is being worked, and Look moves the
-  /// cursor on it.
+  /// cursor on it, 3 something is carried, which button 0 puts down and 1
+  /// throws, 4 something to pick up.
   void WalkAim(state: in u8);
 }
 
@@ -440,6 +446,9 @@ interface ForgeEngine {
 
   /// Updates a light node's kind, colour, intensity, range, and cone live.
   void SetLightConfig(node: in i32, config: in ForgeLightConfig);
+  /// Lets a mesh fall, be pushed, carried and float, with what hangs on it.
+  /// `density` in kg/m3; 0 fixes it where it lies.
+  void SetLoose(node: in i32, density: in f32);
 
   /// Toggles the editor's auxiliary studio lighting and ambient IBL.
   void SetStudioLight(enabled: in boolean);
@@ -452,7 +461,8 @@ interface ForgeEngine {
   /// (-1 stops the preview target and frees its buffers).
   void SetPreviewCamera(node: in i32) raises(EngineFailure);
 
-  /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume, 5 camera, 6 light.
+  /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume, 5 camera, 6 light,
+  /// 7 voxel object, 8 crate, dropped where the camera looks.
   i32 AddNode(kind: in u8, parent: in i32);
   void DeleteNode(node: in i32);
   i32 DuplicateNode(node: in i32);

@@ -181,16 +181,30 @@ A turbine in a dam makes electricity, cables carry it, and lamps use it. `power.
 **Walk** in the toolbar stands a 1.8 m figure on what the camera looks at and puts the camera behind it, which is also how to judge the size of what is built. WASD walks (1.8 m/s), Shift runs (5.5), Space jumps, dragging looks about, the wheel brings the camera nearer until it looks from the head, and Escape stops. Building and digging work meanwhile.
 
 - **Physics engine**: [Box3D](https://github.com/erincatto/box3d), the submodule `third-party/box3d`, pinned to a commit because it is still version 0.1 and calls its character mover experimental. It is built with `BOX3D_DOUBLE_PRECISION`: positions in the world are doubles and everything within a body is float, so nothing shakes 10 km from the origin and no origin has to be shifted. The define changes the sizes of its structs. Only `CLavaForgePhysics` includes its headers; everybody else sees `lava_forge_physics.h`.
-- **Gravity**: Box3D has one gravity vector for a world, which no planet has. Its own is zero. The walker falls towards the planet's middle, and bodies that move by themselves will each need that force.
-- **What is solid** exists only near the walker (`WalkController.swift`): build parts and the scene's meshes within 40 m, as they are drawn, gate panels where they stand, but no cables or turbine rotors; and the terrain at least 8 m round.
-- **Terrain** is triangles made from the field's finest cells (`collision_mesh.hpp`), 16 cells to a block, not the drawn chunks: those change with the view. Two blocks a frame are made, and all of them again after an edit. The walker stands still when the block under it is not there yet.
+- **Gravity**: Box3D has one gravity vector for a world, which no planet has. Its own is zero. The walker falls towards the planet's middle, and what is loose is given that force every step.
+- **What is solid** (`SolidWorld.swift`) exists only near the walker and near loose things: build parts and the scene's meshes within 40 m, as they are drawn, gate panels where they stand, but no cables or turbine rotors; and the terrain at least 8 m round.
+- **Terrain** is triangles made from the field's finest cells (`collision_mesh.hpp`), 16 cells to a block, not the drawn chunks: those change with the view. Two blocks a frame are made, and all of them again after an edit. A block whose triangles an edit did not change is left alone, as taking ground away wakes what lies on it. The walker stands still when the block under it is not there yet.
 - **The walker** (`lf_walker_step`) is a capsule moved by Box3D's cast and plane solver, held 0.4 m over the ground by a spring, which is what climbs steps. Steeper than 50° does not hold it. Triangles are solid from outside only, so a walker who gets buried is put on top of the ground.
 
-- **Water** (`Engine.water(at:)`) is asked for at the feet once a frame. Where the flood has ground it answers; elsewhere the lakes and sea of the planet file, and the resting rivers. The flood runs on its own thread and partly on the GPU, so it leaves a copy of what is within 16 m of the walker (`water_view.hpp`) after every step, and a last one when it goes to rest.
+- **Water** (`Engine.water(at:)`) is asked for at the feet once a frame. Where the flood has ground it answers; elsewhere the lakes and sea of the planet file, and the resting rivers. The flood runs on its own thread and partly on the GPU, so it leaves a copy of what is within 16 m of the walker and of up to 48 loose things (`water_view.hpp`) after every step, and a last one when it goes to rest.
 - **Wading** is slower the deeper it is, and from the knees up the current pushes. **Swimming** starts at 1.5 m and ends at 1.3 m. The walker floats with the head out, drifts with the current and swims at 1.2 m/s, with Shift 2.2. C dives and Space comes up; under water, or looking steeply down, it swims where the camera looks. Space while swimming against an edge climbs out, if there is room to stand on it and it is not more than about 0.9 m over the water. Holding the breath is not limited.
 - **The camera** stays on the side of the surface that the head is on.
 
-The walker does not push the water: no splashes or wake. Streams in the air (particles) do not count as water, and nothing else moves by itself yet.
+The walker does not push the water: no splashes or wake. Streams in the air (particles) do not count as water.
+
+### Loose things
+
+**+ Add ▸ Crate** drops a wooden crate of 0.6 m and 54 kg where the camera looks, or before the walker. Any mesh can be made loose under **Properties ▸ Physics**, with what hangs on it; its density decides its weight and whether it floats (under 1000 kg/m³). On foot, a click picks up what is under the dot or before the figure, up to 90 kg, another puts it down and the right button throws it. Walking into something pushes it with up to 420 N.
+
+- **A loose thing is a scene node** (`SceneNode.loose`), so it is selected, moved, duplicated, painted, saved and undone like any other. Its body is the convex hull of its mesh. The playing scene's transform follows the body; the authored one is where it was put, which is where Reset puts it back. Saving saves where things lie. Undoing something else about a node leaves it where it lies.
+- **Steps** are always 1/60 s, whatever the frames do. With steps that change from frame to frame a pile of 300 crept for ever and never slept.
+- **Sleep** (`LooseController.swift`). What lies still sleeps. Further than 30 m from the walker, or from the editor's camera and what it looks at, sleepers have no body and need no ground, so they cost nothing. After an edit to terrain or parts, or while a gate moves, they are woken a few at a time to see whether they still lie on something.
+- **Water** pushes up each eighth of the box round a thing and drags it along (`buoy`). Light cubes do not float upright, as real ones do not. Near sleepers are asked a few times a second whether the water has come. Far ones are not: a flood that reaches them finds them only when somebody comes near.
+- **Buried** things come out on top, as the walker does.
+- Moving meshes (scripts) and gates are put where they are each frame rather than given a speed, so they wake what lies on them but do not carry it along smoothly.
+- Loose things do not hold back water, and do not weigh on anything built.
+
+The agent's `set_loose` makes a node loose or fixed and lists what is loose and whether it is awake; `walk` takes `aim` and `button` for picking up and throwing. `Tests/LavaForgePhysicsTests/LooseTests.swift` has the rules.
 
 ## 10. Phased Implementation Plan
 

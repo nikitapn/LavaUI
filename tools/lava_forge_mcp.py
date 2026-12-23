@@ -26,6 +26,7 @@ NODE_KINDS: dict[str, int] = {
     "fluid_volume": 4,
     "camera": 5,
     "light": 6,
+    "crate": 8,
 }
 
 
@@ -143,6 +144,8 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             r = engine_call(name)
         elif name == "set_water_aging":
             r = engine_call(name, {"enabled": arguments["enabled"]})
+        elif name == "set_loose":
+            r = engine_call(name, dict(arguments))
         elif name == "set_sky":
             r = engine_call(name, dict(arguments))
         elif name == "set_ray_tracing":
@@ -342,7 +345,7 @@ TOOLS = [
     },
     {
         "name": "add_node",
-        "description": "Add a node to the scene. kind: group|cube|sphere|plane|volume|camera|light (or 0..6).",
+        "description": "Add a node to the scene. kind: group|cube|sphere|plane|volume|camera|light|crate (or 0..6, 8). A crate is loose and drops where the camera looks.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -490,6 +493,18 @@ TOOLS = [
             "undo/redo labels."
         ),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_loose",
+        "description": (
+            "Make a mesh node fall, be pushed about and float: density in kg/m3 (under 1000 floats), 0 fixes it "
+            "where it lies. Lists every loose node, where its middle is and whether it is awake; "
+            "with no arguments it only lists."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"node": {"type": "integer"}, "density": {"type": "number"}},
+        },
     },
     {
         "name": "set_sky",

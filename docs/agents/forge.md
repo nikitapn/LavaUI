@@ -135,12 +135,18 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   it for upload: seams left out hung the GPU (Xid 109 in `journalctl -k`).
 - Physics is Box3D behind `Sources/CLavaForgePhysics`. Never include a Box3D
   header anywhere else: it is built for large worlds and its structs change
-  size with that define. Walking and what is solid are in `WalkController.swift`
-  ([Walking](../forge-build-system.md#9-walking)). The engine's agent command
+  size with that define. Walking is in `WalkController.swift`, what is solid in
+  `SolidWorld.swift` and what falls and floats in `LooseController.swift`
+  ([Walking](../forge-build-system.md#9-walking)). Step the world only by
+  1/60 s (`stepLoose`): piles never sleep with steps that vary. The engine's agent command
   `walk` starts it, holds keys and says where the walker is.
 - The [orbits and local physics proposal](../forge-orbits.md) covers moving
   planets, moons and asteroids, surface-local collision worlds, sleep,
   and transfers between frames.
+- The [multiplayer proposal](../forge-multiplayer.md) covers server ownership,
+  shared physics, water replication and a reproducible bandwidth experiment.
+  The [dedicated server plan](../forge-dedicated-server.md) describes headless
+  Vulkan water, tick scheduling, persistence and the first two-player test.
 
 ## Wax and lamp authoring
 

@@ -164,7 +164,7 @@ extension Engine {
     }
 
     /// The closest placed part under the cursor, across all constructs.
-    private func buildPartHit(_ worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>)) -> ConstructPartHit? {
+    func buildPartHit(_ worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>)) -> ConstructPartHit? {
         Dictionary(grouping: constructs(along: worldRay), by: \.hostNodeId).compactMap { hostId, group in
             let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
             return BuildSnapper.raycastParts(rayOrigin: r.origin, rayDir: r.dir, constructs: group, catalog: buildCatalog)

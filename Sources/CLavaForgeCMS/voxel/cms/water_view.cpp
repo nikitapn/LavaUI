@@ -10,35 +10,49 @@ u64 packed(const LayeredFlow::TileKey& k) {
 }
 } // namespace
 
-std::shared_ptr<const WaterView> WaterView::of(const LayeredFlow& flow, const std::optional<vec3>& centre) {
-  auto view = std::make_shared<WaterView>();
-  view->settings_ = flow.settings();
-  view->centre_ = centre;
-  std::vector<LayeredFlow::TileKey> keys;
-  if (centre) {
-    const double side = double(LayeredFlow::kTileSide) * flow.settings().spacing;
+std::shared_ptr<const WaterView> WaterView::near(const LayeredFlow& flow, std::span<const vec3> centres) {
+  const double side = double(LayeredFlow::kTileSide) * flow.settings().spacing;
+  std::vector<vec3> points;
+  points.reserve(centres.size() * 25);
+  for (const vec3& centre : centres) {
     vec3 a(1, 0, 0), b(0, 0, 1);
     if (flow.isPlanet()) {
-      const vec3 up = hlslpp::normalize(*centre);
+      const vec3 up = hlslpp::normalize(centre);
       a = hlslpp::normalize(hlslpp::cross(up, std::abs(float(up.x)) < 0.9f ? vec3(1, 0, 0) : vec3(0, 1, 0)));
       b = hlslpp::cross(up, a);
     }
     // Every half a side: tiles do not lie along `a` and `b`, and shrink
     // towards the corners of a cube's face.
-    std::vector<vec3> points;
     for (int i = -2; i <= 2; ++i)
-      for (int j = -2; j <= 2; ++j) points.push_back(*centre + a * float(i * side * 0.5) + b * float(j * side * 0.5));
-    flow.syncTilesUnder(points);
-    for (const vec3& p : points) {
-      LayeredFlow::TileKey k{};
-      i32 lx = 0, lz = 0;
-      double elev = 0;
-      if (flow.locateWorld(p, k, lx, lz, elev)) keys.push_back(k);
-    }
-  } else {
-    flow.syncWetTiles();
-    flow.wetTileKeys(keys);
+      for (int j = -2; j <= 2; ++j) points.push_back(centre + a * float(i * side * 0.5) + b * float(j * side * 0.5));
   }
+  flow.syncTilesUnder(points);
+  std::vector<LayeredFlow::TileKey> keys;
+  for (const vec3& p : points) {
+    LayeredFlow::TileKey k{};
+    i32 lx = 0, lz = 0;
+    double elev = 0;
+    if (flow.locateWorld(p, k, lx, lz, elev)) keys.push_back(k);
+  }
+  auto view = of(flow, keys);
+  view->centres_.assign(centres.begin(), centres.end());
+  return view;
+}
+
+std::shared_ptr<const WaterView> WaterView::all(const LayeredFlow& flow) {
+  std::vector<LayeredFlow::TileKey> keys;
+  flow.syncWetTiles();
+  flow.wetTileKeys(keys);
+  return of(flow, keys);
+}
+
+bool WaterView::madeFor(const vec3& pos, float far) const {
+  return std::any_of(centres_.begin(), centres_.end(), [&](const vec3& c) { return float(hlslpp::length(pos - c)) <= far; });
+}
+
+std::shared_ptr<WaterView> WaterView::of(const LayeredFlow& flow, const std::vector<LayeredFlow::TileKey>& keys) {
+  auto view = std::make_shared<WaterView>();
+  view->settings_ = flow.settings();
   for (const auto& k : keys) {
     if (k.level != 0 || view->tiles_.contains(packed(k))) continue;
     Tile tile{k, {}};

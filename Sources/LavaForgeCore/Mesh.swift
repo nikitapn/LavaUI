@@ -9,6 +9,8 @@ public enum PrimitiveKind: String, Codable, Equatable, Sendable, CaseIterable {
     case cube
     case sphere
     case plane
+    /// 0.6 m of planks, a frame round each side.
+    case crate
 }
 
 /// Where a mesh in `MeshLibrary` came from, so `scene.json` can reference it
@@ -141,11 +143,14 @@ public struct MeshData: Equatable, Sendable {
         return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
     }()
 
+    public static let crate = ProceduralPartMeshes.crate(side: 0.6)
+
     public static func primitive(_ kind: PrimitiveKind) -> MeshData {
         switch kind {
         case .cube: cube
         case .sphere: sphere
         case .plane: plane
+        case .crate: crate
         }
     }
 }

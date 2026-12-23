@@ -164,6 +164,14 @@ struct PerfOverlay: View {
                         Text(String(format: "%02d:%02d", minutes / 60, minutes % 60), color: fg, font: font, lineLimit: 1)
                     }
                 }
+                if st.looseCount > 0 {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text("LOOSE", color: dim, font: font, lineLimit: 1)
+                        Text("\(st.looseCount)", color: fg, font: font, lineLimit: 1)
+                        Spacer()
+                        Text(st.looseAwake > 0 ? "\(st.looseAwake) moving" : "at rest", color: muted, font: font, lineLimit: 1)
+                    }
+                }
                 if st.powerActive {
                     separator()
                     HStack(alignment: .center, spacing: 6) {

@@ -395,6 +395,35 @@ public enum ProceduralPartMeshes {
         return b.finish()
     }
 
+    /// Boards with gaps between them, in a frame of beams. About its middle.
+    static func crate(side: Float) -> MeshData {
+        var b = Builder()
+        let h = side / 2, beam = side * 0.13, back = side * 0.035, gap = side * 0.012
+        func box(_ axis: Int, _ a: Vec3, _ c: Vec3) {
+            // Given with the side's outward way along Z.
+            func turn(_ v: Vec3) -> Vec3 { axis == 0 ? v : axis == 1 ? Vec3(v.z, v.x, v.y) : Vec3(v.y, v.z, v.x) }
+            let p = turn(a), q = turn(c)
+            b.addBox(min: Vec3(min(p.x, q.x), min(p.y, q.y), min(p.z, q.z)), max: Vec3(max(p.x, q.x), max(p.y, q.y), max(p.z, q.z)))
+        }
+        // Dark inside, seen between the boards.
+        let inner = h - back - side * 0.03
+        b.addBox(min: Vec3(repeating: -inner), max: Vec3(repeating: inner))
+        for axis in 0..<3 {
+            for s in [-1, 1] as [Float] {
+                for t in [-1, 1] as [Float] {
+                    // The beams along each edge, once.
+                    box(axis, Vec3(s * h, t * h, -h), Vec3(s * (h - beam), t * (h - beam), h))
+                }
+                let boards = 4, wide = (side - 2 * beam) / Float(boards)
+                for k in 0..<boards {
+                    let x = -h + beam + wide * Float(k)
+                    box(axis, Vec3(x + gap / 2, -h + beam, s * (h - back)), Vec3(x + wide - gap / 2, h - beam, s * (inner - 0.001)))
+                }
+            }
+        }
+        return b.finish()
+    }
+
     /// Boxes of cells, as they are: walls meet without a seam.
     private static func makeBoxes(_ boxes: [CellBox], cs: Float) -> MeshData {
         var b = Builder()

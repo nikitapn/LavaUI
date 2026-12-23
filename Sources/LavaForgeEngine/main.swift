@@ -161,6 +161,7 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setLightConfig(node: Int32, config: ForgeLightConfig) {
         engine.setLightConfig(node: node, LightConfig(config))
     }
+    override func setLoose(node: Int32, density: Float) { engine.setLoose(node: node, density: density) }
     override func setStudioLight(enabled: Bool) {
         engine.setStudioLight(enabled)
     }

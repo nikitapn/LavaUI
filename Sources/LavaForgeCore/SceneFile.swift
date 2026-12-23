@@ -153,6 +153,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         public var camera: CameraConfig?
         public var light: LightConfig?
         public var voxel: VoxelConfig?
+        public var loose: LooseBody?
         /// Backwards-compatible alias for scenes saved before `voxel` rename.
         public var terrain: VoxelConfig?
     }
@@ -252,7 +253,8 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 volume: node.volume.map(VolumeRecord.init),
                 camera: node.camera,
                 light: node.light,
-                voxel: voxel
+                voxel: voxel,
+                loose: node.loose
             )
         }
     }
@@ -304,7 +306,8 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 glass: record.glass?.glass,
                 camera: record.camera,
                 light: record.light,
-                voxel: record.voxel ?? record.terrain
+                voxel: record.voxel ?? record.terrain,
+                loose: record.loose
             )
             scene.adopt(node)
         }

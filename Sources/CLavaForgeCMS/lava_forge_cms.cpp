@@ -1317,7 +1317,7 @@ struct LFCmsFlood {
   // The water round whoever stands in it (lf_cms_flood_watch): where they
   // are, and the last copy, whole once the flood was paged out.
   std::mutex viewMutex;
-  std::optional<vec3> watched;
+  std::vector<vec3> watched;
   std::shared_ptr<const cms::WaterView> view;
   int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
@@ -1418,7 +1418,7 @@ int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
         if (f->hybrid) {
           f->hybrid->capture(archive);
           archive.park();
-          auto view = cms::WaterView::of(f->hybrid->swe(), std::nullopt);
+          auto view = cms::WaterView::all(f->hybrid->swe());
           {
             std::lock_guard lock(f->viewMutex);
             f->view = std::move(view);
@@ -1755,17 +1755,18 @@ static void writeWater(LFCmsWaterAt* out, float surface, float floor, const vec3
   if (out) *out = {surface, floor, {float(v.x), float(v.y), float(v.z)}};
 }
 
-int32_t lf_cms_flood_watch(LFCmsFlood* flood, const float pos[3]) {
+int32_t lf_cms_flood_watch(LFCmsFlood* flood, const float* points, uint32_t count) {
   if (!flood || !flood->hybrid) return 0;
   const bool resting = !flood->busy() && !flood->cold && flood->wet;
   std::lock_guard lock(flood->viewMutex);
-  if (!pos) {
-    flood->watched.reset();
-    return 0;
+  flood->watched.clear();
+  bool reaches = true;
+  for (uint32_t i = 0; i < count; ++i) {
+    const vec3 at(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]);
+    flood->watched.push_back(at);
+    reaches = reaches && flood->view && flood->view->madeFor(at, 6.0f);
   }
-  const vec3 at(pos[0], pos[1], pos[2]);
-  flood->watched = at;
-  return resting && (!flood->view || !flood->view->centre() || float(hlslpp::length(at - *flood->view->centre())) > 6.0f);
+  return resting && !reaches;
 }
 
 int32_t lf_cms_flood_water_at(LFCmsFlood* flood, const float pos[3], LFCmsWaterAt* out) {
@@ -1971,15 +1972,15 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         }
         hw.advance(ticks);
         flood->tick += ticks;
-        std::optional<vec3> watched;
+        std::vector<vec3> watched;
         {
           std::lock_guard lock(flood->viewMutex);
           watched = flood->watched;
-          if (!watched) flood->view = nullptr;
+          if (watched.empty()) flood->view = nullptr;
         }
-        if (watched) {
+        if (!watched.empty()) {
           ZoneScopedN("CMS water view");
-          auto view = cms::WaterView::of(hw.swe(), watched);
+          auto view = cms::WaterView::near(hw.swe(), watched);
           std::lock_guard lock(flood->viewMutex);
           flood->view = std::move(view);
         }
