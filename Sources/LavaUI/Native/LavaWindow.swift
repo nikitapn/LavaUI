@@ -598,6 +598,7 @@ public final class LavaWindow {
     }
 
     private func processInputEvent(_ ev: InputEvent) {
+        if PointerLock.take(ev, window: id) { return }
         switch ev.kind {
         case .mouseDown:
             Tooltips.dismiss()

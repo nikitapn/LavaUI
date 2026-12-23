@@ -175,6 +175,8 @@ public:
 
   /// The pointer image over a window. See `AppWindow::setCursorShape`.
   void setCursorShape(uint32_t shape, uint32_t windowId = 0);
+  /// See `AppWindow::lockPointer`.
+  void lockPointer(bool locked, uint32_t windowId = 0);
 
   /// True while minimized. A live GLFW query, not a cached flag — WM
   /// minimize/restore doesn't route through `setWindowVisible`, so caching

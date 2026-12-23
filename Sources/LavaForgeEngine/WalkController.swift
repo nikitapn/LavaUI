@@ -38,6 +38,12 @@ final class Walk {
     /// To come back to after falling out of the world.
     var lastGround = SIMD3<Double>.zero
     var falling = 0.0
+    /// The app holds the pointer: the middle of the view aims (WalkAim).
+    var aiming = false
+    /// The touchscreen being worked, and where its cursor is. The walker
+    /// stands still meanwhile.
+    var panel: (ref: PartRef, at: SIMD2<Float>)?
+    var aimed: Engine.WalkAimState?
     /// Since it was put there, seconds.
     var age = 0.0
 
@@ -137,6 +143,7 @@ extension Engine {
     func stopWalking() {
         guard walk != nil else { return }
         walk = nil
+        forgetAim()
         forgetWatchedWater()
         dirty = true
         sendScene()
@@ -192,6 +199,9 @@ extension Engine {
 
     func advanceWalk(_ delta: Double) {
         guard let walk else { return }
+        defer { aimWalk(walk) }
+        let flyKeys = walk.panel == nil ? self.flyKeys : []
+        if walk.panel != nil { walk.jump = false }
         let up = walkUp(at: walk.position)
         walk.up = up
         walk.heading = Walk.across(walk.heading, up)
@@ -293,9 +303,12 @@ extension Engine {
 
     func turnWalk(dx: Float, dy: Float) {
         guard let walk else { return }
-        let q = Quat.axisAngle(walk.up, -dx * 0.0055)
+        if walk.panel != nil { return moveWalkCursor(walk, dx: dx, dy: dy) }
+        // Slower than a drag, which has only the width of the view.
+        let turn: Float = walk.aiming ? 0.003 : 0.0055
+        let q = Quat.axisAngle(walk.up, -dx * turn)
         walk.heading = Walk.across(q.matrix.transformDirection(walk.heading), walk.up)
-        walk.pitch = min(max(walk.pitch - dy * 0.0055, -1.4), 1.3)
+        walk.pitch = min(max(walk.pitch - dy * turn, -1.4), 1.3)
         dirty = true
     }
 
@@ -311,14 +324,20 @@ extension Engine {
     /// wall would be looked through, and slowly back out.
     private func moveWalkCamera(_ walk: Walk, _ delta: Float) {
         let forward = walk.forward, gap: Float = 0.25
-        let free = walk.cast(walk.head, forward * -(walk.distance + gap)) * (walk.distance + gap) - gap
+        // Past the shoulder rather than the head, which would stand before
+        // whatever the middle of the view is on. From the eyes there is none.
+        let right = forward.cross(walk.up).normalized
+        let aside = 0.5 * min(walk.room / 1.5, 1)
+        let clear = max(0, walk.cast(walk.head, right * (aside + gap)) * (aside + gap) - gap)
+        let past = walk.head + SIMD3<Double>(right * clear)
+        let free = walk.cast(past, forward * -(walk.distance + gap)) * (walk.distance + gap) - gap
         var most = walk.distance
         // It stays on the side of the surface that the head is on.
         let over = walk.headHeight - walk.depth, slope = forward.dot(walk.up) * (over > 0 ? 1 : -1)
         if walk.depth > 0, slope > 0 { most = min(most, max((abs(over) - 0.1) / slope, 1.2)) }
         let room = max(0.05, min(free, most))
         walk.room = room < walk.room ? room : walk.room + (room - walk.room) * (1 - expf(-6 * delta))
-        camera.follow(walk.head, forward: forward, up: walk.up, distance: walk.room)
+        camera.follow(past, forward: forward, up: walk.up, distance: walk.room)
     }
 
     // MARK: What is solid

@@ -271,6 +271,8 @@ struct CompositorHost {
   /// No return: the call behind it is `[unreliable]` and has no reply to put
   /// a failure in, so an unknown surface is dropped rather than reported.
   virtual void setCursor(uint32_t surfaceId, uint32_t shape) = 0;
+  /// False when there is no such surface. See `lava::Compositor::LockPointer`.
+  virtual bool lockPointer(uint32_t surfaceId, bool locked) = 0;
 
   /// Opens a surface driven by `arenaId`. 0 if the arena does not exist.
   ///

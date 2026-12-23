@@ -1715,6 +1715,12 @@ class CompositorImpl final : public ICompositor_Servant {
     host_.setCursor(surfaceId, static_cast<uint32_t>(shape));
   }
 
+  void LockPointer(uint32_t surfaceId, nprpc::flat::Boolean locked) override {
+    if (!host_.lockPointer(surfaceId, static_cast<bool>(locked))) {
+      throw SurfaceNotFound(surfaceId);
+    }
+  }
+
   nprpc::Task<> SubscribePanelArea(
       uint32_t surfaceId,
       nprpc::BidiStream<PanelAreaAck, PanelArea> stream) override {

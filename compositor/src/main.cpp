@@ -1349,6 +1349,20 @@ struct Server {
   /// caller has already decided the pointer is that client's to set.
   void setClientCursor(uint32_t shape);
 
+  /// The surface whose pointer lock is on, or 0. See `LockPointer` in the IDL.
+  uint32_t pointerLock = 0;
+  /// Where an absolute device — a tablet, a window this runs nested in — was
+  /// last, to tell a locked surface how far it moved.
+  double lockAbsX = 0, lockAbsY = 0;
+  bool lockAbsKnown = false;
+  /// The surface holding the pointer. Ends a lock whose surface has lost the
+  /// keyboard, so ask here rather than reading `pointerLock`.
+  ClientSurface *pointerLockHolder();
+  void setPointerLock(ClientSurface &surface, bool on);
+  /// Ends the lock and tells its surface, which did not ask for that.
+  void breakPointerLock();
+  void postLockedMotion(ClientSurface &surface, double dx, double dy);
+
   /// Starts an interactive move of a client-framed window, as a title bar
   /// press does for a decorated one. False when there is no button down to
   /// carry it. See `lava::Compositor::BeginMove`.
@@ -6785,6 +6799,7 @@ class SurfaceRegistry : public lava::CompositorHost {
   }
 
   void setCursor(uint32_t id, uint32_t shape) override;
+  bool lockPointer(uint32_t id, bool locked) override;
 
   bool setInputRegion(uint32_t id,
                       std::vector<ClientSurface::InputRect> rects) override {
@@ -13255,6 +13270,9 @@ void Server::update_pointer_focus(uint32_t time_msec) {
     return;
   }
 
+  // The pointer has no place to be over anything while it is locked.
+  if (pointerLockHolder() != nullptr) return;
+
   // Whatever is being dragged hangs off the cursor, wherever the rest of
   // this decides the motion belongs.
   moveDragIcon();
@@ -13375,6 +13393,7 @@ void Server::applyCursorFor(const ClientSurface &surface) {
   // that asks while a drag is live is asking about a pointer the compositor
   // has already given to something else.
   if (pointerOver != surface.id || drag != Drag::None) return;
+  if (pointerLock != 0) return;  // hidden, whatever it asks for meanwhile
   setClientCursor(surface.cursorShape);
 }
 
@@ -14532,6 +14551,13 @@ void SurfaceRegistry::setCursor(uint32_t id, uint32_t shape) {
   if (server_ != nullptr) server_->applyCursorFor(*surface);
 }
 
+bool SurfaceRegistry::lockPointer(uint32_t id, bool locked) {
+  ClientSurface *surface = find(id);
+  if (surface == nullptr) return false;
+  if (server_ != nullptr) server_->setPointerLock(*surface, locked);
+  return true;
+}
+
 bool SurfaceRegistry::minimize(uint32_t id) {
   ClientSurface *surface = find(id);
   if (surface == nullptr) return false;
@@ -14541,6 +14567,56 @@ bool SurfaceRegistry::minimize(uint32_t id) {
     setMinimized(*surface, true);
   }
   return true;
+}
+
+ClientSurface *Server::pointerLockHolder() {
+  if (pointerLock == 0 || surfaces == nullptr) return nullptr;
+  ClientSurface *surface = surfaces->find(pointerLock);
+  // Both kinds of focus: the first is which Lava surface keys go to, and it
+  // keeps naming one while a foreign window is the active one.
+  if (surface != nullptr && !locked && !menuIsOpen() &&
+      focusedSurface() == surface->id && surfaces->focusedId() == surface->id) {
+    return surface;
+  }
+  breakPointerLock();
+  return nullptr;
+}
+
+void Server::breakPointerLock() {
+  const uint32_t id = std::exchange(pointerLock, 0u);
+  if (id == 0 || control == nullptr) return;
+  control->postInput(
+      id, static_cast<uint32_t>(canvas::InputEventKind::pointerUnlocked), 0.f,
+      0.f, 0, 0);
+  update_pointer_focus(0);
+}
+
+void Server::setPointerLock(ClientSurface &surface, bool on) {
+  if (!on) {
+    if (pointerLock != surface.id) return;
+    pointerLock = 0;
+    // The image and the hover for wherever it was left.
+    update_pointer_focus(0);
+    return;
+  }
+  if (pointerLock == surface.id) return;
+  if (pointerLock != 0) breakPointerLock();
+  // Nothing in it is under the pointer from here on, so nothing stays lit.
+  if (surface.canvas) {
+    surface.canvas->pointerMove(-1.f, -1.f);
+    surfaces->pump(surface);
+  }
+  pointerLock = surface.id;
+  lockAbsKnown = false;
+  // Refuses a surface without the keyboard, by the same road that ends one.
+  if (pointerLockHolder() != nullptr) wlr_cursor_unset_image(cursor);
+}
+
+void Server::postLockedMotion(ClientSurface &surface, double dx, double dy) {
+  if (control == nullptr || (dx == 0 && dy == 0)) return;
+  control->postInput(
+      surface.id, static_cast<uint32_t>(canvas::InputEventKind::pointerDelta),
+      static_cast<float>(dx), static_cast<float>(dy), 0, 0);
 }
 
 void Server::leaveClientSurface(uint32_t nowOver) {
@@ -14630,6 +14706,11 @@ void Server::on_cursor_motion(wl_listener *listener, void *data) {
         event->delta_y, event->unaccel_dx, event->unaccel_dy);
   }
 
+  if (ClientSurface *held = server->pointerLockHolder()) {
+    server->postLockedMotion(*held, event->delta_x, event->delta_y);
+    return;
+  }
+
   wlr_pointer_constraint_v1 *constraint = server->activePointerConstraint;
   if (constraint == nullptr ||
       constraint->type != WLR_POINTER_CONSTRAINT_V1_LOCKED) {
@@ -14660,6 +14741,19 @@ void Server::on_cursor_motion_absolute(wl_listener *listener, void *data) {
       owner_of<Server>(listener);
   auto *event = static_cast<wlr_pointer_motion_absolute_event *>(data);
   server->notifyIdleActivity();
+  if (ClientSurface *held = server->pointerLockHolder()) {
+    double x = 0, y = 0;
+    wlr_cursor_absolute_to_layout_coords(server->cursor, &event->pointer->base,
+                                         event->x, event->y, &x, &y);
+    if (server->lockAbsKnown) {
+      server->postLockedMotion(*held, x - server->lockAbsX,
+                               y - server->lockAbsY);
+    }
+    server->lockAbsX = x;
+    server->lockAbsY = y;
+    server->lockAbsKnown = true;
+    return;
+  }
   if (server->activePointerConstraint == nullptr ||
       server->activePointerConstraint->type !=
           WLR_POINTER_CONSTRAINT_V1_LOCKED) {
@@ -14752,6 +14846,22 @@ void Server::on_cursor_button(wl_listener *listener, void *data) {
   if (server->locked) {
     server->lockedPointerButton(pressed, lavaButton);
     return;
+  }
+
+  // Every press is the locked surface's, wherever the pointer was left: not
+  // through its renderer, which would answer with what is under it. The
+  // release of a press from before the lock still goes the way that one did.
+  if (pressed || server->pointerTarget == 0) {
+    if (ClientSurface *held = server->pointerLockHolder()) {
+      server->control->postInput(
+          held->id,
+          static_cast<uint32_t>(pressed ? canvas::InputEventKind::mouseDown
+                                        : canvas::InputEventKind::mouseUp),
+          static_cast<float>(server->cursor->x - held->x),
+          static_cast<float>(server->cursor->y - held->contentY()), lavaButton,
+          pointer_mods(server->seat));
+      return;
+    }
   }
 
   // A click that never became a drag: remember it for double-click on
@@ -15079,8 +15189,11 @@ void Server::on_cursor_axis(wl_listener *listener, void *data) {
   // downward motion of the content.
   if (server->surfaces != nullptr && server->control != nullptr) {
     double sx = 0, sy = 0;
+    ClientSurface *held = server->pointerLockHolder();
     if (ClientSurface *over =
-            server->surfaces->at(server->cursor->x, server->cursor->y, sx, sy)) {
+            held != nullptr ? held
+                            : server->surfaces->at(server->cursor->x,
+                                                   server->cursor->y, sx, sy)) {
       // One detent is one notch, whatever units the device counts it in.
       // `delta` is 15 per detent by convention for a wheel and pixels of
       // travel for a touchpad, so on its own it cannot say which it is
@@ -15096,6 +15209,13 @@ void Server::on_cursor_axis(wl_listener *listener, void *data) {
               : -event->delta / kUnitsPerDetent);
       const bool horizontal =
           event->orientation == WL_POINTER_AXIS_HORIZONTAL_SCROLL;
+      if (held != nullptr) {
+        server->control->postInput(
+            held->id, static_cast<uint32_t>(canvas::InputEventKind::scroll),
+            horizontal ? notches : 0.f, horizontal ? 0.f : notches,
+            pointer_mods(server->seat), 0);
+        return;
+      }
       // The renderer may take this notch itself — a scrollable node under the
       // pointer moves without the client hearing about it, which is what lets
       // a list scroll while the process that drew it is stopped.

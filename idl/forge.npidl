@@ -345,6 +345,10 @@ interface ForgeViewport {
   [unreliable] void OpenPlc(controllerId: in string);
   /// Player clicked EDIT on a 3D `logic.hmi` touchscreen; open HMI Builder for it.
   [unreliable] void OpenHmi(panelId: in string);
+  /// What the middle of the view is on while the pointer is held: 0 nothing
+  /// to use, 1 something, 2 a touchscreen is being worked, and Look moves the
+  /// cursor on it.
+  void WalkAim(state: in u8);
 }
 
 /// Hosted by the engine. Every call comes from the app, and runs on the
@@ -378,6 +382,14 @@ interface ForgeEngine {
   /// behind them: SetFlyKeys walks (up jumps, boost runs), Look looks about,
   /// Zoom brings the camera nearer. SceneChanged says whether they are there.
   void SetWalking(active: in boolean) raises(EngineFailure);
+  /// Whether the app holds the pointer for whoever is walking. While it does,
+  /// the middle of the view aims (`WalkAim`), Look needs no button, and
+  /// presses come as WalkButton, not PointerDown.
+  void SetWalkPointer(held: in boolean);
+  /// 0 left: uses what is aimed at, or on a touchscreen presses what its
+  /// cursor is on. 1 right: leaves the touchscreen. With a build tool the left
+  /// button does what a click in the middle of the view would.
+  void WalkButton(button: in u8, pressed: in boolean);
   void FrameSelected();
   /// Moves the camera to look at a world point from a distance that fits
   /// `radius` (a water island from WaterIslands).

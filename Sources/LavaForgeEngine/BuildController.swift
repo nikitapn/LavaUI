@@ -172,7 +172,7 @@ extension Engine {
     }
 
     /// Resolve the world-space ray from normalized viewport coordinates `(x, y)` in `0...1`.
-    private func buildWorldRay(x: Float, y: Float) -> (origin: SIMD3<Double>, dir: SIMD3<Double>)? {
+    func buildWorldRay(x: Float, y: Float) -> (origin: SIMD3<Double>, dir: SIMD3<Double>)? {
         guard let ray = viewportRay(x: x, y: y) else { return nil }
         let dir = ray.direction.normalized
         return (
@@ -270,8 +270,9 @@ extension Engine {
         buildDeleteHover = nil
         if buildMode == 3 {
             buildPreview = nil
-            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil && !isTurbine($0) && !isPLC($0) && !isHMI($0) ? nil : $0 }
-            hmi.updateHover(worldRay: worldRay, hit: hit, engine: self)
+            let hit = operableHit(worldRay)
+            let screen = hit.flatMap { hmi.screenPixel(worldRay: worldRay, hit: $0, engine: self) }
+            hmi.hover(screen == nil ? nil : hit?.ref, at: screen.map { SIMD2($0.px, $0.py) }, pointing: false, engine: self)
             if hit != buildGateHover {
                 buildGateHover = hit
                 dirty = true
@@ -305,6 +306,30 @@ extension Engine {
         }
     }
 
+    /// The nearest part along the ray, if it is one to operate.
+    func operableHit(_ worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>)) -> ConstructPartHit? {
+        buildPartHit(worldRay).flatMap { gate($0) == nil && !isTurbine($0) && !isPLC($0) && !isHMI($0) ? nil : $0 }
+    }
+
+    /// A press on a part that does something. A gate is held from then on:
+    /// `releaseGate` ends it.
+    func operate(_ hit: ConstructPartHit, x: Float, y: Float) {
+        if isHMI(hit) {
+            if let worldRay = buildWorldRay(x: x, y: y),
+               let at = hmi.screenPixel(worldRay: worldRay, hit: hit, engine: self) {
+                hmi.press(hit.ref, at: SIMD2(at.px, at.py), engine: self)
+            }
+        } else if isPLC(hit) {
+            let cid = hit.ref.label
+            outbox?.sendUnreliable { $0.openPlc(controllerId: cid) }
+        } else if isTurbine(hit) {
+            toggleTurbine(hit.ref)
+        } else if let (construct, part, _) = gate(hit) {
+            gateDrag = (hit, construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
+                        heightAtGate(hit, x: x, y: y) ?? 0, Authoring(scene: authored, selected: selected))
+        }
+    }
+
     func buildClick(x: Float, y: Float) {
         updateBuildHover(x: x, y: y)
 
@@ -319,22 +344,7 @@ extension Engine {
         }
 
         if buildMode == 3 {
-            if let hit = buildGateHover, isHMI(hit), let worldRay = buildWorldRay(x: x, y: y) {
-                _ = hmi.handleClick(worldRay: worldRay, hit: hit, engine: self)
-                return
-            }
-            if let hit = buildGateHover, isPLC(hit) {
-                let cid = "\(hit.constructId):\(hit.partInstanceId)"
-                outbox?.sendUnreliable { $0.openPlc(controllerId: cid) }
-                return
-            }
-            if let hit = buildGateHover, isTurbine(hit) {
-                toggleTurbine(PartRef(construct: hit.constructId, part: hit.partInstanceId))
-                return
-            }
-            guard let hit = buildGateHover, let (construct, part, _) = gate(hit) else { return }
-            gateDrag = (hit, construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
-                        heightAtGate(hit, x: x, y: y) ?? 0, Authoring(scene: authored, selected: selected))
+            if let hit = buildGateHover { operate(hit, x: x, y: y) }
             return
         }
 

@@ -1729,6 +1729,13 @@ public enum LavaClient {
             }
         }
 
+        // Waited for, unlike the cursor: a lock and its release must arrive in
+        // the order they were made.
+        PointerLock.request = { [compositor] locked, window in
+            let surface = Self.surface(forWindow: window)
+            try? blockingCall { try await compositor.lockPointer(surfaceId: surface, locked: locked) }
+        }
+
         // Always arm the hook. A probe that sent radius 0 at startup
         // cleared the window frost a terminal had just asked for, and
         // every frame without a popup then kept it cleared. An idle frame
@@ -2033,7 +2040,9 @@ public enum LavaClient {
                 var wantsFrame = false
                 for event in input.drain() {
                     let kind = InputEventKind(rawValue: event.kind) ?? .none
-                    if kind != .nodeHover, kind != .nodeScroll, kind != .dragOver {
+                    if kind != .nodeHover, kind != .nodeScroll, kind != .dragOver,
+                       kind != .pointerDelta
+                    {
                         wantsFrame = true
                     }
                     editor.postInputEvent(

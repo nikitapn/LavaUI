@@ -23,6 +23,8 @@ final class HMIManager {
         var hoveredWidgetId: String?
         var pressedWidgetId: String?
         var pressedUntil: Double = 0
+        /// Drawn while somebody on foot works this screen.
+        var cursor: SIMD2<Float>?
         var needsRedraw: Bool = true
 
         init(ref: PartRef, renderer: OpaquePointer, layout: HMILayout) {
@@ -159,46 +161,31 @@ final class HMIManager {
         return construct.hmiScreenPoint(of: part, origin: ray.origin, dir: ray.dir).map { ($0.x, $0.y) }
     }
 
-    func updateHover(worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>), hit: ConstructPartHit?, engine: Engine) {
-        var activeRef: PartRef?
-        var activeWidget: String?
-        if let hit, let (px, py) = screenPixel(worldRay: worldRay, hit: hit, engine: engine) {
-            let ref = PartRef(construct: hit.constructId, part: hit.partInstanceId)
-            if let panel = panels[ref], panel.powered {
-                activeRef = ref
-                activeWidget = panel.layout.hitTestButton(px: px, py: py)?.id
-            }
-        }
-        for (ref, panel) in panels {
-            let want = (ref == activeRef) ? activeWidget : nil
-            if panel.hoveredWidgetId != want {
-                panel.hoveredWidgetId = want
-                panel.needsRedraw = true
-                engine.dirty = true
-            }
+    /// Lights the button at `at` on `ref`'s screen, and none on the others.
+    /// `pointing` draws a cursor there too.
+    func hover(_ ref: PartRef?, at: SIMD2<Float>?, pointing: Bool, engine: Engine) {
+        for (other, panel) in panels {
+            let here = other == ref && panel.powered ? at : nil
+            let widget = here.flatMap { panel.layout.hitTestButton(px: $0.x, py: $0.y)?.id }
+            let cursor = pointing ? here : nil
+            guard panel.hoveredWidgetId != widget || panel.cursor != cursor else { continue }
+            panel.hoveredWidgetId = widget
+            panel.cursor = cursor
+            panel.needsRedraw = true
+            engine.dirty = true
         }
     }
 
-    /// Executes a 3D click on `logic.hmi`. Returns `true` if handled.
-    @discardableResult
-    func handleClick(worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>), hit: ConstructPartHit, engine: Engine) -> Bool {
-        let ref = PartRef(construct: hit.constructId, part: hit.partInstanceId)
-        guard let panel = panels[ref] else { return false }
-        guard let (px, py) = screenPixel(worldRay: worldRay, hit: hit, engine: engine) else {
-            return false
-        }
-        guard panel.powered else { return true }
-        guard let widget = panel.layout.hitTestButton(px: px, py: py),
-              let action = widget.action
-        else { return true }
-
+    /// A press at `at` on `ref`'s screen.
+    func press(_ ref: PartRef, at: SIMD2<Float>, engine: Engine) {
+        guard let panel = panels[ref], panel.powered,
+              let widget = panel.layout.hitTestButton(px: at.x, py: at.y), let action = widget.action
+        else { return }
         panel.pressedWidgetId = widget.id
         panel.pressedUntil = ProcessInfo.processInfo.systemUptime + 0.16
         panel.needsRedraw = true
         engine.dirty = true
-
         execute(action: action, panelRef: ref, engine: engine)
-        return true
     }
 
     private func execute(action: HMIAction, panelRef: PartRef, engine: Engine) {
@@ -465,6 +452,12 @@ final class HMIManager {
                     pushBorder(w.x, w.y, w.w, w.h, color: rgba(255, 255, 255), width: 2)
                 }
                 pushText(w.title, w.x + 6, w.y + 2, w.w - 12, w.h - 4, size: w.h <= 36 ? 13 : 16, color: textCol, align: 1)
+            }
+        }
+
+        if let at = panel.cursor {
+            for (r, color): (Float, UInt32) in [(13, rgba(10, 14, 20)), (11, rgba(255, 255, 255)), (4, rgba(58, 130, 214))] {
+                pushRect(at.x - r, at.y - r, 2 * r, 2 * r, color: color, radius: r)
             }
         }
 

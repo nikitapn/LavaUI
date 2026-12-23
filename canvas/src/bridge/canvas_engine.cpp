@@ -386,6 +386,11 @@ void Engine::setWindowCornerRadius(float radius, bool top, bool bottom,
   });
 }
 
+void Engine::lockPointer(bool locked, uint32_t windowId)
+{
+  impl_->withApp([&](Application &app) { app.lockPointer(locked, windowId); });
+}
+
 void Engine::setCursorShape(uint32_t shape, uint32_t windowId)
 {
   impl_->withApp([&](Application &app) { app.setCursorShape(shape, windowId); });

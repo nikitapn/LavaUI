@@ -128,6 +128,11 @@ public final class Editor: @unchecked Sendable {
         engine.setCursorShape(shape.rawValue, window.raw)
     }
 
+    /// See `PointerLock`. Windowed only, as `setCursor` is.
+    func lockPointer(_ locked: Bool, window: WindowID) {
+        engine.lockPointer(locked, window.raw)
+    }
+
     /// Queues an event that arrived already formed — from a renderer in
     /// another process — rather than one derived from a device here.
     ///

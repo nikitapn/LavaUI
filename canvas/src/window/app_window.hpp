@@ -246,6 +246,9 @@ class AppWindow {
   /// a shape added on the producer side before the renderer knows it should
   /// leave the pointer usable.
   void setCursorShape(uint32_t shape);
+  /// Hides the pointer and reports its motion as `pointerDelta` instead of
+  /// where it is. A no-op for a client window, as `setCursorShape` is.
+  void lockPointer(bool locked);
   bool isVisible() const { return visible_; }
   bool isIconified() const;
   void framebufferSize(float &outW, float &outH) const;
@@ -285,6 +288,8 @@ class AppWindow {
 
   uint32_t     id_ = 0;
   GLFWwindow  *glfw_ = nullptr;
+  bool pointerLocked_ = false;
+  double lockX_ = 0, lockY_ = 0;
   std::unique_ptr<RenderWindow> render_;
   bool visible_ = false;
 

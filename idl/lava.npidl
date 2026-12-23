@@ -1735,6 +1735,17 @@ interface Compositor {
   /// when a client is simply slow to answer.
   [unreliable] void SetCursor(surfaceId: in u32, shape: in CursorShape);
 
+  /// Hides the pointer and keeps it where it is, for looking about with the
+  /// mouse: motion then arrives as `pointerDelta`, with no screen edge to stop
+  /// it, and every press and wheel notch goes to this surface.
+  ///
+  /// Only the surface with the keyboard can hold it. When the keyboard goes
+  /// elsewhere — a shortcut, another window — the lock is over, and the
+  /// surface hears `pointerUnlocked`; so does one that asks without having the
+  /// keyboard. That is what keeps an app that hangs from keeping the pointer.
+  void LockPointer(surfaceId: in u32, locked: in boolean)
+      raises(SurfaceNotFound);
+
   // ─── Window state ──────────────────────────────────────────────────────
   //
   // The three things a title bar did, for the client that drew its own

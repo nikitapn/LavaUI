@@ -129,6 +129,8 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setFlyKeys(mask: UInt16) { engine.setFlyKeys(mask) }
     override func setFlySpeed(speed: Float) { engine.setFlySpeed(speed) }
     override func setWalking(active: Bool) throws { try engine.setWalking(active) }
+    override func setWalkPointer(held: Bool) { engine.setWalkPointer(held) }
+    override func walkButton(button: UInt8, pressed: Bool) { engine.walkButton(button, pressed: pressed) }
     override func frameSelected() { engine.frameSelected() }
     override func focusPoint(x: Float, y: Float, z: Float, radius: Float) {
         engine.focusPoint(Vec3(x, y, z), radius: radius)

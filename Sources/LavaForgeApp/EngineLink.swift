@@ -80,6 +80,7 @@ final class EngineLink: @unchecked Sendable {
     var onOpenPlc: ((String) -> Void)?
     /// Player clicked EDIT on a 3D `logic.hmi` touchscreen.
     var onOpenHmi: ((String) -> Void)?
+    var onWalkAim: ((UInt8) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -675,6 +676,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onOpenHmi?(panelId) }
     }
 
+    fileprivate func walkAim(state: UInt8, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onWalkAim?(state) }
+    }
+
     fileprivate func notice(_ message: String) {
         MainQueue.async { [self] in onNotice?(message) }
     }
@@ -836,5 +842,9 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func openHmi(panelId: String) {
         link?.openHmi(panelId: panelId, instance: epoch)
+    }
+
+    override func walkAim(state: UInt8) {
+        link?.walkAim(state: state, instance: epoch)
     }
 }

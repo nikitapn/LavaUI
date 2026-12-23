@@ -89,7 +89,28 @@ struct ForgeView: View {
     private func handleKey(_ event: KeyEvent, session: ForgeSession) -> Bool {
         let plain = !event.control && !event.alt && !event.superKey
         if session.isWalking, event.key == KeyCode.escape {
+            // One thing at a time: what is open, the touchscreen, the walk.
+            if session.showsHMIBuilder {
+                session.showsHMIBuilder = false
+                return true
+            }
+            if session.showsLaptop {
+                session.showsLaptop = false
+                return true
+            }
+            if session.showsBuildCatalog {
+                session.showsBuildCatalog = false
+                return true
+            }
+            if session.walkAim == 2 {
+                session.leaveWalkPanel()
+                return true
+            }
             session.setWalking(false)
+            return true
+        }
+        if session.isWalking, plain, event.key == KeyCode.tab {
+            session.setWalkPointerFree(session.walkPointerHeld)
             return true
         }
         if session.isFlying || session.isWalking, plain, let bit = flyBit(for: event.key) {
@@ -573,6 +594,10 @@ private struct Viewport: View {
                 switch gesture.phase {
                 case .began:
                     FocusManager.clear()
+                    if session.isWalking, !session.walkPointerHeld, gesture.button == 0 {
+                        drag = nil
+                        return session.setWalkPointerFree(false)
+                    }
                     drag = (gesture.localX, gesture.localY, 0, gesture.button, gesture.mods)
                     if gesture.button == 1 {
                         // On foot the keys walk with no button held.
@@ -800,7 +825,7 @@ private struct Viewport: View {
         }
         .overlay(alignment: .bottomLeading, inset: 10) {
             if session.isWalking {
-                Text("WASD walk   Shift run   Space jump, swim up   C dive   Drag to look   Wheel nearer or farther   Esc stop",
+                Text(walkHint,
                      color: Theme.current.textSecondary, lineLimit: 1)
                     .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
                     .background(Theme.current.panel.opacity(0.88))
@@ -865,6 +890,21 @@ private struct Viewport: View {
                 )
             }
         }
+        .overlay(alignment: .center) {
+            // Where the walker aims. On a touchscreen its own cursor does.
+            if session.walkPointerHeld, session.walkAim != 2 {
+                let usable = session.walkAim == 1
+                Canvas(label: "aim", width: .pt(18), height: .pt(18)) { list, frame in
+                    let r: Float = usable ? 7 : 3, x = frame.x + frame.w / 2, y = frame.y + frame.h / 2
+                    func disc(_ r: Float, _ color: Color) {
+                        list.roundedRect(x: x - r, y: y - r, w: 2 * r, h: 2 * r, color: color, radius: r)
+                    }
+                    disc(r + 1.5, Color(r: 0, g: 0, b: 0, a: 0.45))
+                    disc(r, Color(r: 1, g: 1, b: 1, a: usable ? 0.35 : 0.9))
+                    if usable { disc(3, Color(r: 1, g: 1, b: 1)) }
+                }
+            }
+        }
         .overlay(alignment: .center, inset: 10) {
             if !session.fullscreen && session.showsLaptop {
                 LaptopOverlay(
@@ -885,6 +925,12 @@ private struct Viewport: View {
                 )
             }
         }
+    }
+
+    private var walkHint: String {
+        if !session.walkPointerHeld { return "Click the view to look about   WASD walk   Esc stop" }
+        if session.walkAim == 2 { return "Click to press   Right-click to step back" }
+        return "WASD walk   Shift run   Space jump   C dive   Click use   Tab pointer   Esc stop"
     }
 
     private func paint(_ list: DrawList, _ frame: CanvasFrame) {

@@ -245,7 +245,7 @@ public enum LavaApp {
     nonisolated(unsafe) private static var windows: [LavaWindow] = []
     /// Opened during a frame, brought up once that frame is on screen.
     nonisolated(unsafe) private static var pendingWindows: [LavaWindow] = []
-    nonisolated(unsafe) private static var editor: Editor?
+    nonisolated(unsafe) private(set) static var editor: Editor?
     nonisolated(unsafe) private static var appRawKey: ((InputEvent) -> Bool)?
 
     /// How many windows are open, counting ones opened this frame that are not yet on screen.

@@ -265,6 +265,8 @@ class Engine {
   /// the numbering; see `Cursor.swift`). No-op for a client window, which has
   /// no pointer of its own to set.
   void setCursorShape(uint32_t shape, uint32_t windowId = 0);
+  /// Hides the pointer and reports its motion as `pointerDelta`. Windowed only.
+  void lockPointer(bool locked, uint32_t windowId = 0);
   bool isWindowVisible(uint32_t windowId = 0) const;
 
   // ─── Declarative UI (Swift tree → Yoga + TextRenderer) ────────────────

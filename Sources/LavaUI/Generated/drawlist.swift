@@ -442,6 +442,15 @@ public enum InputEventKind: UInt32, Codable, Sendable {
   /// a producer at scale 1 never sees one. Sent by a compositor; a windowed
   /// app has no source for it yet.
   case scale = 17
+  /// The pointer is locked to this window and the mouse was moved. `x`/`y` =
+  /// by how much, in layout pixels, unbounded: the pointer itself stays put.
+  /// Takes the place of `mouseMove` while the lock holds. Presses and the
+  /// wheel arrive as ever; where the pointer rests means nothing for them.
+  case pointerDelta = 18
+  /// The pointer lock ended without the producer ending it: the keyboard went
+  /// to another window, or never was here. No payload. Whoever wants it again
+  /// asks again, at the next press, say.
+  case pointerUnlocked = 19
 }
 
 /// Bits in a `beginNode` command's `color` field.

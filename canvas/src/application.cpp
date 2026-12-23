@@ -905,6 +905,10 @@ void Application::setWindowCornerRadius(float radius, bool top, bool bottom,
   }
 }
 
+void Application::lockPointer(bool locked, uint32_t windowId) {
+  if (AppWindow *w = impl_->win(windowId)) w->lockPointer(locked);
+}
+
 void Application::setCursorShape(uint32_t shape, uint32_t windowId) {
   if (AppWindow *w = impl_->win(windowId)) w->setCursorShape(shape);
 }

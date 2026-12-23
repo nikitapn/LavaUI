@@ -494,6 +494,20 @@ void AppWindow::setCursorShape(uint32_t shape)
   glfwSetCursor(glfw_, shape == 0 ? nullptr : cursorFor(shape));
 }
 
+void AppWindow::lockPointer(bool locked)
+{
+  if (glfw_ == nullptr || locked == pointerLocked_) return;
+  pointerLocked_ = locked;
+  if (locked) {
+    noteSceneHover(-1.f, -1.f);
+    glfwSetInputMode(glfw_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    glfwGetCursorPos(glfw_, &lockX_, &lockY_);
+  } else {
+    glfwSetInputMode(glfw_, GLFW_CURSOR,
+                     cursorShape_ == kCursorHidden ? GLFW_CURSOR_HIDDEN : GLFW_CURSOR_NORMAL);
+  }
+}
+
 bool AppWindow::isIconified() const
 {
   if (!glfw_) return false;
@@ -534,6 +548,18 @@ void AppWindow::installGlfwCallbacks()
     glfwSetCursorPosCallback(win, [](GLFWwindow *w, double x, double y) {
       auto *self = static_cast<AppWindow *>(glfwGetWindowUserPointer(w));
       if (!self) return;
+      if (self->pointerLocked_) {
+        // GLFW lets the position of a disabled cursor run on past the window.
+        canvas::InputEvent ev;
+        ev.kind = static_cast<uint32_t>(canvas::InputEventKind::pointerDelta);
+        ev.x = static_cast<float>(x - self->lockX_);
+        ev.y = static_cast<float>(y - self->lockY_);
+        self->lockX_ = x;
+        self->lockY_ = y;
+        std::lock_guard lock(self->inputMu_);
+        self->inputEvents_.push_back(ev);
+        return;
+      }
       self->pointerMove(static_cast<float>(x), static_cast<float>(y));
     });
 

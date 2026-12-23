@@ -86,11 +86,11 @@ final class ForgeSession: @unchecked Sendable {
     /// Modular 3D Build mode state (`0.25 m` construct grids).
     var buildActive = false
     /// Whether the Build Catalog tree/search/preview overlay is open.
-    var showsBuildCatalog = false
+    var showsBuildCatalog = false { didSet { syncWalkPointer() } }
     /// Whether the Engineer's Laptop PLC IDE overlay is open.
-    var showsLaptop = false
+    var showsLaptop = false { didSet { syncWalkPointer() } }
     /// Whether the 3D HMI Screen Builder overlay is open.
-    var showsHMIBuilder = false
+    var showsHMIBuilder = false { didSet { syncWalkPointer() } }
     /// 0 = Place, 1 = Route (Phase B3), 2 = Delete, 3 = Operate, 4 = Cable.
     var buildMode: UInt8 = 0
     var buildCategory: PartCategory = .pipe
@@ -246,7 +246,12 @@ final class ForgeSession: @unchecked Sendable {
         link.onStatus = { [unowned self] in statusChanged($0) }
         link.onScene = { [unowned self] next in
             let changed = scene.selected != next.selected || scene.selectedVoxel != next.selectedVoxel
+            let walked = scene.walking
             scene = next
+            if walked != next.walking {
+                walkPointerFree = false
+                syncWalkPointer()
+            }
             // An agent can switch ray tracing in the engine (lava_forge_mcp's
             // set_ray_tracing). Adopt it as the setting, so the menu shows it
             // and a restarted engine keeps it. Not while our own switch is in
@@ -307,6 +312,7 @@ final class ForgeSession: @unchecked Sendable {
         link.onOpenPlc = { [unowned self] controllerId in
             openLaptop(controllerId: controllerId)
         }
+        link.onWalkAim = { [unowned self] in walkAim = $0 }
         link.onOpenHmi = { [unowned self] panelId in
             openHMIBuilder(panelId: panelId)
         }
@@ -553,6 +559,42 @@ final class ForgeSession: @unchecked Sendable {
         // Whatever was held to fly or walk is not held in the other.
         setFlyKeyBit(flyMask, down: false)
         link.send("SetWalking") { try await $0.setWalking(active: active) }
+    }
+
+    /// What the middle of the view is on (`WalkAim` in the IDL).
+    private(set) var walkAim: UInt8 = 0
+    /// Whether the mouse looks about for the walker, with no pointer.
+    private(set) var walkPointerHeld = false
+    /// The pointer was asked for back (Tab), or another window took it: it
+    /// stays free until a click in the view.
+    @ObservationIgnored private var walkPointerFree = false
+
+    func setWalkPointerFree(_ free: Bool) {
+        walkPointerFree = free
+        syncWalkPointer()
+    }
+
+    func leaveWalkPanel() {
+        link.send("WalkButton") { try await $0.walkButton(button: 1, pressed: true) }
+    }
+
+    /// Holds the pointer while somebody walks and nothing is open to click.
+    private func syncWalkPointer() {
+        let want = isWalking && !walkPointerFree && !showsLaptop && !showsHMIBuilder && !showsBuildCatalog
+        guard want != walkPointerHeld else { return }
+        walkPointerHeld = want
+        walkAim = 0
+        link.send("SetWalkPointer") { try await $0.setWalkPointer(held: want) }
+        guard want else { return PointerLock.release() }
+        PointerLock.acquire(window: .main, PointerLock.Handler(
+            onMotion: { [weak self] dx, dy in self?.look(dx: dx, dy: dy) },
+            onButton: { [weak self] button, pressed in
+                guard button < 2 else { return }
+                self?.link.send("WalkButton") { try await $0.walkButton(button: UInt8(button), pressed: pressed) }
+            },
+            onWheel: { [weak self] _, dy in self?.link.sendUnreliable { $0.zoom(notches: dy) } },
+            onLost: { [weak self] in self?.setWalkPointerFree(true) }
+        ))
     }
 
     func setFlyMode(_ active: Bool) {
