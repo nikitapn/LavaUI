@@ -732,7 +732,7 @@ private struct Viewport: View {
         }
         .overlay(alignment: .bottomLeading, inset: 10) {
             if session.isWalking {
-                Text("WASD walk   Shift run   Space jump   Drag to look   Wheel nearer or farther   Esc stop",
+                Text("WASD walk   Shift run   Space jump, swim up   C dive   Drag to look   Wheel nearer or farther   Esc stop",
                      color: Theme.current.textSecondary, lineLimit: 1)
                     .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
                     .background(Theme.current.panel.opacity(0.88))

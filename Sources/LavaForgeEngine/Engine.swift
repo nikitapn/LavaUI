@@ -643,6 +643,51 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    /// How far the water's surface is above a point of the world, and how the
+    /// water runs there: the flood's where it has ground, else the lakes, the
+    /// sea and the resting rivers. Nil in the dry. Tells the floods to keep a
+    /// copy of what is round the point, so it is for one point a frame.
+    func water(at p: SIMD3<Double>) -> (depth: Float, flow: Vec3)? {
+        var deepest: (depth: Float, flow: Vec3)?
+        for (id, entry) in cmsVolumes {
+            guard let world = worldMatrix(of: id), let inverse = world.inverse else { continue }
+            let local = inverse.transformPoint(Vec3(p)), at = [local.x, local.y, local.z]
+            let radius = lf_cms_planet_radius(entry.vol)
+            let elevation = radius > 0 ? Double(local.length) - Double(radius) : Double(local.y)
+            func take(_ w: LFCmsWaterAt) {
+                let depth = Float(Double(w.surface) - elevation) * world.transformDirection(Vec3(1, 0, 0)).length
+                guard depth > max(deepest?.depth ?? 0, 0) else { return }
+                deepest = (depth, world.transformDirection(Vec3(w.velocity.0, w.velocity.1, w.velocity.2)))
+            }
+            var found = LFCmsWaterAt()
+            var floods = false
+            if let flood = self.floods[id], flood.vol == entry.vol {
+                if lf_cms_flood_watch(flood.handle, at) == 1, flood.sleeping || paused, !flood.failed, !flood.waitingForLakes {
+                    let eye = inverse.transformPoint(camera.eye)
+                    _ = lf_cms_flood_step(flood.handle, 0, eye.x, eye.y, eye.z)
+                }
+                let state = lf_cms_flood_water_at(flood.handle, at, &found)
+                if state == 1 { take(found) }
+                floods = state >= 0
+            }
+            guard radius > 0, let sea = scene[id]?.voxel?.seaLevel else { continue }
+            if !floods {
+                if let lakes = grounds[id]?.previous {
+                    if lf_cms_water_at(lakes.handle, at, &found) == 1 { take(found) }
+                } else if scene[id]?.voxel?.planetFile == nil, elevation < Double(sea) {
+                    // An ocean with no map covers whatever is lower.
+                    take(LFCmsWaterAt(surface: sea, floor: -Float.greatestFiniteMagnitude, velocity: (0, 0, 0)))
+                }
+            }
+            if let network = rivers[id]?.network, lf_cms_rivers_water_at(network.handle, at, &found) == 1 { take(found) }
+        }
+        return deepest
+    }
+
+    func forgetWatchedWater() {
+        for flood in floods.values { lf_cms_flood_watch(flood.handle, nil) }
+    }
+
     /// Hand the flood's trade to the lakes' snapshot, unless a solve is
     /// reading it, and solve again once it has moved them: the flood then
     /// sees the new levels (lf_cms_flood_set_water on publication).

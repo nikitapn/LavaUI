@@ -33,24 +33,32 @@ void lf_physics_remove(LFPhysics *physics, uint64_t body);
 float lf_physics_ray(LFPhysics *physics, const double origin[3], const float ray[3]);
 
 /// Somebody on foot: a capsule moved by hand, not a body, held up over the
-/// ground by a spring so that it walks up steps.
+/// ground by a spring so that it walks up steps. In deep water it swims.
 typedef struct LFWalker {
   double   position[3]; ///< between the feet
   float    velocity[3];
   float    spring;      ///< the spring's own speed, along `up`
   uint32_t on_ground;
+  uint32_t swimming;
+  float    climb;       ///< seconds left to get out of the water over an edge
 } LFWalker;
 
 typedef struct LFWalkerInput {
   float    up[3];       ///< away from the ground, unit
-  float    wish[3];     ///< where to, across `up`, m/s
+  float    wish[3];     ///< where to, m/s; along `up` counts only under water
   uint32_t jump;
+  /// How far the water's surface is above the feet, 0 or less for none.
+  float    depth;
+  float    flow[3];     ///< the water's velocity, m/s
+  uint32_t rise, sink;  ///< held, for swimming up and down
 } LFWalkerInput;
 
 /// The tallest step it walks up, its height and half its width, m.
 #define LF_WALKER_STEP 0.4f
 #define LF_WALKER_HEIGHT 1.8f
 #define LF_WALKER_RADIUS 0.3f
+/// It swims in water deeper than this, and floats with this much of it under.
+#define LF_WALKER_FLOAT 1.4f
 
 void lf_walker_step(LFPhysics *physics, LFWalker *walker, const LFWalkerInput *input, float seconds);
 

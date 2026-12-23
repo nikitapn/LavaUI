@@ -348,6 +348,14 @@ RiverNetwork::RiverNetwork(const PlanetAsset& asset, double seaLevel, double min
       sections_[reach.first + i].slope =
         std::max(0.0f, a.level - b.level) / std::max(1.0f, float(metres(a.direction, b.direction, radius_)));
     }
+  for (const Reach& reach : reaches_) {
+    Ball ball{sections_[reach.first + reach.count / 2].direction, 0};
+    for (u32 i = 0; i < reach.count; ++i) {
+      const auto d = along(sections_[reach.first + i].direction, -1, ball.centre);
+      ball.radius = std::max(ball.radius, std::sqrt(dot(d, d)) + sections_[reach.first + i].half / radius_);
+    }
+    bounds_.push_back(ball);
+  }
 }
 
 float RiverNetwork::drop(float area, float lost) {
@@ -371,6 +379,54 @@ float RiverNetwork::surface(const Section& s, u32 k) {
     if (s.ground[q] >= s.level) return s.level;
   const float x = 2.0f * k / (samples - 1) - 1;
   return std::min(s.level, s.ground[k] + depth(s.area) * (1 - x * x));
+}
+
+std::optional<RiverNetwork::Water> RiverNetwork::at(const vec3& pos, const RiverChanges& changes) const {
+  const Direction p{double(pos.x), double(pos.y), double(pos.z)};
+  const Direction up = unit(p);
+  const double elevation = std::sqrt(dot(p, p)) - radius_;
+  std::optional<Water> best;
+  for (u32 index = 0; index < reaches_.size(); ++index) {
+    const auto off = along(up, -1, bounds_[index].centre);
+    const double within = bounds_[index].radius + 50 / radius_;
+    if (dot(off, off) > within * within) continue;
+    const Reach& r = reaches_[index];
+    const std::vector<float>* lost = nullptr;
+    for (const auto& l : changes.losses)
+      if (l.reach == index) lost = &l.lost;
+    for (u32 i = 0; i + 1 < r.count; ++i) {
+      const Section &a = sections_[r.first + i], &b = sections_[r.first + i + 1];
+      // Between the two middles, in units of the radius.
+      const auto run = along(b.direction, -1, a.direction), to = along(up, -1, a.direction);
+      const double length = dot(run, run);
+      if (!(length > 0)) continue;
+      const double t = dot(to, run) / length;
+      if (t < 0 || t > 1) continue;
+      const Direction side{std::lerp(double(a.side.x), double(b.side.x), t), std::lerp(double(a.side.y), double(b.side.y), t),
+                           std::lerp(double(a.side.z), double(b.side.z), t)};
+      const double half = std::lerp(double(a.half), double(b.half), t);
+      const double x = dot(along(to, -t, run), side) * radius_ / half;
+      if (std::abs(x) > 1) continue;
+      if (std::any_of(changes.hidden.begin(), changes.hidden.end(),
+                      [&](const auto& h) { return h.reach == index && i >= h.first && i < h.last; }))
+        continue;
+      const double column = (x + 1) * 0.5 * (samples - 1);
+      const u32 k = std::min(u32(column), samples - 2);
+      const auto across = [&](const Section& s, u32 which, double& ground) {
+        const float drop = RiverNetwork::drop(s.area, lost ? (*lost)[which] : 0);
+        ground = std::lerp(double(s.ground[k]), double(s.ground[k + 1]), column - k);
+        return std::lerp(double(surface(s, k)), double(surface(s, k + 1)), column - k) - drop;
+      };
+      double groundA, groundB;
+      const double levelA = across(a, i, groundA), levelB = across(b, i + 1, groundB);
+      const double level = std::lerp(levelA, levelB, t), ground = std::lerp(groundA, groundB, t);
+      if (level <= ground || elevation > level || elevation < ground - 1.5 || (best && best->surface >= level)) continue;
+      const auto flow = unit(along(cross(a.direction, {double(a.side.x), double(a.side.y), double(a.side.z)}), -a.slope, a.direction));
+      const double v = speed(a);
+      best = Water{float(level), float(ground), vec3(float(flow[0] * v), float(flow[1] * v), float(flow[2] * v))};
+    }
+  }
+  return best;
 }
 
 RiverMesh RiverNetwork::mesh(const vec3& eye, double reach, const RiverChanges& changes, Part part,

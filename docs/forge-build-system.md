@@ -177,7 +177,11 @@ A turbine in a dam makes electricity, cables carry it, and lamps use it. `power.
 - **Terrain** is triangles made from the field's finest cells (`collision_mesh.hpp`), 16 cells to a block, not the drawn chunks: those change with the view. Two blocks a frame are made, and all of them again after an edit. The walker stands still when the block under it is not there yet.
 - **The walker** (`lf_walker_step`) is a capsule moved by Box3D's cast and plane solver, held 0.4 m over the ground by a spring, which is what climbs steps. Steeper than 50° does not hold it. Triangles are solid from outside only, so a walker who gets buried is put on top of the ground.
 
-It does not swim, water does not push it, and nothing else moves by itself yet.
+- **Water** (`Engine.water(at:)`) is asked for at the feet once a frame. Where the flood has ground it answers; elsewhere the lakes and sea of the planet file, and the resting rivers. The flood runs on its own thread and partly on the GPU, so it leaves a copy of what is within 16 m of the walker (`water_view.hpp`) after every step, and a last one when it goes to rest.
+- **Wading** is slower the deeper it is, and from the knees up the current pushes. **Swimming** starts at 1.5 m and ends at 1.3 m. The walker floats with the head out, drifts with the current and swims at 1.2 m/s, with Shift 2.2. C dives and Space comes up; under water, or looking steeply down, it swims where the camera looks. Space while swimming against an edge climbs out, if there is room to stand on it and it is not more than about 0.9 m over the water. Holding the breath is not limited.
+- **The camera** stays on the side of the surface that the head is on.
+
+The walker does not push the water: no splashes or wake. Streams in the air (particles) do not count as water, and nothing else moves by itself yet.
 
 ## 10. Phased Implementation Plan
 

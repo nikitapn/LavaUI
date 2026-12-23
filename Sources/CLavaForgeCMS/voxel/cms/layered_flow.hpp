@@ -223,6 +223,9 @@ public:
   void columnRay(const TileKey& tk, double lxFrac, double lzFrac, vec3& datumPos, vec3& upDir) const;
   vec3 worldPos(const TileKey& tk, double lxFrac, double lzFrac, double elev) const;
   bool locateWorld(const vec3& pos, TileKey& tk, i32& lx, i32& lz, double& elev) const;
+  // The same without a solver, for a copy of its water (WaterView).
+  static void ray(const Settings& set, const TileKey& tk, double lxFrac, double lzFrac, vec3& datumPos, vec3& upDir);
+  static bool locate(const Settings& set, const vec3& pos, TileKey& tk, i32& lx, i32& lz, double& elev);
   void portalDropPosVel(u32 ownerTileId, u32 axis, i32 lxA, i32 lzA, float elev, float vTan,
                         vec3& outPos, vec3& outVel) const;
 
@@ -289,6 +292,10 @@ public:
   // Lock/sync-free column lookup (caller must have called syncWetTiles() or syncToCpu()).
   u32 sampleColumnFast(double x, double z, ColumnSample out[kMaxLayers]) const;
   u32 sampleColumnWorldFast(const vec3& pos, ColumnSample out[kMaxLayers], double* outElev = nullptr) const;
+  // By tile and column, with a lake's surface as the depth of its columns;
+  // -1 without that tile. The tile must be on the CPU.
+  i32 sampleTileColumn(const TileKey& key, i32 lx, i32 lz, ColumnSample out[kMaxLayers]) const;
+  void wetTileKeys(std::vector<TileKey>& out) const;
   bool tileBounds(std::array<double, 2>& loXZ, std::array<double, 2>& hiXZ) const;
   bool hasAnyWater() const;
   std::vector<std::array<float, 6>> cachedWetBoxes() const;
@@ -445,6 +452,7 @@ public:
 private:
   friend class GpuLayeredFlow;
 
+  u32 sampleTile(u32 tid, i32 lx, i32 lz, ColumnSample out[kMaxLayers]) const;
   struct Tile {
     TileKey key{};
     std::array<u32, 4> near{kNone, kNone, kNone, kNone}; // +X, -X, +Z, -Z

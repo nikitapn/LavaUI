@@ -279,6 +279,18 @@ uint32_t lf_cms_rivers_advance(LFCmsRivers *rivers, double seconds);
 /// Something else disturbed the flood: it is not steady any more.
 void lf_cms_rivers_wake(LFCmsRivers *rivers);
 
+/// Water over a point: elevations in metres above the datum (a flat volume's
+/// y), and how it runs, m/s in the volume's frame.
+typedef struct LFCmsWaterAt {
+  float surface, floor;
+  float velocity[3];
+} LFCmsWaterAt;
+/// The resting river at `pos` (planet space); 0 for none there.
+int32_t lf_cms_rivers_water_at(LFCmsRivers *rivers, const float pos[3], LFCmsWaterAt *out);
+/// The settled lake or sea at `pos` (planet space); 0 for none. What the
+/// lakes know of the ground is a cell's lowest corner.
+int32_t lf_cms_water_at(const LFCmsWater *water, const float pos[3], LFCmsWaterAt *out);
+
 /// Volumetric water in the volume's caves, tunnels and overhangs: W3's
 /// sparse MAC/VOF solver on cells of `spacing` metres in the volume's own
 /// frame, falling toward a planet's centre or down a flat volume's y. NULL
@@ -343,6 +355,15 @@ float lf_cms_spring_radius(float flow);
 /// water lf_cms_flood_grid sends.
 int32_t lf_cms_flood_step(LFCmsFlood *flood, uint32_t ticks, float focus_x, float focus_y,
                           float focus_z);
+/// Somebody stands at `pos` (the volume's frame; NULL: nobody any more): each
+/// step from the next one copies the water around them. A hybrid flood only.
+/// 1 when the copy no longer reaches far enough and the flood rests: ask for
+/// a step of 0 ticks. A flood that was paged out left a copy of everything.
+int32_t lf_cms_flood_watch(LFCmsFlood *flood, const float pos[3]);
+/// The flood's water at `pos` in the last copy: 1 water, 0 the flood's own
+/// ground but dry, -1 none of its ground: ask the lakes and rivers.
+/// Never waits.
+int32_t lf_cms_flood_water_at(LFCmsFlood *flood, const float pos[3], LFCmsWaterAt *out);
 /// 1 once a step has finished, the first time it is asked; its mesh, grid
 /// and stats are then readable until the next step starts. 0 while a step
 /// runs or after nothing; -1 when it failed, the reason in `error`.

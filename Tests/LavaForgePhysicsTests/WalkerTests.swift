@@ -51,10 +51,17 @@ final class WalkerTests: XCTestCase {
             walker.position = (p.x, p.y, p.z)
         }
 
-        func walk(_ x: Double, _ z: Double, seconds: Double, jump: Bool = false) {
-            let wish = side * x + along * z
+        /// The water's surface in the place's own axes, and how it runs along Z.
+        var water: Double?
+        var current = 0.0
+
+        func walk(_ x: Double, _ z: Double, seconds: Double, jump: Bool = false, y: Double = 0,
+                  rise: Bool = false, sink: Bool = false) {
+            let wish = side * x + along * z + up * y
             for k in 0..<Int(seconds * 60) {
-                var input = LFWalkerInput(up: f(up), wish: f(wish), jump: jump && k == 0 ? 1 : 0)
+                var input = LFWalkerInput(up: f(up), wish: f(wish), jump: jump && k == 0 ? 1 : 0,
+                                          depth: Float((water ?? -1e6) - at.y), flow: f(along * current),
+                                          rise: rise ? 1 : 0, sink: sink ? 1 : 0)
                 lf_walker_step(physics, &walker, &input, 1 / 60)
             }
         }
@@ -132,5 +139,73 @@ final class WalkerTests: XCTestCase {
         // The camera's ray sees the floor.
         let from = p.world(0, 2, 0), down = p.up * -4
         XCTAssertEqual(lf_physics_ray(p.physics, [from.x, from.y, from.z], [Float(down.x), Float(down.y), Float(down.z)]), 0.5, accuracy: 1e-3)
+    }
+
+    func testFloatsDivesAndIsCarried() {
+        for planet in [false, true] {
+            let p = Place(planet: planet)
+            p.box([-30, -11, -30], [30, -10, 30])
+            p.water = 0
+            p.stand(0, 6, 0)
+            p.walk(0, 0, seconds: 1.4)
+            XCTAssertLessThan(p.at.y, -2, "it goes under")
+            p.walk(0, 0, seconds: 12)
+            XCTAssertEqual(p.walker.swimming, 1)
+            XCTAssertEqual(p.at.y, -Double(LF_WALKER_FLOAT), accuracy: 0.05, "and comes up")
+            // Space alone does not throw it out of the water.
+            p.walk(0, 0, seconds: 2, rise: true)
+            XCTAssertEqual(p.at.y, -Double(LF_WALKER_FLOAT), accuracy: 0.05)
+
+            p.walk(0, 1.2, seconds: 3)
+            XCTAssertEqual(p.at.z, 3.6, accuracy: 0.5)
+            p.walk(0, 0.8, seconds: 3, y: -0.9)
+            XCTAssertLessThan(p.at.y, -3, "head first")
+            p.walk(0, 0, seconds: 8, sink: true)
+            XCTAssertGreaterThan(p.at.y, -10.6, "not through the bottom")
+            p.walk(0, 0, seconds: 10, rise: true)
+            XCTAssertEqual(p.at.y, -Double(LF_WALKER_FLOAT), accuracy: 0.05)
+
+            let z = p.at.z
+            p.current = 2
+            p.walk(0, -1.2, seconds: 4)
+            XCTAssertEqual(p.at.z - z, 0.8 * 4, accuracy: 0.8, "a river wins")
+        }
+    }
+
+    func testWaterPushesFromTheKneesUp() {
+        let p = Place(planet: true)
+        p.box([-3, -1, -30], [3, 0, 30])
+        p.current = 2
+        p.water = 0.3
+        p.stand(0, 0, 0)
+        p.walk(0, 0, seconds: 3)
+        XCTAssertEqual(p.at.z, 0, accuracy: 0.02)
+        p.water = 1.2
+        p.walk(0, 0, seconds: 3)
+        XCTAssertEqual(p.walker.swimming, 0)
+        XCTAssertGreaterThan(p.at.z, 1)
+    }
+
+    func testWadesInAndOutAndClimbsOverAnEdge() {
+        let p = Place(planet: true)
+        // Steps under water down to 3 m, and a quay 0.4 m over it.
+        for k in 0..<12 { p.box([-3, -4, Float(k)], [3, -0.25 * Float(k), k == 11 ? 30 : Float(k + 1)]) }
+        p.box([-3, -4, 20], [3, 0.4, 30])
+        p.box([-3, -4, -60], [3, 0.25, 0])
+        p.water = 0
+        p.stand(0, 0.4, -2)
+        p.walk(0, 0, seconds: 1)
+        p.walk(0, 1.8, seconds: 2.5)
+        XCTAssertEqual(p.walker.swimming, 0)
+        XCTAssertLessThan(p.at.z, 2.45, "slower than on land")
+        p.walk(0, 1.8, seconds: 14)
+        XCTAssertEqual(p.walker.swimming, 1)
+        XCTAssertEqual(p.at.z, 20 - Double(LF_WALKER_RADIUS), accuracy: 0.05, "the quay is in the way")
+        p.walk(0, 1.2, seconds: 3, rise: true)
+        XCTAssertEqual(p.at.y, 0.4, accuracy: 0.05, "out")
+        XCTAssertEqual(p.walker.on_ground, 1)
+        p.walk(0, -1.8, seconds: 25)
+        XCTAssertEqual(p.at.y, 0.25, accuracy: 0.05, "back up the steps")
+        XCTAssertEqual(p.walker.swimming, 0)
     }
 }

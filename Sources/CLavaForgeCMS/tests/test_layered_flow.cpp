@@ -5,6 +5,7 @@
 
 #include "voxel/cms/gpu_layered_flow.hpp"
 #include "voxel/cms/layered_flow.hpp"
+#include "voxel/cms/water_view.hpp"
 #include "voxel/sdf.hpp"
 
 #include <chrono>
@@ -78,6 +79,34 @@ TEST_F(CmsLayeredFlow, RestingPoolStaysStillAndSleeps) {
   checkExactBudget(cpu);
   EXPECT_LT(cpu.stats().maxSpeed, 1e-6);
   EXPECT_GT(cpu.stats().sleepingTiles, 0u);
+}
+
+// Where somebody stands in it: how deep, and which way it runs.
+TEST_F(CmsLayeredFlow, ViewAnswersAfterTheFlowMovedOnCpuAndGpu) {
+  for (const bool onGpu : {false, true}) {
+    LayeredFlow::Settings s;
+    s.scanMinY = -2.0;
+    s.scanMaxY = 30.0;
+    LayeredFlow flow(carveOpen({{vec3(0, 0, 0), vec3(40, 20, 16)}}), s);
+    if (onGpu) flow.useGpu(&gpu());
+    flow.fillBox({0, 0, 0}, {16, 8, 16});
+    flow.advance(4);
+    const vec3 wet(10.5f, 2, 8.5f), dry(27.5f, 0.1f, 8.5f);
+    const auto near = WaterView::of(flow, wet);
+    ASSERT_TRUE(near->at(wet));
+    EXPECT_NEAR(near->at(wet)->floor, 0, 0.05);
+    EXPECT_NEAR(near->at(wet)->surface, 8, 2.5);
+    EXPECT_GT(float(near->at(vec3(15.5f, 1, 8.5f))->velocity.x), 1.0f) << "out of the tank";
+    EXPECT_FALSE(near->at(vec3(10.5f, 15, 8.5f))) << "above the water";
+    EXPECT_TRUE(near->covers(dry));
+    EXPECT_FALSE(near->at(dry));
+    EXPECT_FALSE(near->covers(vec3(500, 0, 0)));
+    const float before = near->at(wet)->surface;
+    flow.advance(400);
+    EXPECT_EQ(near->at(wet)->surface, before);
+    const auto all = WaterView::of(flow, std::nullopt);
+    EXPECT_NEAR(all->at(vec3(36.5f, 1, 8.5f))->surface, 3.2, 0.8) << "it spread";
+  }
 }
 
 TEST_F(CmsLayeredFlow, RestingPoolGpu) {

@@ -12,6 +12,7 @@
 #include "voxel/cms/planet_asset.hpp"
 
 #include <array>
+#include <optional>
 #include <vector>
 
 namespace cms {
@@ -51,6 +52,14 @@ public:
   enum class Part { all, without, only };
   RiverMesh mesh(const vec3& eye, double reach, const RiverChanges& changes = {}, Part part = Part::all,
                  const std::vector<u32>& reaches = {}) const;
+
+  // The water of a river at rest over a point (planet space), as mesh()
+  // draws it. Nothing where the flood simulates it instead.
+  struct Water {
+    float surface, floor; // metres above the datum
+    vec3 velocity;        // m/s
+  };
+  std::optional<Water> at(const vec3& pos, const RiverChanges& changes = {}) const;
 
   // One lattice vertex of a river. Nodes are ordered downstream first.
   static constexpr u32 none = ~u32(0);
@@ -104,6 +113,8 @@ private:
   std::vector<Node> nodes_;
   std::vector<Reach> reaches_;
   std::vector<Section> sections_;
+  struct Ball { PlanetAsset::Direction centre; double radius; };
+  std::vector<Ball> bounds_; // by reach
 };
 
 } // namespace cms

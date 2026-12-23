@@ -131,18 +131,68 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
 
   b3Pos at = pos(w->position);
   b3Vec3 v = vec(w->velocity);
+  const float depth = input->depth;
+  const b3Vec3 flow = vec(input->flow);
+  // Up to the chest it wades. It lets go of the bed a little deeper than it
+  // finds it again, or it would do both at once on a gentle shore.
+  if (depth > LF_WALKER_FLOAT + (w->swimming ? -0.1f : 0.1f)) {
+    if (!w->swimming && w->on_ground) w->spring = 0;
+    w->swimming = 1;
+  } else {
+    w->swimming = 0;
+  }
   float rise = b3Dot(v, up);
   b3Vec3 across = b3MulSub(v, rise, up);
 
   // Quick to follow on the ground, slow to change its mind in the air.
   b3Vec3 wish = vec(input->wish);
-  wish = b3MulSub(wish, b3Dot(wish, up), up);
+  const float dive = b3Dot(wish, up);
+  wish = b3MulSub(wish, dive, up);
+  const float wished = b3Length(wish);
+  const b3Vec3 ahead = wished > 0 ? b3MulSV(1 / wished, wish) : b3Vec3_zero;
+  // The water carries a swimmer along, and leans on whoever stands in it,
+  // though not on shins: nobody slides down a brook.
+  const float wade = b3ClampFloat(depth / LF_WALKER_FLOAT, 0, 1);
+  if (w->swimming) wish = b3Add(wish, flow);
+  else if (depth > 0) wish = b3MulAdd(b3MulSV(1 - 0.6f * wade, wish), 0.6f * b3MaxFloat(0, wade - 0.3f), flow);
   const b3Vec3 change = b3Sub(wish, across);
-  const float most = (w->on_ground ? 30.0f : 5.0f) * dt, much = b3Length(change);
+  const float most = (w->swimming ? 6.0f : w->on_ground ? 30.0f : 5.0f) * dt, much = b3Length(change);
   across = b3MulAdd(across, much > most ? most / much : 1.0f, change);
 
-  if (w->on_ground) rise = input->jump ? kJump : 0.0f;
-  rise -= kGravity * dt;
+  const auto reaches = [&](float height, float far) {
+    return b3World_CastRayClosest(physics->world, b3OffsetPos(at, b3MulSV(height, up)), b3MulSV(far, ahead), filter).hit;
+  };
+  if (w->swimming || w->climb > 0) {
+    // An edge no more than an arm's length up: pull up on it.
+    if (w->swimming && w->climb <= 0 && input->rise && wished > 0 && depth < LF_WALKER_FLOAT + 0.3f &&
+        reaches(depth - 0.2f, 0.9f) && !reaches(depth + 0.9f, 1.2f))
+      w->climb = 1.6f;
+  }
+  if (w->climb > 0 && wished > 0) {
+    w->climb -= dt;
+    if (reaches(0.05f, 0.9f)) {
+      across = b3MulSV(0.5f, ahead);
+      rise = 2.0f;
+    } else {
+      across = b3MulSV(1.8f, ahead);
+      rise = 0.5f;
+      if (w->on_ground) w->climb = 0;
+    }
+  } else if (w->swimming) {
+    w->climb = 0;
+    // How fast it would come up from here; on the surface, not out of it.
+    const float top = 3 * (depth - LF_WALKER_FLOAT);
+    float want = b3ClampFloat(top, -1.0f, 0.8f);
+    if (input->sink) want = -1.3f;
+    else if (input->rise) want = b3MinFloat(top, 1.5f);
+    else if (dive != 0) want = b3MinFloat(top, dive);
+    // Falling in, it goes under some metres and is slowed.
+    rise += (want - rise) * (1 - expf(-3.5f * dt));
+  } else {
+    w->climb = 0;
+    if (w->on_ground) rise = input->jump ? kJump * (1 - 0.5f * wade) : 0.0f;
+    rise -= kGravity * dt * (1 - 0.7f * wade);
+  }
   v = b3MulAdd(across, rise, up);
 
   // Past its rest length too, to hold on to the ground going downhill.
@@ -152,7 +202,7 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
   const bool steep = below.hit && b3Dot(below.normal, up) < kSteepest;
   // In the air it lands at the rest length; only standing does it hold on.
   const float length = below.fraction * reach;
-  w->on_ground = below.hit && !steep && rise <= 0 && length <= (w->on_ground ? reach : rest + 0.02f);
+  w->on_ground = !w->swimming && below.hit && !steep && rise <= 0 && length <= (w->on_ground ? reach : rest + 0.02f);
   if (w->on_ground) {
     w->spring = b3SpringDamper(6.0f, 1.0f, length - rest, w->spring, dt);
     rise = 0;

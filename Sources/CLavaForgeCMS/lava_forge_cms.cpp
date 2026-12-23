@@ -5,6 +5,7 @@
 #include <mutex>
 #include "lava_forge_cms.h"
 #include "voxel/cms/collision_mesh.hpp"
+#include "voxel/cms/water_view.hpp"
 #include "voxel/cms/biome.hpp"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/erosion_noise.hpp"
@@ -1313,6 +1314,11 @@ struct LFCmsFlood {
     wetBoxes = std::move(boxes);
     wetKnown = true;
   }
+  // The water round whoever stands in it (lf_cms_flood_watch): where they
+  // are, and the last copy, whole once the flood was paged out.
+  std::mutex viewMutex;
+  std::optional<vec3> watched;
+  std::shared_ptr<const cms::WaterView> view;
   int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
   // The lakes and sea standing over the volume (lf_cms_flood_set_water),
@@ -1412,6 +1418,11 @@ int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
         if (f->hybrid) {
           f->hybrid->capture(archive);
           archive.park();
+          auto view = cms::WaterView::of(f->hybrid->swe(), std::nullopt);
+          {
+            std::lock_guard lock(f->viewMutex);
+            f->view = std::move(view);
+          }
           f->hybrid->evict();
           f->cold = std::move(archive);
           f->published = true; // the engine keeps drawing the last surface
@@ -1729,6 +1740,62 @@ void lf_cms_flood_destroy(LFCmsFlood* flood) {
   delete flood;
 }
 
+static void writeWater(LFCmsWaterAt* out, float surface, float floor, const vec3& v) {
+  if (out) *out = {surface, floor, {float(v.x), float(v.y), float(v.z)}};
+}
+
+int32_t lf_cms_flood_watch(LFCmsFlood* flood, const float pos[3]) {
+  if (!flood || !flood->hybrid) return 0;
+  const bool resting = !flood->busy() && !flood->cold && flood->wet;
+  std::lock_guard lock(flood->viewMutex);
+  if (!pos) {
+    flood->watched.reset();
+    return 0;
+  }
+  const vec3 at(pos[0], pos[1], pos[2]);
+  flood->watched = at;
+  return resting && (!flood->view || !flood->view->centre() || float(hlslpp::length(at - *flood->view->centre())) > 6.0f);
+}
+
+int32_t lf_cms_flood_water_at(LFCmsFlood* flood, const float pos[3], LFCmsWaterAt* out) {
+  if (!flood) return -1;
+  std::shared_ptr<const cms::WaterView> view;
+  {
+    std::lock_guard lock(flood->viewMutex);
+    view = flood->view;
+  }
+  const vec3 at(pos[0], pos[1], pos[2]);
+  if (!view || !view->covers(at)) return -1;
+  const auto w = view->at(at);
+  if (!w) return 0;
+  writeWater(out, w->surface, w->floor, w->velocity);
+  return 1;
+}
+
+int32_t lf_cms_rivers_water_at(LFCmsRivers* rivers, const float pos[3], LFCmsWaterAt* out) {
+  if (!rivers) return 0;
+  std::lock_guard lock(rivers->changesMutex);
+  const auto w = rivers->network.at(vec3(pos[0], pos[1], pos[2]), rivers->changes);
+  if (!w) return 0;
+  writeWater(out, w->surface, w->floor, w->velocity);
+  return 1;
+}
+
+int32_t lf_cms_water_at(const LFCmsWater* water, const float pos[3], LFCmsWaterAt* out) {
+  if (!water || water->change.to.empty()) return 0;
+  const vec3 at(pos[0], pos[1], pos[2]);
+  cms::WaterMap cells;
+  cells.cells = water->change.cells;
+  const size_t c = cells.cell(at);
+  if (c >= water->change.to.size() || c >= water->change.bed.size()) return 0;
+  const float level = water->change.to[c], bed = water->change.bed[c];
+  const double elevation = double(hlslpp::length(at)) - water->state.radius;
+  // Well below the bed is a cave under the lake.
+  if (!std::isfinite(level) || elevation > level || elevation < double(bed) - 4) return 0;
+  writeWater(out, level, bed, vec3(0.0f));
+  return 1;
+}
+
 void lf_cms_flood_pour(LFCmsFlood* flood, float x, float y, float z, float radius) {
   if (flood && radius > 0) flood->pours.push_back({vec3(x, y, z), radius});
 }
@@ -1893,6 +1960,18 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         }
         hw.advance(ticks);
         flood->tick += ticks;
+        std::optional<vec3> watched;
+        {
+          std::lock_guard lock(flood->viewMutex);
+          watched = flood->watched;
+          if (!watched) flood->view = nullptr;
+        }
+        if (watched) {
+          ZoneScopedN("CMS water view");
+          auto view = cms::WaterView::of(hw.swe(), watched);
+          std::lock_guard lock(flood->viewMutex);
+          flood->view = std::move(view);
+        }
         if (springs.size() > sceneSprings) {
           auto& r = flood->riverReadings;
           r.seconds += ticks * hw.settings().tick;

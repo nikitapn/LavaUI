@@ -120,16 +120,22 @@ LayeredFlow::LayeredFlow(ColumnFn columns, Settings settings)
   initPlanetGrid();
 }
 
+static bool planetary(const LayeredFlow::Settings& s) { return s.planet && s.planetRadius > 0.0 && s.planetFaceTiles > 0; }
+
 void LayeredFlow::columnRay(const TileKey& tk, double lxFrac, double lzFrac, vec3& datumPos, vec3& upDir) const {
-  if (!isPlanet()) {
-    const double h = set_.spacing * double(1u << tk.level);
+  ray(set_, tk, lxFrac, lzFrac, datumPos, upDir);
+}
+
+void LayeredFlow::ray(const Settings& set, const TileKey& tk, double lxFrac, double lzFrac, vec3& datumPos, vec3& upDir) {
+  if (!planetary(set)) {
+    const double h = set.spacing * double(1u << tk.level);
     const double x = (double(tk.tx * kTileSide) + lxFrac) * h;
     const double z = (double(tk.tz * kTileSide) + lzFrac) * h;
     datumPos = vec3(float(x), 0.0f, float(z));
     upDir = vec3(0.0f, 1.0f, 0.0f);
     return;
   }
-  const u32 cellsPerEdge = set_.planetFaceTiles * u32(kTileSide);
+  const u32 cellsPerEdge = set.planetFaceTiles * u32(kTileSide);
   const double step = 2.0 / double(cellsPerEdge);
   const double u = std::clamp(-1.0 + (double(tk.tx * kTileSide) + lxFrac) * step, -1.0, 1.0);
   const double v = std::clamp(-1.0 + (double(tk.tz * kTileSide) + lzFrac) * step, -1.0, 1.0);
@@ -140,7 +146,7 @@ void LayeredFlow::columnRay(const TileKey& tk, double lxFrac, double lzFrac, vec
   d[(face / 2 + 2) % 3] = v;
   const double len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
   upDir = vec3(float(d[0] / len), float(d[1] / len), float(d[2] / len));
-  datumPos = upDir * float(set_.planetRadius);
+  datumPos = upDir * float(set.planetRadius);
 }
 
 vec3 LayeredFlow::worldPos(const TileKey& tk, double lxFrac, double lzFrac, double elev) const {
@@ -150,8 +156,12 @@ vec3 LayeredFlow::worldPos(const TileKey& tk, double lxFrac, double lzFrac, doub
 }
 
 bool LayeredFlow::locateWorld(const vec3& pos, TileKey& tk, i32& lx, i32& lz, double& elev) const {
-  if (!isPlanet()) {
-    const double h = set_.spacing;
+  return locate(set_, pos, tk, lx, lz, elev);
+}
+
+bool LayeredFlow::locate(const Settings& set, const vec3& pos, TileKey& tk, i32& lx, i32& lz, double& elev) {
+  if (!planetary(set)) {
+    const double h = set.spacing;
     const i32 gx = i32(std::floor(double(pos.x) / h));
     const i32 gz = i32(std::floor(double(pos.z) / h));
     const i32 tx = gx >= 0 ? gx / kTileSide : (gx - kTileSide + 1) / kTileSide;
@@ -172,14 +182,14 @@ bool LayeredFlow::locateWorld(const vec3& pos, TileKey& tk, i32& lx, i32& lz, do
   const double w = std::abs(c[axis]);
   const double u = std::clamp(c[(axis + 1) % 3] / w, -1.0, 1.0);
   const double v = std::clamp(c[(axis + 2) % 3] / w, -1.0, 1.0);
-  const i32 cellsPerEdge = i32(set_.planetFaceTiles * u32(kTileSide));
+  const i32 cellsPerEdge = i32(set.planetFaceTiles * u32(kTileSide));
   const i32 gx = std::clamp(i32(std::floor((u + 1.0) * 0.5 * double(cellsPerEdge))), 0, cellsPerEdge - 1);
   const i32 gz = std::clamp(i32(std::floor((v + 1.0) * 0.5 * double(cellsPerEdge))), 0, cellsPerEdge - 1);
   const i32 tx = gx / kTileSide, tz = gz / kTileSide;
   tk = {i32(face), tx, tz, 0};
   lx = gx - tx * kTileSide;
   lz = gz - tz * kTileSide;
-  elev = r - set_.planetRadius;
+  elev = r - set.planetRadius;
   return true;
 }
 
@@ -1387,59 +1397,7 @@ u64 LayeredFlow::withdrawToPipe3D(const vec3& pos, u64 maxQuanta) {
   return 0;
 }
 
-u32 LayeredFlow::sampleColumnFast(double x, double z, ColumnSample out[kMaxLayers]) const {
-  const double h = set_.spacing;
-  const i32 gx = i32(std::floor(x / h));
-  const i32 gz = i32(std::floor(z / h));
-  const i32 tx = gx >= 0 ? gx / kTileSide : (gx - kTileSide + 1) / kTileSide;
-  const i32 tz = gz >= 0 ? gz / kTileSide : (gz - kTileSide + 1) / kTileSide;
-  const u32 tid = findTile({0, tx, tz, 0});
-  if (tid == kNone) return 0;
-  const auto& t = tiles_[tid];
-  const u32 c = colIdx(gx - tx * kTileSide, gz - tz * kTileSide);
-  const double area = double(t.area[c]);
-  u32 n = 0;
-  for (u32 k = 0; k < kMaxLayers; ++k) {
-    const auto& L = t.layers[c * kMaxLayers + k];
-    if (!(L.flags & kLayerValid)) continue;
-    ColumnSample s{};
-    s.floorY = L.floorY;
-    s.ceilY = L.ceilY;
-    s.depth = float(double(L.waterQ) * kQuantum / area);
-    s.valid = true;
-    s.boundary = (L.flags & kLayerBoundary) != 0;
-    s.roofed = (L.flags & kLayerRoofed) != 0;
-    if (s.depth > 1e-3f) {
-      for (u32 axis = 0; axis < 2; ++axis) {
-        const Portal* ps = &t.portals[(axis * kTileCols + c) * kMaxPortals];
-        for (u32 p = 0; p < kMaxPortals; ++p) {
-          if (!(ps[p].flags & kPortalValid)) break;
-          if (ps[p].layerA == k) {
-            const float v = ps[p].fluxQ / float(t.spacing * double(std::max(s.depth, 0.1f)));
-            if (axis == 0) s.vx += v;
-            else s.vz += v;
-          }
-        }
-      }
-    }
-    out[n++] = s;
-  }
-  return n;
-}
-
-u32 LayeredFlow::sampleColumn(double x, double z, ColumnSample out[kMaxLayers]) const {
-  syncWetTiles();
-  return sampleColumnFast(x, z, out);
-}
-
-u32 LayeredFlow::sampleColumnWorldFast(const vec3& pos, ColumnSample out[kMaxLayers], double* outElev) const {
-  TileKey tk{};
-  i32 lx = 0, lz = 0;
-  double elev = 0.0;
-  if (!locateWorld(pos, tk, lx, lz, elev)) return 0;
-  if (outElev) *outElev = elev;
-  const u32 tid = findTile(tk);
-  if (tid == kNone) return 0;
+u32 LayeredFlow::sampleTile(u32 tid, i32 lx, i32 lz, ColumnSample out[kMaxLayers]) const {
   const auto& t = tiles_[tid];
   const u32 c = colIdx(lx, lz);
   const double area = double(t.area[c]);
@@ -1470,6 +1428,49 @@ u32 LayeredFlow::sampleColumnWorldFast(const vec3& pos, ColumnSample out[kMaxLay
     out[n++] = s;
   }
   return n;
+}
+
+u32 LayeredFlow::sampleColumnFast(double x, double z, ColumnSample out[kMaxLayers]) const {
+  const double h = set_.spacing;
+  const i32 gx = i32(std::floor(x / h));
+  const i32 gz = i32(std::floor(z / h));
+  const i32 tx = gx >= 0 ? gx / kTileSide : (gx - kTileSide + 1) / kTileSide;
+  const i32 tz = gz >= 0 ? gz / kTileSide : (gz - kTileSide + 1) / kTileSide;
+  const u32 tid = findTile({0, tx, tz, 0});
+  return tid == kNone ? 0 : sampleTile(tid, gx - tx * kTileSide, gz - tz * kTileSide, out);
+}
+
+u32 LayeredFlow::sampleColumn(double x, double z, ColumnSample out[kMaxLayers]) const {
+  syncWetTiles();
+  return sampleColumnFast(x, z, out);
+}
+
+u32 LayeredFlow::sampleColumnWorldFast(const vec3& pos, ColumnSample out[kMaxLayers], double* outElev) const {
+  TileKey tk{};
+  i32 lx = 0, lz = 0;
+  double elev = 0.0;
+  if (!locateWorld(pos, tk, lx, lz, elev)) return 0;
+  if (outElev) *outElev = elev;
+  const u32 tid = findTile(tk);
+  return tid == kNone ? 0 : sampleTile(tid, lx, lz, out);
+}
+
+i32 LayeredFlow::sampleTileColumn(const TileKey& key, i32 lx, i32 lz, ColumnSample out[kMaxLayers]) const {
+  const u32 tid = findTile(key);
+  if (tid == kNone) return -1;
+  const u32 n = sampleTile(tid, lx, lz, out);
+  const Layer* layers = &tiles_[tid].layers[colIdx(lx, lz) * kMaxLayers];
+  for (u32 k = 0, q = 0; k < kMaxLayers && q < n; ++k) {
+    if (!(layers[k].flags & kLayerValid)) continue;
+    if (out[q].boundary) out[q].depth = layers[k].boundaryHead - layers[k].floorY;
+    ++q;
+  }
+  return i32(n);
+}
+
+void LayeredFlow::wetTileKeys(std::vector<TileKey>& out) const {
+  for (const Tile& t : tiles_)
+    if (t.hasWater || t.hasBoundary) out.push_back(t.key);
 }
 
 bool LayeredFlow::hasAnyWater() const {

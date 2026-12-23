@@ -113,6 +113,35 @@ TEST(CmsRivers, MeshHoldsWhatIsNear) {
   for (const u32 i : near.indices) ASSERT_LT(i, near.vertices.size());
 }
 
+TEST(CmsRivers, WaderFindsTheWaterThatIsDrawn) {
+  const auto& n = network();
+  const double radius = n.radius();
+  u32 asked = 0, found = 0;
+  for (const auto& r : n.reaches())
+    for (u32 i = 1; i + 2 < r.count; i += 7) {
+      const auto& s = n.sections()[r.first + i];
+      const u32 mid = RiverNetwork::samples / 2;
+      const double height = radius + s.ground[mid] + 0.1;
+      const vec3 feet(float(s.direction[0] * height), float(s.direction[1] * height), float(s.direction[2] * height));
+      if (RiverNetwork::surface(s, mid) < s.ground[mid] + 0.15f) continue;
+      ++asked;
+      const auto w = n.at(feet);
+      if (!w) continue;
+      ++found;
+      EXPECT_GE(w->surface, RiverNetwork::surface(s, mid) - 0.1f);
+      EXPECT_GT(float(hlslpp::length(w->velocity)), 0.2f);
+      EXPECT_FALSE(n.at(feet * float((height + 60) / height))) << "far above it";
+    }
+  EXPECT_GT(asked, 100u);
+  EXPECT_GE(found, asked * 95 / 100);
+  // What the flood simulates is not here as well.
+  const auto& r = n.reaches()[0];
+  const auto& s = n.sections()[r.first + r.count / 2];
+  RiverChanges live;
+  for (u32 k = 0; k < n.reaches().size(); ++k) live.hidden.push_back({k, 0, n.reaches()[k].count});
+  EXPECT_FALSE(n.at(vec3(float(s.direction[0] * radius), float(s.direction[1] * radius), float(s.direction[2] * radius)), live));
+}
+
 TEST(CmsRivers, APlanetWithoutChannelsHasNone) {
   const std::string path = baked().path + ".dry";
   PlanetAsset::bake(path, 4000, 0, PlanetAsset::synthetic);

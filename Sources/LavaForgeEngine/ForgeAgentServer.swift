@@ -330,7 +330,8 @@ extension Engine {
             return ["ok": true, "walking": true, "position": [p.x, p.y, p.z], "speed": Double(v.length),
                     "up": [Double(walk.up.x), Double(walk.up.y), Double(walk.up.z)],
                     "heading": [Double(walk.heading.x), Double(walk.heading.y), Double(walk.heading.z)],
-                    "on_ground": walk.walker.on_ground != 0, "camera_distance": Double(walk.room),
+                    "on_ground": walk.walker.on_ground != 0, "swimming": walk.swimming, "depth": Double(walk.depth),
+                    "flow": [Double(walk.flow.x), Double(walk.flow.y), Double(walk.flow.z)], "camera_distance": Double(walk.room),
                     "blocks": walk.blocks.count, "pieces": walk.pieces.count, "nodes": walk.nodes.count]
 
         case "frame_selected":

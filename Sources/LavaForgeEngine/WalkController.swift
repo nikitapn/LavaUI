@@ -27,9 +27,19 @@ final class Walk {
     var phase: Float = 0
     var stride: Float = 0
     var jump = false
+    /// The water's surface over the feet, 0 or less for none, and its current.
+    var depth: Float = 0
+    var flow = Vec3(0, 0, 0)
+    /// How much of a swimmer the figure is, 0...1, how far it leans over, and
+    /// how much it strokes rather than treads water.
+    var swim: Float = 0
+    var lean: Float = 0
+    var stroke: Float = 0
     /// To come back to after falling out of the world.
     var lastGround = SIMD3<Double>.zero
     var falling = 0.0
+    /// Since it was put there, seconds.
+    var age = 0.0
 
     struct BlockKey: Hashable { var volume: Int32, x: Int32, y: Int32, z: Int32 }
     struct Block {
@@ -66,7 +76,11 @@ final class Walk {
     }
 
     var velocity: Vec3 { Vec3(walker.velocity.0, walker.velocity.1, walker.velocity.2) }
-    var head: SIMD3<Double> { position + SIMD3<Double>(up * 1.62) }
+    /// What the camera looks past: the head, and a swimmer's from higher up,
+    /// clear of the water.
+    var headHeight: Float { 1.62 + 0.55 * swim }
+    var head: SIMD3<Double> { position + SIMD3<Double>(up * headHeight) }
+    var swimming: Bool { walker.swimming != 0 }
     var forward: Vec3 { (heading * cosf(pitch) + up * sinf(pitch)).normalized }
 
     /// How far along `ray` something solid is, 0...1.
@@ -109,6 +123,7 @@ struct WalkFigure {
 
 extension Engine {
     static let walkSpeed: Float = 1.8, runSpeed: Float = 5.5
+    static let swimSpeed: Float = 1.2, crawlSpeed: Float = 2.2
 
     // MARK: Coming and going
 
@@ -122,6 +137,7 @@ extension Engine {
     func stopWalking() {
         guard walk != nil else { return }
         walk = nil
+        forgetWatchedWater()
         dirty = true
         sendScene()
     }
@@ -189,16 +205,40 @@ extension Engine {
         let right = walk.heading.cross(up)
         let along: Float = (flyKeys.contains(.forward) ? 1 : 0) - (flyKeys.contains(.backward) ? 1 : 0)
         let aside: Float = (flyKeys.contains(.right) ? 1 : 0) - (flyKeys.contains(.left) ? 1 : 0)
-        var wish = walk.heading * along + right * aside
-        if wish.length > 0 { wish = wish.normalized * (flyKeys.contains(.boost) ? Self.runSpeed : Self.walkSpeed) }
-
         let span = min(delta, 0.1), steps = max(1, Int((span * 60).rounded(.up)))
+        let water = water(at: walk.position)
+        let depth = water?.depth ?? 0
+        // The solver's surface moves twenty times a second, in steps.
+        walk.depth = abs(depth - walk.depth) > 0.6 || depth <= 0 ? depth : walk.depth + (depth - walk.depth) * (1 - expf(-10 * Float(span)))
+        walk.flow = water?.flow ?? Vec3(0, 0, 0)
+        // Put on the bed of something deep, it starts from the top. The flood
+        // takes some steps to say how deep it is.
+        walk.age += span
+        if walk.age < 1, walk.depth > 2.5, walk.cast(walk.head, up * (walk.depth - 1)) == 1 {
+            walk.position += SIMD3<Double>(up * (walk.depth - LF_WALKER_FLOAT))
+            walk.depth = LF_WALKER_FLOAT
+            walk.age = 1
+            surround(walk, waiting: true)
+        }
+        // Under water, or looking well down to dive, it swims where it looks.
+        let dives = walk.swimming && (walk.depth > 1.9 || walk.pitch < -0.7)
+        var wish = (dives ? walk.forward : walk.heading) * along + right * aside
+        if wish.length > 0 {
+            let fast = flyKeys.contains(.boost)
+            wish = wish.normalized * (walk.swimming ? (fast ? Self.crawlSpeed : Self.swimSpeed) : (fast ? Self.runSpeed : Self.walkSpeed))
+        }
+
+        let start = walk.position, surface = walk.depth, flow = walk.flow
         for _ in 0..<steps {
-            var input = LFWalkerInput(up: (up.x, up.y, up.z), wish: (wish.x, wish.y, wish.z), jump: walk.jump ? 1 : 0)
+            let risen = Vec3(walk.position - start).dot(up)
+            var input = LFWalkerInput(up: (up.x, up.y, up.z), wish: (wish.x, wish.y, wish.z), jump: walk.jump ? 1 : 0,
+                                      depth: surface > 0 ? surface - risen : 0, flow: (flow.x, flow.y, flow.z),
+                                      rise: flyKeys.contains(.up) ? 1 : 0, sink: flyKeys.contains(.down) ? 1 : 0)
             lf_walker_step(walk.physics, &walk.walker, &input, Float(span) / Float(steps))
             walk.jump = false
         }
-        if walk.walker.on_ground != 0 {
+        if surface > 0 { walk.depth = surface - Vec3(walk.position - start).dot(up) }
+        if walk.walker.on_ground != 0 || walk.swimming {
             walk.lastGround = walk.position
             walk.falling = 0
         } else {
@@ -210,16 +250,25 @@ extension Engine {
             }
         }
 
-        let v = walk.velocity - up * walk.velocity.dot(up), speed = v.length
+        // A swimmer moves its limbs against the water, not the banks.
+        let through = walk.swimming ? walk.velocity - flow : walk.velocity
+        let v = through - up * through.dot(up), speed = v.length
         if speed > 0.3 {
             let turn = 1 - expf(-10 * Float(span))
             walk.facing = Walk.across(walk.facing + (v / speed - walk.facing) * turn, up)
         }
         // A full swing of both legs is 1.5 m walking, 2.9 m running.
-        walk.phase += speed * Float(span) * 2 * .pi / (1.5 + 0.38 * max(0, speed - Self.walkSpeed))
+        walk.phase += walk.swimming ? Float(span) * (3 + 2.6 * through.length)
+            : speed * Float(span) * 2 * .pi / (1.5 + 0.38 * max(0, speed - Self.walkSpeed))
         walk.phase.formTruncatingRemainder(dividingBy: 2 * .pi)
         let wide = walk.walker.on_ground != 0 ? min(speed / Self.walkSpeed, 1) + max(0, speed - Self.walkSpeed) * 0.22 : 0.6
         walk.stride += (wide - walk.stride) * (1 - expf(-9 * Float(span)))
+        let ease = 1 - expf(-4 * Float(span))
+        let strokes = walk.swimming && wish.length > 0 && through.length > 0.2
+        walk.swim += ((walk.swimming ? 1 : 0) - walk.swim) * ease
+        walk.stroke += ((strokes ? 1 : 0) - walk.stroke) * ease
+        let lean = strokes ? acosf(min(max(through.normalized.dot(up), -1), 1)) * 0.93 : walk.swimming ? 0.15 : 0
+        walk.lean += (lean - walk.lean) * ease
         moveWalkCamera(walk, Float(delta))
         dirty = true
     }
@@ -263,7 +312,11 @@ extension Engine {
     private func moveWalkCamera(_ walk: Walk, _ delta: Float) {
         let forward = walk.forward, gap: Float = 0.25
         let free = walk.cast(walk.head, forward * -(walk.distance + gap)) * (walk.distance + gap) - gap
-        let room = max(0.05, min(free, walk.distance))
+        var most = walk.distance
+        // It stays on the side of the surface that the head is on.
+        let over = walk.headHeight - walk.depth, slope = forward.dot(walk.up) * (over > 0 ? 1 : -1)
+        if walk.depth > 0, slope > 0 { most = min(most, max((abs(over) - 0.1) / slope, 1.2)) }
+        let room = max(0.05, min(free, most))
         walk.room = room < walk.room ? room : walk.room + (room - walk.room) * (1 - expf(-6 * delta))
         camera.follow(walk.head, forward: forward, up: walk.up, distance: walk.room)
     }
@@ -461,13 +514,30 @@ extension Engine {
         let swing = min(walk.stride, 1.8), run = max(0, swing - 1), phase = walk.phase
         // Hips drop as the legs part.
         let bob = -0.03 * swing * abs(sinf(phase))
+        let swim = walk.swim, stroke = walk.stroke, chest: Float = 1.3
         let place = Mat4(Vec4(x.x, x.y, x.z, 0), Vec4(up.x, up.y, up.z, 0), Vec4(z.x, z.y, z.z, 0),
-                         Vec4(at.x, at.y, at.z, 1)) * .translation(Vec3(0, bob, 0)) * .rotationX(0.12 * run)
+                         Vec4(at.x, at.y, at.z, 1)) * .translation(Vec3(0, bob * (1 - swim) + chest, 0))
+            * .rotationX(0.12 * run * (1 - swim) + walk.lean) * .translation(Vec3(0, -chest, 0))
         /// Turns a limb about its joint: forward is negative.
         func turn(_ name: String) -> Float {
             let side: Float = name.hasSuffix("l") ? 0 : .pi
             let s = sinf(phase + side), c = cosf(phase + side)
-            switch name.dropLast() {
+            let joint = name.dropLast()
+            if swim > 0.01 {
+                // Treading water, and a crawl: the arms go right round.
+                let (tread, crawl): (Float, Float) = switch joint {
+                case "leg": (-0.55 + 0.3 * s, 0.2 * sinf(3 * phase + side))
+                case "shin": (0.95 + 0.35 * c, 0.15 + 0.12 * cosf(3 * phase + side))
+                case "arm": (-0.75 + 0.25 * s, atan2f(s, c))
+                case "fore": (-0.8 + 0.3 * c, -0.25 - 0.45 * max(0, s))
+                default: (0, 0)
+                }
+                return walking(joint, s, c) * (1 - swim) + (tread + (crawl - tread) * stroke) * swim
+            }
+            return walking(joint, s, c)
+        }
+        func walking(_ joint: Substring, _ s: Float, _ c: Float) -> Float {
+            switch joint {
             case "leg": return -0.42 * swing * s - 0.12 * run
             // It bends while the leg comes forward.
             case "shin": return 0.08 * swing + (0.75 * swing + 0.5 * run) * max(0, c)
