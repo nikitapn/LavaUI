@@ -71,6 +71,20 @@ struct CanvasBridgeTests {
         }
         #expect(renderOk2 == 1)
 
+        // Render high-level HMI items (rounded rect + border + HarfBuzz/FreeType UTF-8 text).
+        let label = strdup("PLANT CONTROL HMI: 12.4 kW")!
+        defer { free(label) }
+        let items: [LFCanvasItem] = [
+            LFCanvasItem(kind: 0, x: 0, y: 0, w: 512, h: 256, color: 0xFF1A1612, aux: 0, param: 0, text: nil),
+            LFCanvasItem(kind: 1, x: 16, y: 16, w: 480, h: 64, color: 0xFF28A85A, aux: 8, param: 0, text: nil),
+            LFCanvasItem(kind: 2, x: 16, y: 16, w: 480, h: 64, color: 0xFFFFFFFF, aux: 0, param: 2, text: nil),
+            LFCanvasItem(kind: 3, x: 16, y: 16, w: 480, h: 64, color: 0xFFFFFFFF, aux: 20, param: 1, text: label),
+        ]
+        let itemsOk = items.withUnsafeBufferPointer { buf in
+            lf_renderer_canvas_draw_items(renderer, surfId, buf.baseAddress, UInt32(buf.count))
+        }
+        #expect(itemsOk == 1)
+
         lf_renderer_canvas_destroy_surface(renderer, surfId)
     }
 }

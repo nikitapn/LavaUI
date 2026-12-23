@@ -718,7 +718,8 @@ class RenderDevice
                    VkMemoryPropertyFlags properties,
                    VkImage              &image,
                    VmaAllocation        &allocation,
-                   const canvas::GpuTag &tag = {});
+                   const canvas::GpuTag &tag = {},
+                   VkImageCreateFlags    flags = 0);
 
   /// Destroy an image created with `createImage` (VMA-owned). Nulls both.
   /// Does not destroy image views — caller frees views first.

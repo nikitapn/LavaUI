@@ -89,6 +89,8 @@ final class ForgeSession: @unchecked Sendable {
     var showsBuildCatalog = false
     /// Whether the Engineer's Laptop PLC IDE overlay is open.
     var showsLaptop = false
+    /// Whether the 3D HMI Screen Builder overlay is open.
+    var showsHMIBuilder = false
     /// 0 = Place, 1 = Route (Phase B3), 2 = Delete, 3 = Operate, 4 = Cable.
     var buildMode: UInt8 = 0
     var buildCategory: PartCategory = .pipe
@@ -100,6 +102,7 @@ final class ForgeSession: @unchecked Sendable {
     var buildPortIndex: UInt8 = 0
     @ObservationIgnored let buildCatalogState = BuildCatalogState()
     @ObservationIgnored let laptopState = LaptopState()
+    @ObservationIgnored let hmiBuilderState = HMIBuilderState()
     @ObservationIgnored private var lastPlcPollAt: Double = 0
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
@@ -303,6 +306,9 @@ final class ForgeSession: @unchecked Sendable {
         }
         link.onOpenPlc = { [unowned self] controllerId in
             openLaptop(controllerId: controllerId)
+        }
+        link.onOpenHmi = { [unowned self] panelId in
+            openHMIBuilder(panelId: panelId)
         }
         link.onNotice = { [unowned self] in notice = $0 }
         link.onRate = { [unowned self] in framesPerSecond = $0 }
@@ -842,6 +848,35 @@ final class ForgeSession: @unchecked Sendable {
         link.plcAction(action: "clear_console", controllerId: cid, source: "") { [weak self] json in
             guard let self, let json else { return }
             self.laptopState.applySnapshotJSON(json, adoptSource: false)
+        }
+    }
+
+    func openHMIBuilder(panelId: String) {
+        hmiBuilderState.panelId = panelId
+        hmiBuilderState.statusMessage = nil
+        showsHMIBuilder = true
+        link.hmiAction(action: "get", panelId: panelId, payload: "") { [weak self] json in
+            guard let self, let json else { return }
+            self.hmiBuilderState.applyResponseJSON(json)
+        }
+    }
+
+    func saveHMILayout() {
+        let pid = hmiBuilderState.panelId
+        let payload = hmiBuilderState.encodedLayoutJSON()
+        link.hmiAction(action: "save", panelId: pid, payload: payload) { [weak self] json in
+            guard let self, let json else { return }
+            self.hmiBuilderState.applyResponseJSON(json)
+            self.hmiBuilderState.statusMessage = "Saved to 3D panel!"
+        }
+    }
+
+    func resetHMILayout() {
+        let pid = hmiBuilderState.panelId
+        link.hmiAction(action: "reset", panelId: pid, payload: "") { [weak self] json in
+            guard let self, let json else { return }
+            self.hmiBuilderState.applyResponseJSON(json)
+            self.hmiBuilderState.statusMessage = "Reset to default dashboard."
         }
     }
 

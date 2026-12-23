@@ -109,6 +109,7 @@ struct TextRenderer::Impl {
   }
 
   void init() {
+    if (atlasSampler_ != VK_NULL_HANDLE) return;
     // Atlas only. Drawing belongs to QuadRenderer, which samples this atlas
     // through its own descriptor set — TextRenderer owns no pipeline.
     createAtlasTexture();

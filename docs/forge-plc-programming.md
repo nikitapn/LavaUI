@@ -103,12 +103,14 @@ END_PROGRAM
 | `PRINT_INT` / `PRINT_REAL` / `PRINT_BOOL` | `(val) -> void` | Appends timestamped line to the controller's console ring buffer (last 64 lines). |
 | `TICKS_MS` | `() -> INT` | Simulation elapsed time in milliseconds. |
 | `POWER_MADE` / `POWER_USED` | `() -> REAL` | Current power grid generation / load in watts. |
-| `TURBINE_FLOW` / `TURBINE_HEAD` | `(partId: INT) -> REAL` | Live flow (m³/s) and head (m) of a turbine part. |
-| `GATE_OPEN` | `(partId: INT) -> REAL` | Current gate opening (`0.0 ... 1.0`). |
-| `SET_GATE` | `(partId: INT, open: REAL) -> void` | Command sluice gate target opening (`0.0 ... 1.0`). |
-| `SET_TURBINE` | `(partId: INT, on: BOOL) -> void` | Enable/disable a turbine. |
+| `TURBINE_FLOW` / `TURBINE_HEAD` | `(device: INT) -> REAL` | Live flow (m³/s) and head (m) of a turbine part. |
+| `GATE_OPEN` | `(device: INT) -> REAL` | Current gate opening (`0.0 ... 1.0`). |
+| `SET_GATE` | `(device: INT, open: REAL) -> void` | Command sluice gate target opening (`0.0 ... 1.0`). |
+| `SET_TURBINE` | `(device: INT, on: BOOL) -> void` | Enable/disable a turbine. |
 | `REMOTE_READ` | `(endpointHash: INT) -> (val, statusCode)` | Read a published signal from another controller (`GOOD` if powered & online, `BAD` if unpowered/missing). |
 | `PUBLISH` | `(signalHash: INT, val) -> void` | Publish a named signal for other controllers to `REMOTE(...)` read. |
+
+`device` names a gate or turbine as `construct * 100000 + part`: `500012` is part 12 of construct 5. Part ids start at 1 in every construct, so a part id alone is ambiguous. One still works: it is looked for in the controller's own construct first, then in the others, and only among parts of the right kind. The laptop's device list inserts the full number.
 
 ---
 

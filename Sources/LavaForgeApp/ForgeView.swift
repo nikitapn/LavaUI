@@ -109,6 +109,13 @@ struct ForgeView: View {
                 break
             }
         }
+        if session.showsHMIBuilder {
+            if event.key == KeyCode.escape {
+                session.showsHMIBuilder = false
+                return true
+            }
+            return false
+        }
         if session.showsLaptop {
             if event.key == KeyCode.escape {
                 session.showsLaptop = false
@@ -867,6 +874,14 @@ private struct Viewport: View {
                     onRefresh: { session.plcRefresh() },
                     onClearConsole: { session.plcClearConsole() },
                     onClose: { session.showsLaptop = false }
+                )
+            }
+            if !session.fullscreen && session.showsHMIBuilder {
+                HMIBuilderOverlay(
+                    state: session.hmiBuilderState,
+                    onSave: { session.saveHMILayout() },
+                    onReset: { session.resetHMILayout() },
+                    onClose: { session.showsHMIBuilder = false }
                 )
             }
         }

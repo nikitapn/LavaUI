@@ -226,11 +226,7 @@ void RenderWindow::destroySizedResources()
   }
   dev_.destroyImage(colorImage_, colorImageAlloc_);
 
-  if (resolveImageView_ != VK_NULL_HANDLE) {
-    vkDestroyImageView(dev, resolveImageView_, nullptr);
-    resolveImageView_ = VK_NULL_HANDLE;
-  }
-  dev_.destroyImage(resolveImage_, resolveImageAlloc_);
+  destroyResolveResources();
 
   if (depthImageView_ != VK_NULL_HANDLE) {
     vkDestroyImageView(dev, depthImageView_, nullptr);
@@ -575,10 +571,38 @@ void RenderWindow::createResolveResources()
               resolveImage_,
               resolveImageAlloc_,
               canvas::GpuTag{canvas::GpuCategory::WindowResolve, ownerId_,
-                             "what the frame resolves into"});
+                             "what the frame resolves into"},
+              // Only for a host that samples it: a second view, of the sRGB
+              // format, needs the image to allow one, and that can cost the
+              // driver's compression on every other window.
+              sampledTarget_ ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0);
 
   resolveImageView_ = dev_.createImageView(
     resolveImage_, dev_.colorFormat(), VK_IMAGE_ASPECT_COLOR_BIT, 1);
+  if (sampledTarget_) {
+    sampledView_ = dev_.createImageView(
+      resolveImage_, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+  }
+}
+
+void RenderWindow::destroyResolveResources()
+{
+  for (VkImageView *view : {&resolveImageView_, &sampledView_}) {
+    if (*view == VK_NULL_HANDLE) continue;
+    vkDestroyImageView(dev_.getDevice(), *view, nullptr);
+    *view = VK_NULL_HANDLE;
+  }
+  dev_.destroyImage(resolveImage_, resolveImageAlloc_);
+}
+
+void RenderWindow::setSampledTarget(bool sampled)
+{
+  if (sampled == sampledTarget_) return;
+  sampledTarget_ = sampled;
+  // The constructor made the image without the second view.
+  waitForAllFrames();
+  destroyResolveResources();
+  syncResolveTarget();
 }
 
 void RenderWindow::ensureStagingBuffer()
@@ -642,11 +666,7 @@ void RenderWindow::syncResolveTarget()
   partialBaseline_ = false;
   const bool direct = directToExport();
   if (direct && resolveImage_ != VK_NULL_HANDLE) {
-    if (resolveImageView_ != VK_NULL_HANDLE) {
-      vkDestroyImageView(dev_.getDevice(), resolveImageView_, nullptr);
-      resolveImageView_ = VK_NULL_HANDLE;
-    }
-    dev_.destroyImage(resolveImage_, resolveImageAlloc_);
+    destroyResolveResources();
   } else if (!direct && resolveImage_ == VK_NULL_HANDLE) {
     createResolveResources();
   }

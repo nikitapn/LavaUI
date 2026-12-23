@@ -35,6 +35,8 @@ public enum ProceduralPartMeshes {
         case "struct.gate.sluice.panel": return makeSluicePanel(cs: cs)
         case "logic.plc":       return makePLCCabinet(cs: cs)
         case "logic.plc.led":   return makePLCStatusLed(cs: cs)
+        case "logic.hmi":       return makeHMIHousing(cs: cs)
+        case "logic.hmi.screen": return makeHMIScreenQuad(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
         default:                return nil
@@ -460,6 +462,69 @@ public enum ProceduralPartMeshes {
             max: Vec3(1.5 * cs - cs * 0.24, 1.5 * cs - cs * 0.24, half + cs * 0.04)
         )
         return b.finish()
+    }
+
+    /// Screen quad bounds in `logic.hmi` local space (shared by mesh generation & 3D UV ray-cast).
+    public static func hmiScreenRect(cellSize cs: Float = kDefaultBuildCellSize) -> (
+        minX: Float, maxX: Float, minY: Float, maxY: Float, z: Float
+    ) {
+        let half = cs * 0.5
+        let inset = cs * 0.22
+        return (
+            minX: -half + inset,
+            maxX: 3.5 * cs - inset,
+            minY: -half + inset,
+            maxY: 2.5 * cs - inset,
+            z: half - cs * 0.04
+        )
+    }
+
+    /// Industrial 4×3×1 HMI touchscreen bezel & enclosure.
+    private static func makeHMIHousing(cs: Float) -> MeshData {
+        var b = Builder()
+        let half = cs * 0.5
+        // Main rear chassis
+        b.addBox(
+            min: Vec3(-half + cs * 0.04, -half + cs * 0.04, -half + cs * 0.08),
+            max: Vec3(3.5 * cs - cs * 0.04, 2.5 * cs - cs * 0.04, half - cs * 0.08)
+        )
+        // Raised front bezel frame around screen
+        let s = hmiScreenRect(cellSize: cs)
+        let fz0 = half - cs * 0.08
+        let fz1 = half - cs * 0.02
+        b.addBox(min: Vec3(-half + cs * 0.04, s.maxY, fz0), max: Vec3(3.5 * cs - cs * 0.04, 2.5 * cs - cs * 0.04, fz1))
+        b.addBox(min: Vec3(-half + cs * 0.04, -half + cs * 0.04, fz0), max: Vec3(3.5 * cs - cs * 0.04, s.minY, fz1))
+        b.addBox(min: Vec3(-half + cs * 0.04, s.minY, fz0), max: Vec3(s.minX, s.maxY, fz1))
+        b.addBox(min: Vec3(s.maxX, s.minY, fz0), max: Vec3(3.5 * cs - cs * 0.04, s.maxY, fz1))
+        // Top power conduit / terminal post
+        b.addCylinder(
+            from: Vec3(1.5 * cs, 2.5 * cs - cs * 0.04, 0),
+            to: Vec3(1.5 * cs, 2.5 * cs + cs * 0.14, 0),
+            radiusA: cs * 0.08,
+            sides: 10
+        )
+        return b.finish()
+    }
+
+    /// Flat +Z screen quad with top-left UV (0, 0) matching Canvas pixel coordinates.
+    private static func makeHMIScreenQuad(cs: Float) -> MeshData {
+        let s = hmiScreenRect(cellSize: cs)
+        let n = Vec3(0, 0, 1)
+        let positions: [Vec3] = [
+            Vec3(s.minX, s.minY, s.z),
+            Vec3(s.maxX, s.minY, s.z),
+            Vec3(s.maxX, s.maxY, s.z),
+            Vec3(s.minX, s.maxY, s.z),
+        ]
+        let normals = [n, n, n, n]
+        let uvs: [SIMD2<Float>] = [
+            SIMD2(0, 1), // bottom-left -> v = 1
+            SIMD2(1, 1), // bottom-right -> v = 1
+            SIMD2(1, 0), // top-right -> v = 0
+            SIMD2(0, 0), // top-left -> v = 0
+        ]
+        let indices: [UInt32] = [0, 1, 2, 0, 2, 3]
+        return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
     }
 
     private static func makeGauge(cs: Float) -> MeshData {

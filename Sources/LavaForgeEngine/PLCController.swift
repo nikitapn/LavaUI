@@ -276,6 +276,39 @@ final class PLCManager {
         if ledChanged { engine.dirty = true }
     }
 
+    /// Reads any signal published by a PLC or HMI (for HMI readouts/gauges).
+    func readSignal(path: String) -> (value: Float, quality: UInt32)? {
+        for inst in instances.values {
+            let online = inst.running && inst.powered
+            let q: UInt32 = online ? UInt32(STVM_Q_GOOD) : UInt32(STVM_Q_BAD_NO_COMMUNICATION)
+            for (ch, val) in inst.publishedReals {
+                if path == "ch\(ch)" || path == "\(inst.id).ch\(ch)" || path == "\(inst.name).ch\(ch)" {
+                    return (val, q)
+                }
+            }
+            for (ch, val) in inst.publishedBools {
+                if path == "ch\(ch)" || path == "\(inst.id).ch\(ch)" || path == "\(inst.name).ch\(ch)" {
+                    return (val ? 1.0 : 0.0, q)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Publishes a button command from an HMI touchscreen onto the Laptop PLC bus so
+    /// any PLC program reading `REMOTE('chN')` receives it with `GOOD` quality.
+    func publishFromHMI(channel: Int32, boolValue: Bool) {
+        if let laptop = instances["laptop"] {
+            laptop.publishedBools[channel] = boolValue
+        }
+    }
+
+    func publishFromHMI(channel: Int32, realValue: Float) {
+        if let laptop = instances["laptop"] {
+            laptop.publishedReals[channel] = realValue
+        }
+    }
+
     /// Ticks all running & powered PLC controllers at 10 Hz.
     func advance(engine: Engine, delta: Double) {
         syncControllers(engine: engine)
@@ -471,27 +504,27 @@ final class PLCManager {
         for construct in engine.scene.constructs {
             for part in construct.parts {
                 guard let def = engine.buildCatalog[part.partId] else { continue }
+                let ref = PartRef(construct: construct.id, part: part.id)
                 if def.panel != nil {
                     let open = engine.gatesAt[construct.id]?[part.id] ?? part.state?.openFraction ?? 0
                     devicesJSON.append([
                         "kind": "gate",
                         "partId": Int(part.id),
                         "constructId": Int(construct.id),
-                        "name": "\(def.displayName) #\(part.id)",
+                        "name": "\(def.displayName) #\(ref.label)",
                         "value": String(format: "%.0f%% open", open * 100),
-                        "snippet": "SET_GATE(\(part.id), 0.5);",
+                        "snippet": "SET_GATE(\(ref.deviceNumber), 0.5);",
                     ])
                 } else if case .turbine = def.power?.role {
-                    let ref = PartRef(construct: construct.id, part: part.id)
                     let t = engine.turbines[ref] ?? (0, 0)
                     let on = part.state?.enabled ?? true
                     devicesJSON.append([
                         "kind": "turbine",
                         "partId": Int(part.id),
                         "constructId": Int(construct.id),
-                        "name": "\(def.displayName) #\(part.id)",
+                        "name": "\(def.displayName) #\(ref.label)",
                         "value": String(format: "%@ · %.2f m³/s · %.2f m", on ? "ON" : "OFF", t.flow, t.head),
-                        "snippet": "head := TURBINE_HEAD(\(part.id));",
+                        "snippet": "head := TURBINE_HEAD(\(ref.deviceNumber));",
                     ])
                 }
             }
@@ -535,6 +568,16 @@ final class PLCManager {
             sp.pointee &+= 1
         }
 
+        let own = PartRef(label: inst.id)?.construct
+        func gate(_ number: stvm_word_t) -> PartRef? {
+            engine.scene.device(number.i, near: own) { engine.buildCatalog[$0.partId]?.panel != nil }
+        }
+        func turbine(_ number: stvm_word_t) -> PartRef? {
+            engine.scene.device(number.i, near: own) {
+                if case .turbine = engine.buildCatalog[$0.partId]?.power?.role { true } else { false }
+            }
+        }
+
         switch stvm_syscall_t(rawValue: UInt32(num)) {
         case STVM_SYS_PRINT_INT:
             guard let v = pop() else { return 1 }
@@ -571,81 +614,50 @@ final class PLCManager {
 
         case STVM_SYS_TURBINE_FLOW:
             guard let idWord = pop() else { return 1 }
-            let pid = UInt32(bitPattern: idWord.i)
-            var flow: Float = 0
-            for (ref, t) in engine.turbines where ref.part == pid {
-                flow = Float(t.flow)
-                break
-            }
-            var w = stvm_word_t(u: 0); w.f = flow
+            var w = stvm_word_t(u: 0)
+            w.f = Float(turbine(idWord).flatMap { engine.turbines[$0]?.flow } ?? 0)
             push(w)
             return 0
 
         case STVM_SYS_TURBINE_HEAD:
             guard let idWord = pop() else { return 1 }
-            let pid = UInt32(bitPattern: idWord.i)
-            var head: Float = 0
-            for (ref, t) in engine.turbines where ref.part == pid {
-                head = Float(t.head)
-                break
-            }
-            var w = stvm_word_t(u: 0); w.f = head
+            var w = stvm_word_t(u: 0)
+            w.f = Float(turbine(idWord).flatMap { engine.turbines[$0]?.head } ?? 0)
             push(w)
             return 0
 
         case STVM_SYS_GATE_OPEN:
             guard let idWord = pop() else { return 1 }
-            let pid = UInt32(bitPattern: idWord.i)
-            var opening: Float = 0
-            outer: for construct in engine.scene.constructs {
-                for part in construct.parts where part.id == pid {
-                    opening = engine.gatesAt[construct.id]?[pid] ?? part.state?.openFraction ?? 0
-                    break outer
-                }
-            }
-            var w = stvm_word_t(u: 0); w.f = opening
+            var w = stvm_word_t(u: 0)
+            w.f = gate(idWord).flatMap {
+                engine.gatesAt[$0.construct]?[$0.part] ?? engine.scene.part($0)?.1.state?.openFraction
+            } ?? 0
             push(w)
             return 0
 
         case STVM_SYS_SET_GATE:
             guard let openWord = pop(), let idWord = pop() else { return 1 }
-            let pid = UInt32(bitPattern: idWord.i)
+            guard let ref = gate(idWord) else { return 0 }
             let clamped = min(max(openWord.f, 0), 1)
-            for construct in engine.scene.constructs {
-                if let part = construct.parts.first(where: { $0.id == pid }),
-                   engine.buildCatalog[part.partId]?.panel != nil
-                {
-                    let cur = part.state?.openFraction ?? 0
-                    if abs(cur - clamped) > 0.001 {
-                        engine.setGate(construct.id, pid, clamped)
-                    }
-                    break
-                }
+            if abs((engine.scene.part(ref)?.1.state?.openFraction ?? 0) - clamped) > 0.001 {
+                engine.setGate(ref.construct, ref.part, clamped)
             }
             return 0
 
         case STVM_SYS_SET_TURBINE:
             guard let onWord = pop(), let idWord = pop() else { return 1 }
-            let pid = UInt32(bitPattern: idWord.i)
+            guard let ref = turbine(idWord) else { return 0 }
             let wantOn = onWord.i != 0
-            for construct in engine.scene.constructs {
-                if let part = construct.parts.first(where: { $0.id == pid }),
-                   case .turbine = engine.buildCatalog[part.partId]?.power?.role
-                {
-                    let cur = part.state?.enabled ?? true
-                    if cur != wantOn {
-                        engine.authored.updateConstruct(construct.id) { c in
-                            guard let k = c.parts.firstIndex(where: { $0.id == pid }) else { return }
-                            var st = c.parts[k].state ?? PartState()
-                            st.enabled = wantOn
-                            c.parts[k].state = st
-                        }
-                        engine.scene.constructs = engine.authored.constructs
-                        engine.powerWait = 0
-                        engine.dirty = true
-                    }
-                    break
+            if (engine.scene.part(ref)?.1.state?.enabled ?? true) != wantOn {
+                engine.authored.updateConstruct(ref.construct) { c in
+                    guard let k = c.parts.firstIndex(where: { $0.id == ref.part }) else { return }
+                    var st = c.parts[k].state ?? PartState()
+                    st.enabled = wantOn
+                    c.parts[k].state = st
                 }
+                engine.scene.constructs = engine.authored.constructs
+                engine.powerWait = 0
+                engine.dirty = true
             }
             return 0
 

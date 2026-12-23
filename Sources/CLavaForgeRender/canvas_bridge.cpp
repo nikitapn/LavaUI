@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "render/draw_command.hpp"
+#include "render/font.hpp"
 #include "render/render_device.hpp"
 #include "render/render_window.hpp"
 #include "render/text_renderer.hpp"
@@ -26,11 +27,39 @@ struct CanvasSurface {
   uint32_t height = 0;
 };
 
+struct CanvasFontEntry {
+  canvas::Font shaper;
+  uint32_t fontId = 0;
+  float ascent = 12.f;
+  float height = 16.f;
+};
+
 struct CanvasHost {
   RenderDevice device;
   bool initialized = false;
   int32_t nextSurfaceId = 1;
   std::unordered_map<int32_t, CanvasSurface> surfaces;
+  std::string defaultFontPath;
+  std::unordered_map<int, CanvasFontEntry> fontsBySize;
+
+  CanvasFontEntry *fontForSize(float pixelSize) {
+    int sz = std::max(8, std::min(96, int(pixelSize + 0.5f)));
+    auto it = fontsBySize.find(sz);
+    if (it != fontsBySize.end()) return &it->second;
+    if (defaultFontPath.empty()) return nullptr;
+
+    CanvasFontEntry entry;
+    auto res = entry.shaper.load(defaultFontPath, float(sz));
+    if (!res.has_value()) return nullptr;
+    int fid = device.textRenderer().registerFont(defaultFontPath, float(sz));
+    if (fid < 0) return nullptr;
+    entry.fontId = uint32_t(fid);
+    auto m = entry.shaper.measure("Mg");
+    entry.ascent = m.ascent > 0.f ? m.ascent : float(sz) * 0.8f;
+    entry.height = m.height > 0.f ? m.height : float(sz);
+    auto [inserted, _] = fontsBySize.emplace(sz, std::move(entry));
+    return &inserted->second;
+  }
 
   ~CanvasHost() {
     shutdown(nullptr);
@@ -95,6 +124,27 @@ static std::string findCanvasShaderRoot() {
   return {};
 }
 
+static std::string findDefaultFontPath() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (const char *env = std::getenv("LAVA_HMI_FONT")) {
+    if (fs::is_regular_file(env, ec)) return env;
+  }
+  static const char *kCandidates[] = {
+    "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/gnu-free/FreeSans.ttf",
+  };
+  for (const char *p : kCandidates) {
+    if (fs::is_regular_file(p, ec)) return p;
+  }
+  return {};
+}
+
 static bool ensureCanvasInit(LFRenderer *r, char *error, size_t cap) {
   if (!r || r->gpu.device == VK_NULL_HANDLE) {
     lf::say(error, cap, "renderer has no Vulkan device");
@@ -103,6 +153,7 @@ static bool ensureCanvasInit(LFRenderer *r, char *error, size_t cap) {
   if (r->canvas && r->canvas->initialized) return true;
 
   auto host = std::make_unique<lf::CanvasHost>();
+  host->defaultFontPath = findDefaultFontPath();
   if (std::string root = findCanvasShaderRoot(); !root.empty()) {
     host->device.setShaderBaseDir(std::move(root));
   }
@@ -172,7 +223,7 @@ int32_t lf_renderer_canvas_create_surface(LFRenderer *renderer,
     win->render(empty);
 
     int32_t slot = renderer->textures.addExternalView(
-        win->frameImageView(), width, height, error, error_capacity);
+        win->sampledImageView(), width, height, error, error_capacity);
     if (slot < 0) return -1;
 
     lf::CanvasSurface surf;
@@ -234,7 +285,7 @@ int lf_renderer_canvas_resize_surface(LFRenderer *renderer, int32_t surface_id,
       canvas::DrawList empty{};
       surf.window->render(empty);
       renderer->textures.updateExternalView(
-          surf.textureSlot, surf.window->frameImageView(), width, height);
+          surf.textureSlot, surf.window->sampledImageView(), width, height);
     }
     return 1;
   } catch (...) {
@@ -252,6 +303,100 @@ void lf_renderer_canvas_destroy_surface(LFRenderer *renderer, int32_t surface_id
     it->second.textureSlot = -1;
   }
   renderer->canvas->surfaces.erase(it);
+}
+
+int lf_renderer_canvas_draw_items(LFRenderer *renderer, int32_t surface_id,
+                                  const LFCanvasItem *items, uint32_t count) {
+  if (!renderer || !renderer->canvas || !renderer->canvas->initialized) return 0;
+  auto &host = *renderer->canvas;
+  auto it = host.surfaces.find(surface_id);
+  if (it == host.surfaces.end()) return 0;
+
+  try {
+    std::vector<canvas::DrawCommand> cmds;
+    std::vector<canvas::GlyphInstance> glyphs;
+    cmds.reserve(count);
+
+    for (uint32_t i = 0; i < count; ++i) {
+      const LFCanvasItem &item = items[i];
+      if (item.kind == 0) {
+        canvas::DrawCommand c{};
+        c.kind = static_cast<uint32_t>(canvas::DrawCommandKind::rect);
+        c.x = item.x; c.y = item.y; c.w = item.w; c.h = item.h;
+        c.color = item.color;
+        cmds.push_back(c);
+      } else if (item.kind == 1) {
+        canvas::DrawCommand c{};
+        c.kind = static_cast<uint32_t>(canvas::DrawCommandKind::roundedRect);
+        c.x = item.x; c.y = item.y; c.w = item.w; c.h = item.h;
+        c.color = item.color;
+        c.aux = item.aux;
+        cmds.push_back(c);
+      } else if (item.kind == 2) {
+        // 1-px..N-px outline built from 4 crisp rects so it renders uniformly
+        // without needing a separate border shader path.
+        const float bw = item.param > 0 ? float(item.param) : 1.0f;
+        auto pushBar = [&](float x, float y, float w, float h) {
+          canvas::DrawCommand c{};
+          c.kind = static_cast<uint32_t>(canvas::DrawCommandKind::rect);
+          c.x = x; c.y = y; c.w = w; c.h = h;
+          c.color = item.color;
+          cmds.push_back(c);
+        };
+        pushBar(item.x, item.y, item.w, bw);
+        pushBar(item.x, item.y + item.h - bw, item.w, bw);
+        pushBar(item.x, item.y, bw, item.h);
+        pushBar(item.x + item.w - bw, item.y, bw, item.h);
+      } else if (item.kind == 3 && item.text && item.text[0] != '\0') {
+        auto *fe = host.fontForSize(item.aux > 0.f ? item.aux : 16.f);
+        if (!fe) continue;
+        std::string str(item.text);
+        auto m = fe->shaper.measure(str);
+        auto shaped = fe->shaper.shape(str);
+        if (shaped.empty()) continue;
+
+        float originX = item.x;
+        if (item.param == 1) { // center
+          originX = item.x + (item.w - m.width) * 0.5f;
+        } else if (item.param == 2) { // right
+          originX = item.x + item.w - m.width;
+        }
+        float baselineY = item.y + (item.h - fe->height) * 0.5f + fe->ascent;
+
+        const uint32_t firstGlyph = uint32_t(glyphs.size());
+        for (const auto &g : shaped) {
+          canvas::GlyphInstance gi;
+          gi.glyphId = g.glyphId;
+          gi.fontId = fe->fontId;
+          gi.x = originX + g.x;
+          gi.y = baselineY + g.y;
+          glyphs.push_back(gi);
+        }
+        canvas::DrawCommand c{};
+        c.kind = static_cast<uint32_t>(canvas::DrawCommandKind::text);
+        c.x = originX;
+        c.y = item.y;
+        c.w = float(shaped.size());
+        c.h = fe->height;
+        c.color = item.color;
+        c.param = firstGlyph;
+        cmds.push_back(c);
+      }
+    }
+
+    canvas::DrawList list{};
+    list.commands = cmds.data();
+    list.commandCount = cmds.size();
+    list.glyphs = glyphs.data();
+    list.glyphCount = glyphs.size();
+
+    host.device.syncGlyphAtlas();
+    it->second.window->render(list);
+    host.device.collectGarbage();
+    return 1;
+  } catch (...) {
+    return 0;
+  }
 }
 
 }  // extern "C"

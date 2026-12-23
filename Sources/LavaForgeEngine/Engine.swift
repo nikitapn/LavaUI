@@ -1035,6 +1035,7 @@ final class Engine: @unchecked Sendable {
     var power = PowerState()
     var powerWait = 0.0
     let plc = PLCManager()
+    let hmi = HMIManager()
     var turbines: [PartRef: (flow: Double, head: Double)] = [:]
     var rotorAt: [PartRef: (angle: Double, speed: Double)] = [:]
     /// The Cable mode: the part a cable starts at, and the one it would go to.
@@ -3503,6 +3504,10 @@ final class Engine: @unchecked Sendable {
         plc.handleAction(engine: self, action: action, controllerId: controllerId, source: source)
     }
 
+    func hmiAction(action: String, panelId: String, payload: String) -> String {
+        hmi.handleAction(engine: self, action: action, panelId: panelId, payload: payload)
+    }
+
     func tick(delta: Double) {
         traceZone("Engine: tick") { tickTraced(delta: delta) }
     }
@@ -3530,6 +3535,7 @@ final class Engine: @unchecked Sendable {
         }
         if !paused { advancePower(delta) }
         if !paused { plc.advance(engine: self, delta: delta) }
+        hmi.advance(engine: self, delta: paused ? 0 : delta)
         if !paused {
             time += delta
             // Drive flow even if the camera is in orbit. Publish at most

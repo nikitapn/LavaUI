@@ -120,11 +120,13 @@ class RenderWindow {
   /// sampled directly by a host Vulkan renderer). Skips staging readback and
   /// transitions `frameImage()` to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`
   /// at the end of every `render()` call.
-  void setSampledTarget(bool sampled)
-  {
-    sampledTarget_ = sampled;
-    if (sampled) partialBaseline_ = false;
-  }
+  void setSampledTarget(bool sampled);
+
+  /// The finished frame as a host's shader should read it. Canvas writes sRGB
+  /// bytes through a UNORM view, so sampling that view hands a linear renderer
+  /// encoded values and the screen comes out washed out; this one decodes
+  /// them. Only a sampled target has it. Replaced by `resizeTo`.
+  VkImageView sampledImageView() const { return sampledView_; }
 
   /// The sync_file for the frame this window last exported, or -1 when there
   /// is none — either the device cannot make one or the frame was waited for
@@ -653,6 +655,7 @@ class RenderWindow {
   VkImageView spatialResultView() const;
   void beginSpatialPass(VkCommandBuffer commandBuffer, const Boundary &b);
   void createResolveResources();
+  void destroyResolveResources();
   void createStagingBuffer();
   void createFramebuffer();
 
@@ -820,6 +823,8 @@ class RenderWindow {
   VkImage       resolveImage_      = VK_NULL_HANDLE;
   VmaAllocation resolveImageAlloc_ = VK_NULL_HANDLE;
   VkImageView   resolveImageView_  = VK_NULL_HANDLE;
+  /// `resolveImage_` again, decoding sRGB: see `sampledImageView`.
+  VkImageView   sampledView_       = VK_NULL_HANDLE;
 
   VkImage       depthImage_      = VK_NULL_HANDLE;
   VmaAllocation depthImageAlloc_ = VK_NULL_HANDLE;

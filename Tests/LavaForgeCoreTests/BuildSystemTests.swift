@@ -52,7 +52,7 @@ final class BuildSystemTests: XCTestCase {
 
     func testBuiltInCatalogAndProceduralMeshesAreValid() {
         let catalog = PartCatalog.default
-        XCTAssertEqual(catalog.allParts.count, 25)
+        XCTAssertEqual(catalog.allParts.count, 26)
 
         for part in catalog.allParts {
             XCTAssertFalse(part.footprint.isEmpty, "Empty footprint for \(part.id)")

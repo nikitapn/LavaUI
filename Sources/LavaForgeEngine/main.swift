@@ -109,6 +109,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
         engine.plcAction(action: action, controllerId: controllerId, source: source)
     }
 
+    override func hmiAction(action: String, panelId: String, payload: String) -> String {
+        engine.hmiAction(action: action, panelId: panelId, payload: payload)
+    }
+
     override func setRayTracing(enabled: Bool) throws {
         try engine.setRayTracing(enabled)
     }

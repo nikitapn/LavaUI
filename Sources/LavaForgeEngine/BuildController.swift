@@ -16,6 +16,8 @@ struct PartPiece {
         case glow
         /// Emissive status indicator bar on `logic.plc` (off / amber / green / red).
         case plcLed
+        /// GPU-rendered Canvas touchscreen quad on `logic.hmi`.
+        case hmiScreen
     }
 
     var mesh: Int32
@@ -91,6 +93,10 @@ extension Engine {
         if def.id == "logic.plc" {
             addSource("#led", .procedural("logic.plc.led"), .plcLed,
                       color: [0.15, 0.15, 0.18, 1], metallic: 0.1, roughness: 0.2)
+        }
+        if def.id == "logic.hmi" {
+            addSource("#screen", .procedural("logic.hmi.screen"), .hmiScreen,
+                      color: [1, 1, 1, 1], metallic: 0.0, roughness: 0.25)
         }
         buildPartPieces[def.id] = pieces
         return pieces
@@ -264,7 +270,8 @@ extension Engine {
         buildDeleteHover = nil
         if buildMode == 3 {
             buildPreview = nil
-            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil && !isTurbine($0) && !isPLC($0) ? nil : $0 }
+            let hit = buildPartHit(worldRay).flatMap { gate($0) == nil && !isTurbine($0) && !isPLC($0) && !isHMI($0) ? nil : $0 }
+            hmi.updateHover(worldRay: worldRay, hit: hit, engine: self)
             if hit != buildGateHover {
                 buildGateHover = hit
                 dirty = true
@@ -312,6 +319,10 @@ extension Engine {
         }
 
         if buildMode == 3 {
+            if let hit = buildGateHover, isHMI(hit), let worldRay = buildWorldRay(x: x, y: y) {
+                _ = hmi.handleClick(worldRay: worldRay, hit: hit, engine: self)
+                return
+            }
             if let hit = buildGateHover, isPLC(hit) {
                 let cid = "\(hit.constructId):\(hit.partInstanceId)"
                 outbox?.sendUnreliable { $0.openPlc(controllerId: cid) }

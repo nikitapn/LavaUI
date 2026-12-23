@@ -83,6 +83,9 @@ void QuadRenderer::cleanUp() {
     whiteImageView_ = VK_NULL_HANDLE;
   }
   device_.destroyImage(whiteImage_, whiteImageAlloc_);
+  // Not owned here, and stale for any later init().
+  glyphAtlasView_ = VK_NULL_HANDLE;
+  glyphAtlasSampler_ = VK_NULL_HANDLE;
   if (sampler_ != VK_NULL_HANDLE) {
     vkDestroySampler(device, sampler_, nullptr);
     sampler_ = VK_NULL_HANDLE;
@@ -220,7 +223,11 @@ void QuadRenderer::setupDescriptors() {
        "Failed to allocate bindless quad descriptor set");
   }
 
-  setAtlas(whiteImageView_, sampler_);
+  // Only a placeholder. A RenderWindow registers with the device in its
+  // constructor, before this runs, and is handed the shared atlas there; a
+  // host that does not bind it again afterwards (Forge's canvas bridge) would
+  // sample this white texel for every glyph and draw solid boxes.
+  if (glyphAtlasView_ == VK_NULL_HANDLE) setAtlas(whiteImageView_, sampler_);
 }
 
 void QuadRenderer::writeTextureSlot(uint32_t slot, VkImageView view,

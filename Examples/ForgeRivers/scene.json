@@ -1,21 +1,814 @@
 {
-  "version": 1,
-  "nodes": [
+  "cables" : [
     {
-      "id": 1,
-      "parent": -1,
-      "name": "River Planet",
-      "position": [0, 0, 0],
-      "rotation": [0, 0, 0, 1],
-      "scale": [1, 1, 1],
-      "color": [1, 1, 1, 1],
-      "roughness": 0.88,
-      "voxel": {
-        "planet": "../ForgeTerrain/Eroded.planet",
-        "extent": 16384,
-        "brickDepth": 13,
-        "seaLevel": 0
+      "a" : {
+        "construct" : 1,
+        "part" : 4
+      },
+      "b" : {
+        "construct" : 1,
+        "part" : 41
+      }
+    },
+    {
+      "a" : {
+        "construct" : 1,
+        "part" : 41
+      },
+      "aSide" : 1,
+      "b" : {
+        "construct" : 3,
+        "part" : 1
+      }
+    },
+    {
+      "a" : {
+        "construct" : 3,
+        "part" : 1
+      },
+      "b" : {
+        "construct" : 6,
+        "part" : 1
+      }
+    },
+    {
+      "a" : {
+        "construct" : 6,
+        "part" : 1
+      },
+      "b" : {
+        "construct" : 5,
+        "part" : 1
+      }
+    },
+    {
+      "a" : {
+        "construct" : 5,
+        "part" : 2
+      },
+      "aSide" : 1,
+      "b" : {
+        "construct" : 5,
+        "part" : 1
+      }
+    },
+    {
+      "a" : {
+        "construct" : 5,
+        "part" : 2
+      },
+      "b" : {
+        "construct" : 5,
+        "part" : 3
+      }
+    },
+    {
+      "a" : {
+        "construct" : 5,
+        "part" : 3
+      },
+      "b" : {
+        "construct" : 5,
+        "part" : 4
       }
     }
-  ]
+  ],
+  "camera" : {
+    "distance" : 3,
+    "pitch" : -0.25,
+    "rotation" : [
+      0.21630806,
+      0.967283,
+      -0.1120391,
+      0.07086406
+    ],
+    "target" : [
+      4307.732421875,
+      6274.109375,
+      6548.1708984375
+    ],
+    "yaw" : 3.05
+  },
+  "constructs" : [
+    {
+      "cellSize" : 0.25,
+      "hostNodeId" : 1,
+      "id" : 1,
+      "name" : "Construct 1",
+      "nextPartId" : 42,
+      "orientation" : [
+        0.4125984,
+        0.27320457,
+        -0.13122492,
+        0.8590121
+      ],
+      "origin" : [
+        4547.40673828125,
+        6304.162109375,
+        6425.8564453125
+      ],
+      "parts" : [
+        {
+          "cell" : [
+            0,
+            -4,
+            0
+          ],
+          "id" : 1,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            0,
+            -5,
+            -16
+          ],
+          "id" : 2,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            0,
+            -4,
+            16
+          ],
+          "id" : 3,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            3,
+            16,
+            -11
+          ],
+          "id" : 4,
+          "partId" : "power.turbine",
+          "rot" : 18,
+          "state" : {
+            "enabled" : true
+          }
+        },
+        {
+          "cell" : [
+            3,
+            -4,
+            17
+          ],
+          "id" : 5,
+          "partId" : "struct.cement.4",
+          "rot" : 18
+        },
+        {
+          "cell" : [
+            3,
+            16,
+            1
+          ],
+          "id" : 6,
+          "partId" : "struct.cement.4",
+          "rot" : 18
+        },
+        {
+          "cell" : [
+            3,
+            16,
+            17
+          ],
+          "id" : 7,
+          "partId" : "struct.cement.4",
+          "rot" : 18
+        },
+        {
+          "cell" : [
+            3,
+            16,
+            -27
+          ],
+          "id" : 8,
+          "partId" : "struct.cement.4",
+          "rot" : 18
+        },
+        {
+          "cell" : [
+            3,
+            16,
+            -43
+          ],
+          "id" : 9,
+          "partId" : "struct.cement.4",
+          "rot" : 18
+        },
+        {
+          "cell" : [
+            4,
+            -5,
+            -31
+          ],
+          "id" : 10,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            20,
+            -5,
+            -31
+          ],
+          "id" : 11,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            36,
+            -5,
+            -31
+          ],
+          "id" : 12,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            4,
+            -4,
+            29
+          ],
+          "id" : 13,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            4,
+            16,
+            29
+          ],
+          "id" : 14,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            20,
+            -2,
+            30
+          ],
+          "id" : 15,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            20,
+            18,
+            30
+          ],
+          "id" : 16,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            4,
+            15,
+            -31
+          ],
+          "id" : 17,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            20,
+            15,
+            -31
+          ],
+          "id" : 18,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            36,
+            15,
+            -31
+          ],
+          "id" : 19,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            36,
+            -2,
+            30
+          ],
+          "id" : 20,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            36,
+            18,
+            30
+          ],
+          "id" : 21,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            54,
+            3,
+            -30
+          ],
+          "id" : 22,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            54,
+            23,
+            -30
+          ],
+          "id" : 23,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            52,
+            -2,
+            30
+          ],
+          "id" : 24,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            52,
+            18,
+            30
+          ],
+          "id" : 25,
+          "partId" : "struct.cement.4",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            -14,
+            -3,
+            -26
+          ],
+          "id" : 26,
+          "partId" : "prop.person",
+          "rot" : 0
+        },
+        {
+          "cell" : [
+            64,
+            -2,
+            29
+          ],
+          "id" : 27,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            64,
+            18,
+            29
+          ],
+          "id" : 28,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            64,
+            -2,
+            13
+          ],
+          "id" : 29,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            64,
+            18,
+            13
+          ],
+          "id" : 30,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            64,
+            -2,
+            -3
+          ],
+          "id" : 31,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            64,
+            18,
+            -3
+          ],
+          "id" : 32,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            68,
+            -2,
+            13
+          ],
+          "id" : 33,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            68,
+            -2,
+            29
+          ],
+          "id" : 34,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            68,
+            18,
+            13
+          ],
+          "id" : 35,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            68,
+            18,
+            29
+          ],
+          "id" : 36,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            72,
+            -2,
+            13
+          ],
+          "id" : 37,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            72,
+            -2,
+            29
+          ],
+          "id" : 38,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            72,
+            18,
+            13
+          ],
+          "id" : 39,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            72,
+            18,
+            29
+          ],
+          "id" : 40,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            -34,
+            -5,
+            44
+          ],
+          "id" : 41,
+          "partId" : "power.transformer",
+          "rot" : 22
+        }
+      ]
+    },
+    {
+      "cellSize" : 0.25,
+      "hostNodeId" : 1,
+      "id" : 2,
+      "name" : "Construct 2",
+      "nextPartId" : 5,
+      "orientation" : [
+        0.4122857,
+        0.27418265,
+        -0.1316291,
+        0.8587888
+      ],
+      "origin" : [
+        4561.3349609375,
+        6308.75537109375,
+        6415.31396484375
+      ],
+      "parts" : [
+        {
+          "cell" : [
+            0,
+            -4,
+            0
+          ],
+          "id" : 1,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            0,
+            16,
+            0
+          ],
+          "id" : 2,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            0,
+            -4,
+            16
+          ],
+          "id" : 3,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            0,
+            16,
+            16
+          ],
+          "id" : 4,
+          "partId" : "struct.cement.4",
+          "rot" : 22
+        }
+      ]
+    },
+    {
+      "cellSize" : 0.25,
+      "hostNodeId" : 1,
+      "id" : 3,
+      "name" : "Construct 3",
+      "nextPartId" : 2,
+      "orientation" : [
+        0.4136549,
+        0.2720405,
+        -0.13101664,
+        0.85890526
+      ],
+      "origin" : [
+        4538.75048828125,
+        6286.447265625,
+        6446.25244140625
+      ],
+      "parts" : [
+        {
+          "cell" : [
+            0,
+            -2,
+            0
+          ],
+          "id" : 1,
+          "partId" : "power.pylon",
+          "rot" : 22
+        }
+      ]
+    },
+    {
+      "cellSize" : 0.25,
+      "hostNodeId" : 1,
+      "id" : 4,
+      "name" : "Construct 4",
+      "nextPartId" : 2,
+      "orientation" : [
+        0.4156392,
+        0.2360306,
+        -0.11261768,
+        0.87112045
+      ],
+      "origin" : [
+        3924.62939453125,
+        6292.00732421875,
+        6710.64501953125
+      ],
+      "parts" : [
+        {
+          "cell" : [
+            0,
+            -2,
+            0
+          ],
+          "id" : 1,
+          "partId" : "power.pylon",
+          "rot" : 22
+        }
+      ]
+    },
+    {
+      "cellSize" : 0.25,
+      "hostNodeId" : 1,
+      "id" : 5,
+      "name" : "Construct 5",
+      "nextPartId" : 6,
+      "orientation" : [
+        0.4150601,
+        0.25918248,
+        -0.12463322,
+        0.86314315
+      ],
+      "origin" : [
+        4320.27001953125,
+        6268.8173828125,
+        6545.1552734375
+      ],
+      "parts" : [
+        {
+          "cell" : [
+            0,
+            -2,
+            0
+          ],
+          "id" : 1,
+          "partId" : "power.pylon",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            -36,
+            -6,
+            -40
+          ],
+          "id" : 2,
+          "partId" : "power.transformer",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            -56,
+            -9,
+            -28
+          ],
+          "id" : 3,
+          "partId" : "power.lamp",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            -50,
+            -2,
+            -28
+          ],
+          "id" : 4,
+          "partId" : "logic.hmi",
+          "rot" : 22
+        },
+        {
+          "cell" : [
+            -40,
+            3,
+            -20
+          ],
+          "id" : 5,
+          "partId" : "struct.gate.sluice",
+          "rot" : 22
+        }
+      ]
+    },
+    {
+      "cellSize" : 0.25,
+      "hostNodeId" : 1,
+      "id" : 6,
+      "name" : "Construct 6",
+      "nextPartId" : 2,
+      "orientation" : [
+        0.4149214,
+        0.26568028,
+        -0.12807359,
+        0.86072725
+      ],
+      "origin" : [
+        4437.46240234375,
+        6268.3076171875,
+        6503.19287109375
+      ],
+      "parts" : [
+        {
+          "cell" : [
+            0,
+            -2,
+            0
+          ],
+          "id" : 1,
+          "partId" : "power.pylon",
+          "rot" : 22
+        }
+      ]
+    }
+  ],
+  "nodes" : [
+    {
+      "color" : [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id" : 1,
+      "name" : "River Planet",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.88,
+      "scale" : [
+        1,
+        1,
+        1
+      ],
+      "voxel" : {
+        "brickDepth" : 13,
+        "extent" : 16384,
+        "file" : "River Planet_1-E29B8B7E-A8E0-43EA-AEE5-1DDD64514297.cms",
+        "planet" : "\/home\/nikita\/projects\/HelloWorld\/Examples\/ForgeTerrain\/Eroded.planet",
+        "seaLevel" : 0,
+        "seed" : 9,
+        "springs" : [
+          {
+            "flow" : 3.90625,
+            "x" : 4558.0776,
+            "y" : 6305.9966,
+            "z" : 6419.2656
+          },
+          {
+            "flow" : 3.90625,
+            "x" : 4557.825,
+            "y" : 6304.309,
+            "z" : 6420.736
+          },
+          {
+            "flow" : 3.90625,
+            "x" : 4555.592,
+            "y" : 6308.7837,
+            "z" : 6418.034
+          },
+          {
+            "flow" : 3.90625,
+            "x" : 4557.527,
+            "y" : 6302.638,
+            "z" : 6422.2256
+          }
+        ],
+        "waterEnd" : 1984773,
+        "waterFile" : "River Planet_1-E29B8B7E-A8E0-43EA-AEE5-1DDD64514297.water"
+      }
+    }
+  ],
+  "version" : 1
 }

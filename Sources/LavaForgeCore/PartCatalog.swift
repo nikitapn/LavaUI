@@ -512,6 +512,24 @@ public struct PartCatalog: Sendable {
             summary: "400 V (50 W) Programmable Logic Controller cabinet running IEC 61131-3 Structured Text at 10 Hz. Wire power in Cable mode; click in Operate mode (or press L) to program."
         ),
         PartDef(
+            id: "logic.hmi",
+            displayName: "HMI Touchscreen",
+            category: .power,
+            footprint: PartDef.boxFootprint(4, 3, 1),
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negY, kind: .structural, diameter: 0),
+                PortDef(id: 1, cell: Cell3(3, 0, 0), dir: .negY, kind: .structural, diameter: 0),
+            ],
+            hydraulic: nil,
+            mesh: .procedural("logic.hmi"),
+            defaultColor: [0.18, 0.21, 0.26, 1.0],
+            metallic: 0.62,
+            roughness: 0.34,
+            power: PowerSpec(.load(volts: 400, watts: 40), terminals: [[Vec3(0.375, 0.625, 0)]]),
+            hierarchyPath: ["Power", "Automation"],
+            summary: "400 V (40 W) 1.0 × 0.75 m GPU-rendered industrial HMI touchscreen with real 3D clicks. Displays live power, gauges, and PLC signals and actuates gates or turbines directly."
+        ),
+        PartDef(
             id: "prop.person",
             displayName: "Person (1.8 m)",
             category: .prop,

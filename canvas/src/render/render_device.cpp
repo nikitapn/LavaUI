@@ -887,13 +887,15 @@ void RenderDevice::createImage(
   VkMemoryPropertyFlags properties,
   VkImage              &image,
   VmaAllocation        &allocation,
-  const canvas::GpuTag &tag)
+  const canvas::GpuTag &tag,
+  VkImageCreateFlags    flags)
 {
   assert(mipLevels > 0);
   assert(allocator_ != VK_NULL_HANDLE);
 
   VkImageCreateInfo imageInfo {
     .sType     = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    .flags     = flags,
     .imageType = VK_IMAGE_TYPE_2D,
     .format    = format,
     .extent {
@@ -2236,6 +2238,7 @@ void RenderDevice::init(const char *applicationName, bool presentCapable)
   createCommandPool();
   createRenderPass();
   text_ = std::make_unique<TextRenderer>(*this);
+  text_->init();
 }
 
 void RenderDevice::initBorrowed(const BorrowedVulkan &ext)
@@ -2293,6 +2296,7 @@ void RenderDevice::initBorrowed(const BorrowedVulkan &ext)
   createCommandPool();
   createRenderPass();
   text_ = std::make_unique<TextRenderer>(*this);
+  text_->init();
 }
 
 TextRenderer &RenderDevice::textRenderer()

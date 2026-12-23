@@ -343,6 +343,8 @@ interface ForgeViewport {
   void SculptStampLoaded(path: in string, error: in string, size: in f32);
   /// Player clicked a placed `logic.plc` cabinet in Operate mode; open Laptop to it.
   [unreliable] void OpenPlc(controllerId: in string);
+  /// Player clicked EDIT on a 3D `logic.hmi` touchscreen; open HMI Builder for it.
+  [unreliable] void OpenHmi(panelId: in string);
 }
 
 /// Hosted by the engine. Every call comes from the app, and runs on the
@@ -571,6 +573,10 @@ interface ForgeEngine {
   /// "status", "clear_console"). Returns a JSON snapshot of controllers,
   /// diagnostics, console output, and live connected devices.
   string PlcAction(action: in string, controllerId: in string, source: in string);
+
+  /// Reads or updates a placed 3D `logic.hmi` panel's widget layout (`action`:
+  /// "get", "save", "reset"). Returns JSON with `layoutJson`, `gates`, `turbines`.
+  string HmiAction(action: in string, panelId: in string, payload: in string);
 }
 
 // ─── Embeddable Scene Player (`BakedScene` ↔ `LavaForgeEngine --play`) ──────

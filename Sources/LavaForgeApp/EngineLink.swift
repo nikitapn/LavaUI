@@ -78,6 +78,8 @@ final class EngineLink: @unchecked Sendable {
     var onSculptStamp: ((String, String, Float) -> Void)?
     /// Player clicked a placed `logic.plc` cabinet in Operate mode.
     var onOpenPlc: ((String) -> Void)?
+    /// Player clicked EDIT on a 3D `logic.hmi` touchscreen.
+    var onOpenHmi: ((String) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -407,6 +409,39 @@ final class EngineLink: @unchecked Sendable {
         }
     }
 
+    func hmiAction(
+        action: String,
+        panelId: String,
+        payload: String,
+        completion: @escaping @Sendable (String?) -> Void
+    ) {
+        lock.lock()
+        let engine = engine
+        lock.unlock()
+        guard let engine else {
+            MainQueue.async {
+                completion(nil)
+                ViewInvalidation.markNeedsRedraw()
+            }
+            return
+        }
+        commandQueue.async {
+            let reply: String?
+            do {
+                reply = try blockingCall(timeout: 10) {
+                    try await engine.hmiAction(action: action, panelId: panelId, payload: payload)
+                }
+            } catch {
+                FileHandle.standardError.write(Data("LavaForge: HmiAction(\(action)) failed: \(error)\n".utf8))
+                reply = nil
+            }
+            MainQueue.async {
+                completion(reply)
+                ViewInvalidation.markNeedsRedraw()
+            }
+        }
+    }
+
     /// An `[unreliable]` call, sent from the calling thread at once.
     ///
     /// Nothing comes back, so it need not wait its turn on the command queue,
@@ -635,6 +670,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onOpenPlc?(controllerId) }
     }
 
+    fileprivate func openHmi(panelId: String, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onOpenHmi?(panelId) }
+    }
+
     fileprivate func notice(_ message: String) {
         MainQueue.async { [self] in onNotice?(message) }
     }
@@ -792,5 +832,9 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func openPlc(controllerId: String) {
         link?.openPlc(controllerId: controllerId, instance: epoch)
+    }
+
+    override func openHmi(panelId: String) {
+        link?.openHmi(panelId: panelId, instance: epoch)
     }
 }

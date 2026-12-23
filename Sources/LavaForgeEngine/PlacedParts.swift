@@ -20,6 +20,8 @@ final class PlacedParts {
         var glow: Float = 0
         /// Of a `logic.plc` status LED: 0 = off, 1 = amber, 2 = green, 3 = red.
         var plcLed: UInt8 = 0
+        /// Unlit `LFMaterial` handle for a `logic.hmi` Canvas screen quad.
+        var hmiMaterial: UInt32 = 0
         /// Drawn every frame, by itself.
         var apart = false
     }
@@ -69,6 +71,7 @@ final class PlacedParts {
     var gates: Engine.GateOpenings = [:]
     var levels: [PartRef: Float] = [:]
     var plcLeds: [PartRef: UInt8] = [:]
+    var hmiMaterials: [PartRef: UInt32] = [:]
     var apart: Set<PartRef> = []
 
     /// The parts to draw by themselves, and the lamps that shine.
@@ -111,11 +114,14 @@ extension Engine {
         let relit = placed.levels != power.level
         let plcLeds = plc.ledStates()
         let plcChanged = placed.plcLeds != plcLeds
+        let hmiMats = hmi.materialMap()
+        let hmiChanged = placed.hmiMaterials != hmiMats
         if edited { placeParts(renderer) }
-        if edited || relit || plcChanged || placed.gates != gatesAt || placed.apart != apart {
+        if edited || relit || plcChanged || hmiChanged || placed.gates != gatesAt || placed.apart != apart {
             placed.gates = gatesAt
             placed.levels = power.level
             placed.plcLeds = plcLeds
+            placed.hmiMaterials = hmiMats
             placed.apart = apart
             updateLooks(renderer)
         }
@@ -203,7 +209,7 @@ extension Engine {
             guard let def = buildCatalog[part.partId] else { continue }
             let pieces = partPieces(def)
             if pieces.contains(where: { isLoose($0, of: part) }) { out.loose.append(i) }
-            if pieces.contains(where: { if case .panel = $0.motion { true } else { $0.motion == .glow || $0.motion == .plcLed } }) { out.changeable.append(i) }
+            if pieces.contains(where: { if case .panel = $0.motion { true } else { $0.motion == .glow || $0.motion == .plcLed || $0.motion == .hmiScreen } }) { out.changeable.append(i) }
             guard case .load = def.power?.role else { continue }
             for piece in pieces where piece.motion == .glow {
                 let bulb = meshData[piece.mesh]?.bounds ?? Box(min: .zero, max: .zero)
@@ -249,7 +255,8 @@ extension Engine {
                     looks[i] = .init(
                         opening: openings?[part.id] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
                         glow: (lampGlow(ref) * 32).rounded() / 32,
-                        plcLed: placed.plcLeds[ref] ?? 0
+                        plcLed: placed.plcLeds[ref] ?? 0,
+                        hmiMaterial: placed.hmiMaterials[ref] ?? 0
                     )
                 }
                 if let here = apart[id] {
@@ -417,9 +424,14 @@ extension Engine {
                 inst.color = (0.14, 0.15, 0.18, 1.0)
                 inst.emissive = 0
             }
+        case .hmiScreen:
+            setModel(&inst, base * piece.local)
+            inst.material = look.hmiMaterial
+            inst.color = (1, 1, 1, 1)
+            inst.emissive = look.hmiMaterial != 0 ? 1.0 : 0.0
         }
         inst.mesh = handle
-        if piece.motion != .glow && piece.motion != .plcLed {
+        if piece.motion != .glow && piece.motion != .plcLed && piece.motion != .hmiScreen {
             inst.color = color(piece, of: part)
         }
         inst.metallic = piece.metallic
@@ -445,7 +457,8 @@ extension Engine {
             let look = PlacedParts.Look(
                 opening: gatesAt[ref.construct]?[ref.part] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0,
                 glow: lampGlow(ref),
-                plcLed: placed.plcLeds[ref] ?? 0
+                plcLed: placed.plcLeds[ref] ?? 0,
+                hmiMaterial: placed.hmiMaterials[ref] ?? 0
             )
             for piece in partPieces(def) {
                 let k = instances.count

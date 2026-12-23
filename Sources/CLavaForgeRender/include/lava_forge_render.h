@@ -619,6 +619,30 @@ int lf_renderer_canvas_resize_surface(LFRenderer *renderer, int32_t surface_id,
 /// Destroys an offscreen Canvas surface and releases its bindless texture slot.
 void lf_renderer_canvas_destroy_surface(LFRenderer *renderer, int32_t surface_id);
 
+/// High-level 2D item for `lf_renderer_canvas_draw_items` (shapes UTF-8 text
+/// with HarfBuzz + FreeType on the C++ side and renders via Canvas on the GPU).
+typedef struct LFCanvasItem {
+  /// 0 = filled rect, 1 = rounded rect, 2 = border rect, 3 = UTF-8 text.
+  uint32_t kind;
+  float x;
+  float y;
+  float w;
+  float h;
+  /// sRGB RGBA8 little-endian (R in low byte, A in high byte).
+  uint32_t color;
+  /// Corner radius (kind 1/2), or font pixel size (kind 3).
+  float aux;
+  /// Border thickness (kind 2), or text align: 0 = left, 1 = center, 2 = right (kind 3).
+  uint32_t param;
+  /// NUL-terminated UTF-8 string (kind 3; ignored for other kinds).
+  const char *text;
+} LFCanvasItem;
+
+/// Shapes any text items with FreeType/HarfBuzz and renders `items` into
+/// `surface_id` on the shared Vulkan device. Returns 1 on success, 0 on error.
+int lf_renderer_canvas_draw_items(LFRenderer *renderer, int32_t surface_id,
+                                  const LFCanvasItem *items, uint32_t count);
+
 #ifdef __cplusplus
 }
 #endif

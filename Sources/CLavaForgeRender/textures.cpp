@@ -567,7 +567,7 @@ int32_t TextureStore::addExternalView(VkImageView view, uint32_t width,
   tex.width = width;
   tex.height = height;
   tex.mipLevels = 1;
-  tex.format = VK_FORMAT_R8G8B8A8_UNORM;
+  tex.format = VK_FORMAT_R8G8B8A8_SRGB;
   tex.external = true;
 
   VkDescriptorImageInfo imgDesc{

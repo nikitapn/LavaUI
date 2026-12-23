@@ -56,6 +56,43 @@ public struct PartRef: Hashable, Codable, Sendable {
         self.construct = construct
         self.part = part
     }
+
+    /// "5:12". Part ids start at 1 in every construct, so one alone names
+    /// nothing in a scene with two.
+    public var label: String { "\(construct):\(part)" }
+
+    public init?(label: String) {
+        let ids = label.split(separator: ":").compactMap { UInt32($0) }
+        guard ids.count == 2 else { return nil }
+        self.init(construct: ids[0], part: ids[1])
+    }
+
+    static let deviceNumbers: UInt32 = 100_000
+
+    /// The part as one whole number, 500012 for part 12 of construct 5: a PLC
+    /// program has only an `INT` to name a gate or turbine with.
+    public var deviceNumber: Int32 {
+        Int32(clamping: Int64(construct) * Int64(Self.deviceNumbers) + Int64(part))
+    }
+}
+
+extension Scene {
+    /// The part a PLC program means by `number`: a `PartRef.deviceNumber`, or
+    /// a part id by itself, which is looked for in the program's own
+    /// construct before the others. Only parts `isDevice` accepts count.
+    public func device(_ number: Int32, near own: UInt32?, where isDevice: (PlacedPart) -> Bool) -> PartRef? {
+        guard number > 0 else { return nil }
+        let number = UInt32(number)
+        if number > PartRef.deviceNumbers {
+            let ref = PartRef(construct: number / PartRef.deviceNumbers, part: number % PartRef.deviceNumbers)
+            return part(ref).flatMap { isDevice($0.1) ? ref : nil }
+        }
+        if let own, let found = part(PartRef(construct: own, part: number)), isDevice(found.1) {
+            return PartRef(construct: own, part: number)
+        }
+        return constructs.first { $0.parts.contains { $0.id == number && isDevice($0) } }
+            .map { PartRef(construct: $0.id, part: number) }
+    }
 }
 
 /// One side of a part, where a cable can end. All but transformers have one.

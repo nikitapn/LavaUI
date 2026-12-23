@@ -818,6 +818,8 @@ public struct PartState: Equatable, Codable, Sendable {
     public var programRunning: Bool?
     /// Optional human-readable name for a PLC controller (used for `REMOTE('name.signal')` routing).
     public var controllerName: String?
+    /// Custom touchscreen widget layout stored on a `logic.hmi` panel.
+    public var hmiLayout: HMILayout?
 
     public init(
         enabled: Bool? = nil,
@@ -828,7 +830,8 @@ public struct PartState: Equatable, Codable, Sendable {
         material: UInt8? = nil,
         program: String? = nil,
         programRunning: Bool? = nil,
-        controllerName: String? = nil
+        controllerName: String? = nil,
+        hmiLayout: HMILayout? = nil
     ) {
         self.enabled = enabled
         self.headMeters = headMeters
@@ -839,12 +842,13 @@ public struct PartState: Equatable, Codable, Sendable {
         self.program = program
         self.programRunning = programRunning
         self.controllerName = controllerName
+        self.hmiLayout = hmiLayout
     }
 
     public var isEmpty: Bool {
         enabled == nil && headMeters == nil && openFraction == nil && checkValve == nil
             && color == nil && material == nil && program == nil
-            && programRunning == nil && controllerName == nil
+            && programRunning == nil && controllerName == nil && hmiLayout == nil
     }
 }
 
