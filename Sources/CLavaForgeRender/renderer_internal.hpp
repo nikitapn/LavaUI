@@ -35,6 +35,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <functional>
 #include <vector>
 
@@ -348,10 +349,10 @@ inline VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
 struct Draw {
   const Mesh *mesh;
   uint32_t first;
+  /// All its rows, for shadows, and how many of them, the first ones, the
+  /// camera sees.
   uint32_t count;
-  /// Tight world-space AABB enclosing this draw (single-instance or union of
-  /// all instances in the batch).
-  AABB worldBounds;
+  uint32_t seen;
 };
 
 /// What a frame draws, its rows already written.
@@ -380,6 +381,8 @@ struct Frame {
     uint32_t row;
   };
   std::vector<VolumeDraw> volumes;
+  /// Everything that was to be drawn and where, seen or not.
+  uint64_t scene = 0;
 };
 
 enum GraphicsShaderIndex : size_t {
@@ -440,6 +443,7 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
 #include "image_sync.hpp"
 #include "materials.hpp"
 #include "meshes.hpp"
+#include "groups.hpp"
 #include "post.hpp"
 #include "shadows.hpp"
 #include "textures.hpp"
@@ -514,6 +518,8 @@ struct LFRenderer {
   WaxVolumes wax{gpu};
   /// Uploaded meshes, their BLAS and per-buffer TLAS (meshes.hpp).
   MeshStore meshes{gpu};
+  /// Instances that stand still, kept between frames (groups.hpp).
+  GroupStore groups;
   /// Materials and the GPU material table (materials.hpp).
   MaterialStore materials{gpu};
   /// Bindless mipmapped textures at set = 2, binding = 0 (textures.hpp).
@@ -576,6 +582,11 @@ struct LFRenderer {
 
   /// Active scene lights (uploaded into each frame's `lightsBuffer`).
   std::vector<GpuLight> lights;
+  /// The instance and material tables `prepare` made last, as the buffer has
+  /// them. What fills the ray tracing scene reads these: the buffer's own
+  /// memory is made for writing, and reading it back took 3 µs a row.
+  std::vector<GpuInstance> frameRows;
+  std::vector<GpuMaterial> frameMaterials;
   /// The ocean, uploaded with the lights; `ocean.radius <= 0` is none.
   LFOcean ocean{};
   // A planet's frame for its water, or a flat volume's (LFOcean::flat),
@@ -666,21 +677,22 @@ struct LFRenderer {
   /// Instances of a mesh the renderer does not have are left out, and so
   /// are volumes it does not have.
   Frame prepare(Buffer &b, const LFCamera &camera, const LFInstance *instances,
-                uint32_t count, const LFVolume *passed, uint32_t volumeCount);
+                uint32_t count, const LFVolume *passed, uint32_t volumeCount,
+                uint32_t height);
 
   static void writeInstance(GpuInstance &out, const float model[16],
-                            uint32_t materialIndex, uint32_t flags,
-                            const float *voxelOrigin = nullptr);
+                            uint32_t materialIndex, uint32_t flags);
 
   void uploadLights(Buffer &b, const LFCamera &camera);
 
   /// The opaque scene as the scene pass draws it, for the shadow pass.
   /// The lights and every opaque transform, as the shadow denoiser's
   /// history key (ShadowDenoiser::record).
-  uint64_t shadowSceneHash(const Buffer &b, const Frame &frame) const;
+  uint64_t shadowSceneHash(const Frame &frame) const;
 
+  /// What the camera sees, or with `all` also what only casts shadows.
   void drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &frame,
-                  bool volumesDrawn);
+                  bool volumesDrawn, bool all);
 
   void record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
               bool stepVolumes, uint32_t overlayLineVertices, uint32_t depthLineVertices,

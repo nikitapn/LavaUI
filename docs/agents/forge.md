@@ -122,6 +122,15 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `working`, so callbacks can reach nodes the engine's `inout` holds.
   Writes are visible at once and are not authored: Reset puts them back.
 
+- Built parts are drawn from groups the renderer keeps, and found through a
+  tree of boxes ([Many parts](../forge-build-system.md#53-many-parts-drawing-and-finding-them)).
+  Do not loop over all parts per frame or per mouse move. Never read back
+  from a mapped `Allocation`: it is write-combined memory, and a row took 3 µs.
+  `prepare` leaves its rows in `frameRows` for that.
+- A ray tracing switch makes a new Vulkan device. Whatever holds buffers on
+  the old one must move over in `Engine.setRayTracing` before it goes, or VMA
+  aborts (flood water: `HybridWater::moveTo`). On the new device mark all of
+  it for upload: seams left out hung the GPU (Xid 109 in `journalctl -k`).
 - Physics is Box3D behind `Sources/CLavaForgePhysics`. Never include a Box3D
   header anywhere else: it is built for large worlds and its structs change
   size with that define. Walking and what is solid are in `WalkController.swift`

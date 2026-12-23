@@ -412,8 +412,10 @@ extension Engine {
         let anchor = walk.position
         walk.piecesFor = (scene.constructs, gatesAt, anchor)
         var gone = Set(walk.pieces.keys)
+        let reach = Vec3(repeating: Float(Walk.reach)), here = Vec3(anchor)
+        let near = Dictionary(grouping: finder.touching(Box(min: here - reach, max: here + reach)), by: \.construct)
         for construct in scene.constructs {
-            for part in construct.parts {
+            for (_, part) in near[construct.id] ?? [] {
                 guard let def = buildCatalog[part.partId] else { continue }
                 let base = partMatrix(part, in: construct, relativeTo: anchor)
                 guard Double(Vec3(base.c3.x, base.c3.y, base.c3.z).length) < Walk.reach else { continue }

@@ -120,7 +120,7 @@ extension Engine {
 
     /// The closest placed part under the cursor, across all constructs.
     private func buildPartHit(_ worldRay: (origin: SIMD3<Double>, dir: SIMD3<Double>)) -> ConstructPartHit? {
-        Dictionary(grouping: scene.constructs, by: \.hostNodeId).compactMap { hostId, group in
+        Dictionary(grouping: constructs(along: worldRay), by: \.hostNodeId).compactMap { hostId, group in
             let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
             return BuildSnapper.raycastParts(rayOrigin: r.origin, rayDir: r.dir, constructs: group, catalog: buildCatalog)
         }.min { $0.distance < $1.distance }
@@ -240,7 +240,7 @@ extension Engine {
         let terrain = buildTerrainHit(x: x, y: y)
         let hostId = terrain?.hostNodeId ?? -1
         let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
-        let hostConstructs = scene.constructs.filter { $0.hostNodeId == hostId }
+        let hostConstructs = constructs(along: worldRay, ports: true).filter { $0.hostNodeId == hostId }
         let candidate = BuildSnapper.snap(
             partId: buildPartId,
             requestedRot: buildRot,
@@ -250,7 +250,8 @@ extension Engine {
             rayDir: r.dir,
             constructs: hostConstructs,
             catalog: buildCatalog,
-            terrainHit: terrain
+            terrainHit: terrain,
+            around: placedParts(of:from:to:)
         )
         if candidate != buildPreview {
             buildPreview = candidate
@@ -348,8 +349,8 @@ extension Engine {
         return (host * construct.partMatrixRelative(to: .zero, part: part)).relative(to: eye)
     }
 
-    /// Append instanced `LFInstance` entries for every placed part across `scene.constructs`
-    /// plus the live ghost preview when Build mode is active.
+    /// The build parts that are not in the renderer's groups (`syncParts`),
+    /// and the live ghost preview when Build mode is active.
     func appendConstructInstances(
         relative: Bool,
         origin: SIMD3<Double>,
@@ -371,45 +372,8 @@ extension Engine {
             instances.append(inst)
         }
 
-        for construct in scene.constructs {
-            for part in construct.parts {
-                guard let def = buildCatalog[part.partId] else { continue }
-                let ref = PartRef(construct: construct.id, part: part.id)
-                let base = placed(part, in: construct)
-                func isAt(_ hit: ConstructPartHit?, _ mode: UInt8) -> Bool {
-                    buildActive && buildMode == mode && hit?.constructId == construct.id && hit?.partInstanceId == part.id
-                }
-                let isDeleteTarget = isAt(buildDeleteHover, 2)
-                let isHeld = isAt(buildGateHover, 3) || (buildActive && buildMode == 4 && (cableFrom?.part == ref || cableHover?.part == ref))
-                for piece in partPieces(def) {
-                    var model = base * piece.local
-                    var shine: Float = 0
-                    switch piece.motion {
-                    case .none: break
-                    case .panel(let travel):
-                        let at = gatesAt[construct.id]?[part.id] ?? construct.gateOpening(of: part, catalog: buildCatalog) ?? 0
-                        model = base * Mat4.translation(Vec3(0, at * travel, 0)) * piece.local
-                    case .rotor: model = model * Mat4.rotationZ(Float(rotorAt[ref]?.angle ?? 0))
-                    case .glow: shine = lampGlow(ref)
-                    }
-                    add(piece, model) { inst in
-                        if isDeleteTarget {
-                            inst.color = (0.95, 0.22, 0.18, 1.0)
-                            inst.selected = 1
-                            inst.emissive = 0.35
-                            return
-                        }
-                        if piece.motion == .none, let custom = part.state?.color, custom.count == 4 {
-                            inst.color = (custom[0], custom[1], custom[2], custom[3])
-                        }
-                        // Of a gate only its panel lights up, which is what moves.
-                        let shows: Bool = if case .panel = piece.motion { true } else { def.panel == nil }
-                        inst.emissive = max(shine, isHeld && shows ? 0.3 : 0)
-                    }
-                }
-            }
-        }
-        appendCables(eye: eye, relative: relative, into: &instances)
+        appendPartsApart(eye: eye, into: &instances)
+        appendCableGhost(eye: eye, into: &instances)
 
         // Translucent / highlighted ghost mesh preview while placing.
         if buildActive, buildMode == 0, let preview = buildPreview, let def = buildCatalog[preview.partId] {
@@ -464,35 +428,7 @@ extension Engine {
     func appendBuildOverlay(into depthLines: inout [LFOverlayVertex]) {
         guard buildActive else { return }
 
-        // Draw cyan crosshairs on open water ports of nearby constructs so snap targets are clear.
-        let portColor: (Float, Float, Float, Float) = (0.20, 0.85, 1.0, 0.9)
-        for construct in scene.constructs {
-            let cs = Double(construct.cellSize)
-            let half = cs * 0.5
-            let r = cs * 0.28
-            for open in construct.openPorts(catalog: buildCatalog) {
-                let c = construct.cellCenterInHost(open.cell)
-                let d = SIMD3<Double>(Double(open.dir.vector.x), Double(open.dir.vector.y), Double(open.dir.vector.z))
-                let p = c + construct.rotateToHost(d * half)
-                let ref: SIMD3<Double> = abs(d.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)
-                let u = construct.rotateToHost(SIMD3(
-                    ref.y * d.z - ref.z * d.y,
-                    ref.z * d.x - ref.x * d.z,
-                    ref.x * d.y - ref.y * d.x
-                )) * r
-                let v = construct.rotateToHost(SIMD3(
-                    d.y * (ref.x * d.y - ref.y * d.x) - d.z * (ref.z * d.x - ref.x * d.z),
-                    d.z * (ref.y * d.z - ref.z * d.y) - d.x * (ref.x * d.y - ref.y * d.x),
-                    d.x * (ref.z * d.x - ref.x * d.z) - d.y * (ref.y * d.z - ref.z * d.y)
-                )) * r
-                let a0 = p - u, a1 = p + u
-                let b0 = p - v, b1 = p + v
-                depthLines.append(LFOverlayVertex(position: (Float(a0.x), Float(a0.y), Float(a0.z)), color: portColor))
-                depthLines.append(LFOverlayVertex(position: (Float(a1.x), Float(a1.y), Float(a1.z)), color: portColor))
-                depthLines.append(LFOverlayVertex(position: (Float(b0.x), Float(b0.y), Float(b0.z)), color: portColor))
-                depthLines.append(LFOverlayVertex(position: (Float(b1.x), Float(b1.y), Float(b1.z)), color: portColor))
-            }
-        }
+        depthLines += finder.portMarks ?? portMarks()
 
         // Draw wireframe box around ghost preview footprint.
         if buildMode == 0, let preview = buildPreview, let def = buildCatalog[preview.partId] {
@@ -534,6 +470,42 @@ extension Engine {
         }
     }
 
+    /// Cyan crosses on the open ports, so that it is clear where a part snaps
+    /// to. Kept until something is built.
+    private func portMarks() -> [LFOverlayVertex] {
+        var marks: [LFOverlayVertex] = []
+        let portColor: (Float, Float, Float, Float) = (0.20, 0.85, 1.0, 0.9)
+        for construct in scene.constructs {
+            let cs = Double(construct.cellSize)
+            let half = cs * 0.5
+            let r = cs * 0.28
+            for open in openPorts(of: construct) {
+                let c = construct.cellCenterInHost(open.cell)
+                let d = SIMD3<Double>(Double(open.dir.vector.x), Double(open.dir.vector.y), Double(open.dir.vector.z))
+                let p = c + construct.rotateToHost(d * half)
+                let ref: SIMD3<Double> = abs(d.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)
+                let u = construct.rotateToHost(SIMD3(
+                    ref.y * d.z - ref.z * d.y,
+                    ref.z * d.x - ref.x * d.z,
+                    ref.x * d.y - ref.y * d.x
+                )) * r
+                let v = construct.rotateToHost(SIMD3(
+                    d.y * (ref.x * d.y - ref.y * d.x) - d.z * (ref.z * d.x - ref.x * d.z),
+                    d.z * (ref.y * d.z - ref.z * d.y) - d.x * (ref.x * d.y - ref.y * d.x),
+                    d.x * (ref.z * d.x - ref.x * d.z) - d.y * (ref.y * d.z - ref.z * d.y)
+                )) * r
+                let a0 = p - u, a1 = p + u
+                let b0 = p - v, b1 = p + v
+                marks.append(LFOverlayVertex(position: (Float(a0.x), Float(a0.y), Float(a0.z)), color: portColor))
+                marks.append(LFOverlayVertex(position: (Float(a1.x), Float(a1.y), Float(a1.z)), color: portColor))
+                marks.append(LFOverlayVertex(position: (Float(b0.x), Float(b0.y), Float(b0.z)), color: portColor))
+                marks.append(LFOverlayVertex(position: (Float(b1.x), Float(b1.y), Float(b1.z)), color: portColor))
+            }
+        }
+        finder.portMarks = marks
+        return marks
+    }
+
     // MARK: - Auto-Route Helpers
 
     private func handleRouteClick(x: Float, y: Float) {
@@ -567,7 +539,7 @@ extension Engine {
         for construct in scene.constructs where !construct.parts.isEmpty {
             let r = rayInHostSpace(worldRay: worldRay, hostNodeId: construct.hostNodeId)
             let cs = Double(construct.cellSize)
-            for open in construct.openPorts(catalog: buildCatalog, kind: .water) {
+            for open in openPorts(of: construct, kind: .water) {
                 let p = construct.cellCenterInHost(open.cell) + construct.rotateToHost(
                     SIMD3<Double>(Double(open.dir.vector.x), Double(open.dir.vector.y), Double(open.dir.vector.z)) * (cs * 0.5)
                 )
@@ -590,11 +562,11 @@ extension Engine {
         }
 
         // Otherwise check if clicking the side of an existing straight pipe or tee to branch off.
-        let hostGroups = Dictionary(grouping: scene.constructs, by: \.hostNodeId)
+        let hostGroups = Dictionary(grouping: constructs(along: worldRay), by: \.hostNodeId)
         for (hostId, group) in hostGroups {
             let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
             if let hit = BuildSnapper.raycastParts(rayOrigin: r.origin, rayDir: r.dir, constructs: group, catalog: buildCatalog),
-               let construct = group.first(where: { $0.id == hit.constructId }),
+               let construct = scene.constructs.first(where: { $0.id == hit.constructId }),
                let up = PipeRouter.planTapUpgrade(
                    in: construct,
                    partInstanceId: hit.partInstanceId,
@@ -621,7 +593,7 @@ extension Engine {
 
         // 1. Check if hovering another open water port on this construct.
         var bestPort: (port: WorldPort, dist: Double)?
-        for open in construct.openPorts(catalog: buildCatalog, kind: .water) {
+        for open in openPorts(of: construct, kind: .water) {
             if open.neighborCell == start.startCell && open.dir == start.startDir { continue }
             let p = construct.cellCenterInHost(open.cell) + construct.rotateToHost(
                 SIMD3<Double>(Double(open.dir.vector.x), Double(open.dir.vector.y), Double(open.dir.vector.z)) * (cs * 0.5)

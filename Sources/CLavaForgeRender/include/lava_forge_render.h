@@ -493,6 +493,20 @@ void lf_renderer_set_ocean(LFRenderer *renderer, const LFOcean *ocean);
 /// device without `fillModeNonSolid` draws no wireframe.
 void lf_renderer_set_debug_view(LFRenderer *renderer, uint32_t flags);
 
+/// Instances that stand still, kept by the renderer and drawn in every frame
+/// until removed: nothing is passed or worked out again for them, and those
+/// out of view cost next to nothing. Their models are relative to `origin`,
+/// a point of the world in doubles, near them. They must be opaque and have
+/// no `material` of their own; keep things that are seen together in one
+/// group, some tens of metres across. Returns a handle, or 0 when none of
+/// the meshes exists.
+uint32_t lf_renderer_add_group(LFRenderer *renderer, const double origin[3],
+                               const LFInstance *instances, uint32_t count);
+void lf_renderer_remove_group(LFRenderer *renderer, uint32_t group);
+/// Which point of the world is 0 in the cameras and instances of the draws
+/// that follow; 0 until it is set.
+void lf_renderer_set_frame_origin(LFRenderer *renderer, const double origin[3]);
+
 /// Draws into buffer `index` of render target `target` (0 = main, 1 = camera
 /// preview). Set `step_volumes` to 0 on secondary targets so the fluid
 /// simulation does not advance twice per frame.

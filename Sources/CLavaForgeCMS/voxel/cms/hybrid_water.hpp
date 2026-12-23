@@ -143,6 +143,11 @@ public:
   // frees its tiles and the GPU's storage. restore builds it again.
   void evict();
   void restore(const WaterPages& archive);
+  // Carries the water and its splashes over to another device (null: the
+  // CPU). The one it leaves must still be alive: its buffers are freed here.
+  void moveTo(const ComputeContext* ctx);
+  // The device it runs on, null on the CPU.
+  VkDevice device() const { return device_; }
 
   // Rendering outputs matching LavaForge's existing flood mesh & optical grid pipeline.
   // With `eye`, falling splash particles are drawn as streaks facing it
@@ -214,7 +219,9 @@ private:
   mutable std::vector<CachedTileMesh> meshCache_; // dense index by tile ID (zero hashing!)
   Stats stats_{};
 
+  VkDevice device_ = VK_NULL_HANDLE;
   void initGpu(const ComputeContext* ctx);
+  void respawn(std::vector<GpuMpmSplash::Particle> parts);
   void ensureMpmSdfAround(const vec3& lo, const vec3& hi);
   void emitDropsToMpm();
   void updateMpmSurfaceProxy();

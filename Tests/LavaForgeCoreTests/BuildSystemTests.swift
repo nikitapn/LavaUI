@@ -400,6 +400,55 @@ final class BuildSystemTests: XCTestCase {
         }
     }
 
+    /// The engine hands the snapper only what is near the ray, and what is
+    /// round the ghost when it asks: it must come to the same place.
+    func testSnappingWithThePartsNearbyIsTheSame() {
+        let catalog = PartCatalog.default
+        var rng = SystemRandomNumberGenerator()
+        let kinds = ["pipe.straight.4", "pipe.elbow90", "pipe.tee", "struct.foundation", "struct.cement.4", "prop.gauge"]
+        var town = Construct(id: 7)
+        for _ in 0..<900 {
+            town.place(partId: kinds.randomElement(using: &rng)!,
+                       at: Cell3(.random(in: -60...60), .random(in: 0...6), .random(in: -60...60)),
+                       rot: Orientation24(rawValue: .random(in: 0..<24))!, catalog: catalog)
+        }
+        func near(_ cell: Cell3, _ ray: (o: SIMD3<Double>, d: SIMD3<Double>)) -> Bool {
+            let to = town.cellCenterInHost(cell) - ray.o
+            let t = max(0, (to * ray.d).sum()), off = to - ray.d * t
+            // Its corner may be that much nearer than its middle.
+            return (off * off).sum().squareRoot() <= BuildSnapper.portReach(cellSize: Double(town.cellSize), at: t) + 0.5 + 0.22
+        }
+        var ports = 0, faces = 0
+        for i in 0..<300 {
+            let o = SIMD3<Double>(.random(in: -20...20), .random(in: 3...12), .random(in: -20...20))
+            var d = SIMD3<Double>(.random(in: -14...14), 0.5, .random(in: -14...14)) - o
+            d /= (d * d).sum().squareRoot()
+            let t = -o.y / d.y
+            var few = town
+            few.parts = town.parts.filter { town.occupiedCells(of: $0, catalog: catalog).contains { near($0, (o, d)) } }
+            func snap(_ construct: Construct, _ around: BuildSnapper.PartsAround?) -> BuildCandidate? {
+                BuildSnapper.snap(
+                    partId: kinds[i % kinds.count], requestedRot: Orientation24(rawValue: UInt8(i % 24))!, portIndex: UInt8(i % 3),
+                    snapCells: 1, rayOrigin: o, rayDir: d, constructs: [construct], catalog: catalog,
+                    terrainHit: (-1, o + d * t, false), around: around
+                )
+            }
+            let all = snap(town, nil)
+            XCTAssertEqual(all, snap(few) { _, lo, hi in
+                town.parts.filter { town.occupiedCells(of: $0, catalog: catalog).contains { c in
+                    c.x >= lo.x && c.x <= hi.x && c.y >= lo.y && c.y <= hi.y && c.z >= lo.z && c.z <= hi.z
+                } }
+            })
+            switch all?.snapKind {
+            case .port: ports += 1
+            case .constructGrid: faces += 1
+            default: break
+            }
+        }
+        XCTAssertGreaterThan(ports, 20)
+        XCTAssertGreaterThan(faces, 20)
+    }
+
     func testCementWallsLineUpAndSinkTheirFooting() throws {
         let catalog = PartCatalog.default
         var c = Construct(id: 1, hostNodeId: 1)

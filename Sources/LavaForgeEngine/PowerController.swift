@@ -13,7 +13,11 @@ extension Engine {
 
     /// The wires' ends at a terminal in world space, or none.
     private func terminal(_ ref: TerminalRef) -> [SIMD3<Double>] {
-        guard let (construct, part) = scene.part(ref.part) else { return [] }
+        scene.part(ref.part).map { terminal(ref, $0) } ?? []
+    }
+
+    func terminal(_ ref: TerminalRef, _ at: (Construct, PlacedPart)) -> [SIMD3<Double>] {
+        let (construct, part) = at
         let points = construct.terminal(of: part, side: ref.side, catalog: buildCatalog)
         guard construct.hostNodeId >= 0, let host = worldMatrix(of: construct.hostNodeId), host != .identity else { return points }
         return points.map { p in
@@ -32,8 +36,7 @@ extension Engine {
 
     /// The wires between two terminals: as many as both have, or one from
     /// the middle, and not crossing when the parts face different ways.
-    private func wires(_ a: TerminalRef, _ b: TerminalRef) -> [(SIMD3<Double>, SIMD3<Double>)] {
-        let x = terminal(a), y = terminal(b)
+    func wires(_ x: [SIMD3<Double>], _ y: [SIMD3<Double>]) -> [(SIMD3<Double>, SIMD3<Double>)] {
         guard let x0 = x.first, let y0 = y.first else { return [] }
         guard x.count == y.count, x.count > 1 else { return [(x[x.count / 2], y[y.count / 2])] }
         let straight = length(x0 - y0) + length(x[x.count - 1] - y[y.count - 1])
@@ -186,48 +189,46 @@ extension Engine {
         }
     }
 
-    private func upAt(_ ref: PartRef) -> SIMD3<Double> {
-        guard let (construct, _) = scene.part(ref) else { return SIMD3(0, 1, 0) }
+    func up(of construct: Construct) -> SIMD3<Double> {
         let u = construct.rotateToHost(SIMD3(0, 1, 0))
         guard construct.hostNodeId >= 0, let host = worldMatrix(of: construct.hostNodeId) else { return u }
         let w = host.transformDirection(Vec3(Float(u.x), Float(u.y), Float(u.z))).normalized
         return SIMD3(Double(w.x), Double(w.y), Double(w.z))
     }
 
-    func appendCables(eye: SIMD3<Double>, relative: Bool, into instances: inout [LFInstance]) {
-        typealias Colour = (Float, Float, Float, Float)
-        var spans: [(a: TerminalRef, b: TerminalRef, color: Colour, emissive: Float)] =
-            scene.cables.map { ($0.from, $0.to, (0.06, 0.06, 0.07, 1), 0) }
-        if buildActive, buildMode == 4, let from = cableFrom, let to = cableHover, from.part != to.part {
-            let no = scene.cables.contains { $0.joins(from, to) } || cableProblem(from, to) != nil
-            let color: Colour = no ? (0.95, 0.25, 0.22, 1) : (0.25, 0.88, 0.52, 1)
-            spans.append((from, to, color, 0.4))
-        }
-        guard !spans.isEmpty else { return }
+    /// The cable that a click would tie, green, or red where it cannot be.
+    func appendCableGhost(eye: SIMD3<Double>, into instances: inout [LFInstance]) {
+        guard buildActive, buildMode == 4, let from = cableFrom, let to = cableHover, from.part != to.part,
+              let (construct, _) = scene.part(from.part) else { return }
+        let no = scene.cables.contains { $0.joins(from, to) } || cableProblem(from, to) != nil
+        appendWires(wires(terminal(from), terminal(to)), up: up(of: construct),
+                    color: no ? (0.95, 0.25, 0.22, 1) : (0.25, 0.88, 0.52, 1), emissive: 0.4, eye: eye, into: &instances)
+    }
+
+    /// Wires hanging between pairs of points, from `eye`.
+    func appendWires(_ pairs: [(SIMD3<Double>, SIMD3<Double>)], up: SIMD3<Double>, color: (Float, Float, Float, Float),
+                     emissive: Float, eye: SIMD3<Double>, into instances: inout [LFInstance]) {
         if cableMesh == nil { cableMesh = ProceduralPartMeshes.cable().flatMap { try? addMesh("build:cable", $0) } }
         guard let handle = cableMesh.flatMap({ meshHandles[$0] }) else { return }
-        for span in spans {
-            let up = upAt(span.a.part)
-            for (a, b) in wires(span.a, span.b) {
-                let points = hanging(a, b, up: up)
-                for (p, q) in zip(points, points.dropFirst()) {
-                    let at = p - (relative ? eye : .zero), d = q - p
-                    let along = Vec3(Float(d.x), Float(d.y), Float(d.z)), dir = along.normalized
-                    let side = dir.cross(abs(dir.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0)).normalized
-                    let other = side.cross(dir)
-                    let r: Float = span.emissive > 0 ? 0.035 : 0.022
-                    var inst = LFInstance()
-                    setModel(&inst, Mat4(
-                        Vec4(side.x * r, side.y * r, side.z * r, 0), Vec4(along.x, along.y, along.z, 0),
-                        Vec4(other.x * r, other.y * r, other.z * r, 0), Vec4(Float(at.x), Float(at.y), Float(at.z), 1)
-                    ))
-                    inst.mesh = handle
-                    inst.color = span.color
-                    inst.emissive = span.emissive
-                    inst.metallic = 0.1
-                    inst.roughness = 0.6
-                    instances.append(inst)
-                }
+        for (a, b) in pairs {
+            let points = hanging(a, b, up: up)
+            for (p, q) in zip(points, points.dropFirst()) {
+                let at = p - eye, d = q - p
+                let along = Vec3(Float(d.x), Float(d.y), Float(d.z)), dir = along.normalized
+                let side = dir.cross(abs(dir.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0)).normalized
+                let other = side.cross(dir)
+                let r: Float = emissive > 0 ? 0.035 : 0.022
+                var inst = LFInstance()
+                setModel(&inst, Mat4(
+                    Vec4(side.x * r, side.y * r, side.z * r, 0), Vec4(along.x, along.y, along.z, 0),
+                    Vec4(other.x * r, other.y * r, other.z * r, 0), Vec4(Float(at.x), Float(at.y), Float(at.z), 1)
+                ))
+                inst.mesh = handle
+                inst.color = color
+                inst.emissive = emissive
+                inst.metallic = 0.1
+                inst.roughness = 0.6
+                instances.append(inst)
             }
         }
     }
@@ -239,36 +240,5 @@ extension Engine {
     func lampGlow(_ ref: PartRef) -> Float {
         let level = min(max(power.level[ref] ?? 0, 0), 1.1)
         return min(1, level * level * level)
-    }
-
-    func appendLampLights(relative: Bool, origin: SIMD3<Double>, into lights: inout [LFLight]) {
-        for construct in scene.constructs {
-            for part in construct.parts {
-                guard let def = buildCatalog[part.partId], case .load = def.power?.role else { continue }
-                let glow = lampGlow(PartRef(construct: construct.id, part: part.id))
-                guard glow > 0.002 else { continue }
-                for piece in partPieces(def) where piece.motion == .glow {
-                    // Just under the bulb, out of its own mesh.
-                    let bulb = meshData[piece.mesh]?.bounds ?? Box(min: .zero, max: .zero)
-                    let under = Vec3((bulb.min.x + bulb.max.x) / 2, bulb.min.y - 0.08, (bulb.min.z + bulb.max.z) / 2)
-                    let local = (construct.partMatrixRelative(to: .zero, part: part) * piece.local).transformPoint(under)
-                    var at = SIMD3<Double>(Double(local.x), Double(local.y), Double(local.z))
-                    if construct.hostNodeId >= 0, let host = worldMatrix(of: construct.hostNodeId), host != .identity {
-                        let w = host.transformPoint(Vec3(Float(at.x), Float(at.y), Float(at.z)))
-                        at = SIMD3(Double(w.x), Double(w.y), Double(w.z))
-                    }
-                    if relative { at -= origin }
-                    var light = LFLight()
-                    light.kind = LF_LIGHT_POINT
-                    light.position = (Float(at.x), Float(at.y), Float(at.z))
-                    light.direction = (0, -1, 0)
-                    light.range = 16
-                    light.color = (1.0, 0.82, 0.56)
-                    light.intensity = 14 * glow
-                    light.radius = 0.15
-                    lights.append(light)
-                }
-            }
-        }
     }
 }

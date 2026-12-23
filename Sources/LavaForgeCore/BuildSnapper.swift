@@ -102,7 +102,21 @@ public enum BuildSnapper {
         return best
     }
 
+    /// A construct's parts with a cell between two, both included. It may
+    /// give more than those.
+    public typealias PartsAround = (_ construct: UInt32, _ lo: Cell3, _ hi: Cell3) -> [PlacedPart]
+
+    /// How far from the ray a port still catches the ghost, `t` metres along
+    /// it: farther when the camera is farther away.
+    public static func portReach(cellSize: Double, at t: Double) -> Double { max(cellSize * 1.15, t * 0.025) }
+    /// How far along the ray ports catch it, metres.
+    public static let portRange = 120.0
+
     /// Compute the best placement candidate for `partId` given a ray and optional terrain hit.
+    ///
+    /// With `around`, the constructs need to have no other parts than those
+    /// near the ray, and those next to them; it gives the parts that may be
+    /// in the ghost's way.
     public static func snap(
         partId: String,
         requestedRot: Orientation24,
@@ -112,9 +126,13 @@ public enum BuildSnapper {
         rayDir: SIMD3<Double>,
         constructs: [Construct],
         catalog: PartCatalog,
-        terrainHit: (hostNodeId: Int32, hostPoint: SIMD3<Double>, isPlanet: Bool)? = nil
+        terrainHit: (hostNodeId: Int32, hostPoint: SIMD3<Double>, isPlanet: Bool)? = nil,
+        around: PartsAround? = nil
     ) -> BuildCandidate? {
         guard let def = catalog[partId] else { return nil }
+        func fits(_ construct: Construct, at cell: Cell3) -> Bool {
+            self.fits(def, at: cell, rot: requestedRot, in: construct, catalog: catalog, around: around)
+        }
         let step = max(Int32(1), snapCells)
 
         // 1. Port-to-port snap: check open compatible ports close to the cursor ray.
@@ -126,7 +144,8 @@ public enum BuildSnapper {
                 rayOrigin: rayOrigin,
                 rayDir: rayDir,
                 constructs: constructs,
-                catalog: catalog
+                catalog: catalog,
+                around: around
             ) {
                 return portCandidate
             }
@@ -155,7 +174,7 @@ public enum BuildSnapper {
                     wall: construct.occupiedCells(of: hitPart, catalog: catalog)
                 )
             }
-            let valid = construct.canPlace(partId: partId, at: anchorCell, rot: requestedRot, catalog: catalog)
+            let valid = fits(construct, at: anchorCell)
             return BuildCandidate(
                 anchor: .existingConstruct(construct.id),
                 cell: anchorCell,
@@ -182,7 +201,7 @@ public enum BuildSnapper {
                 quantize(raw.z, step: step)
             )
             let anchorCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot, footing: def.footing)
-            let valid = existing.canPlace(partId: partId, at: anchorCell, rot: requestedRot, catalog: catalog)
+            let valid = fits(existing, at: anchorCell)
             return BuildCandidate(
                 anchor: .existingConstruct(existing.id),
                 cell: anchorCell,
@@ -214,7 +233,7 @@ public enum BuildSnapper {
                     quantize(raw.z, step: step)
                 )
                 let anchorCell = liftAboveFloor(cell: snapped, footprint: def.footprint, rot: requestedRot, footing: def.footing)
-                let valid = existing.canPlace(partId: partId, at: anchorCell, rot: requestedRot, catalog: catalog)
+                let valid = fits(existing, at: anchorCell)
                 return BuildCandidate(
                     anchor: .existingConstruct(existing.id),
                     cell: anchorCell,
@@ -280,7 +299,8 @@ public enum BuildSnapper {
         rayOrigin: SIMD3<Double>,
         rayDir: SIMD3<Double>,
         constructs: [Construct],
-        catalog: PartCatalog
+        catalog: PartCatalog,
+        around: PartsAround?
     ) -> BuildCandidate? {
         struct BestMatch {
             let construct: Construct
@@ -294,7 +314,6 @@ public enum BuildSnapper {
 
         for construct in constructs where !construct.parts.isEmpty {
             let cs = Double(construct.cellSize)
-            let snapRadius = cs * 1.15
             for open in construct.openPorts(catalog: catalog) {
                 // Find a compatible port on the ghost part (preferring `portIndex`).
                 var matchedGhostPort: PortDef?
@@ -317,13 +336,11 @@ public enum BuildSnapper {
                 // Distance from portPos to cursor ray.
                 let toPort = portPos - rayOrigin
                 let t = toPort.x * rayDir.x + toPort.y * rayDir.y + toPort.z * rayDir.z
-                guard t > 0.05 && t < 120.0 else { continue }
+                guard t > 0.05 && t < portRange else { continue }
                 let closest = rayOrigin + rayDir * t
                 let diff = portPos - closest
                 let perpDist = sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z)
-                // Allow slightly wider snap radius when camera is further away.
-                let allowed = max(snapRadius, t * 0.025)
-                guard perpDist <= allowed else { continue }
+                guard perpDist <= portReach(cellSize: cs, at: t) else { continue }
 
                 let score = perpDist + t * 0.002
                 if best == nil || score < best!.score {
@@ -341,14 +358,14 @@ public enum BuildSnapper {
         let rollIdx = Int(requestedRot.rawValue) % candidates.count
         var chosenRot = candidates[rollIdx]
         var chosenCell = match.targetPort.neighborCell - chosenRot.rotate(match.ghostPort.cell)
-        var valid = match.construct.canPlace(partId: def.id, at: chosenCell, rot: chosenRot, catalog: catalog)
+        var valid = fits(def, at: chosenCell, rot: chosenRot, in: match.construct, catalog: catalog, around: around)
 
         // If the preferred roll collides, fall back to the first non-colliding roll if any.
         if !valid {
             for k in 1..<candidates.count {
                 let altRot = candidates[(rollIdx + k) % candidates.count]
                 let altCell = match.targetPort.neighborCell - altRot.rotate(match.ghostPort.cell)
-                if match.construct.canPlace(partId: def.id, at: altCell, rot: altRot, catalog: catalog) {
+                if fits(def, at: altCell, rot: altRot, in: match.construct, catalog: catalog, around: around) {
                     chosenRot = altRot
                     chosenCell = altCell
                     valid = true
@@ -372,6 +389,23 @@ public enum BuildSnapper {
             hostConstructOrientation: match.construct.orientationQuat,
             cellSize: match.construct.cellSize
         )
+    }
+
+    private static func fits(
+        _ def: PartDef, at cell: Cell3, rot: Orientation24, in construct: Construct, catalog: PartCatalog, around: PartsAround?
+    ) -> Bool {
+        var construct = construct
+        if let around {
+            let cells = def.footprint.map { cell + rot.rotate($0) }
+            guard var lo = cells.first else { return true }
+            var hi = lo
+            for c in cells {
+                lo = Cell3(min(lo.x, c.x), min(lo.y, c.y), min(lo.z, c.z))
+                hi = Cell3(max(hi.x, c.x), max(hi.y, c.y), max(hi.z, c.z))
+            }
+            construct.parts = around(construct.id, lo, hi)
+        }
+        return construct.canPlace(partId: def.id, at: cell, rot: rot, catalog: catalog)
     }
 
     // MARK: - Math Helpers

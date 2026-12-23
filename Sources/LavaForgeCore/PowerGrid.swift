@@ -70,7 +70,7 @@ public struct TerminalRef: Hashable, Sendable {
 }
 
 /// A cable between two parts' terminals.
-public struct PowerCable: Equatable, Codable, Sendable {
+public struct PowerCable: Hashable, Codable, Sendable {
     public var a: PartRef
     public var b: PartRef
     /// The sides it is tied to, when not the first.

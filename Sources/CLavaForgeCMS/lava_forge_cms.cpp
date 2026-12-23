@@ -1679,9 +1679,20 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
 
 void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
   if (flood && flood->hybrid) {
-    // Hybrid water publishes from the volume's compute device, which it
-    // keeps: it only needs the family to share each publication with.
+    // Hybrid water runs and publishes on the volume's compute device, and
+    // needs the graphics family to share each publication with. When the
+    // volume has moved to a new device, the old one is about to go.
     if (flood->job.valid()) flood->job.wait();
+    if (flood->sleepJob.valid()) flood->sleepJob.wait();
+    const cms::ComputeContext* now = flood->vol->compute ? &*flood->vol->compute : nullptr;
+    if (flood->hybrid->device() && (!now || now->device != flood->hybrid->device())) {
+      flood->draw.reset();
+      try {
+        flood->hybrid->moveTo(now);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[cms] flood device switch: %s\n", e.what());
+      }
+    }
     flood->graphicsFamily = family;
     flood->published = false; // a new device draws nothing yet: publish next step
     return;

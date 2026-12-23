@@ -1812,6 +1812,9 @@ void LayeredFlow::useGpu(GpuLayeredFlow* gpu, bool resident) {
   gpu_ = gpu;
   resident_ = gpu && resident;
   summarized_ = false;
+  // It has nothing of this yet. Run without its seams, the GPU reads past
+  // their buffer and hangs.
+  dirtySeams_ = !seams_.empty();
   for (auto& t : tiles_) {
     t.dirtyGeo = true;
     t.dirtyState = true;

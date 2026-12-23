@@ -68,6 +68,7 @@ void createBuffer(const ComputeContext& ctx, GpuBuffer& out, VkDeviceSize bytes,
                   double(used) / kMiB, double(budget) / kMiB);
     throw std::runtime_error(text);
   }
+  vmaSetAllocationName(ctx.allocator, out.allocation, owner); // for VMA's leak reports
   out.mapped = info.pMappedData;
   out.size = bytes;
 }

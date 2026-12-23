@@ -117,6 +117,14 @@ External `.glb`/`.gltf` part packs can be loaded from `<project>/Parts/catalog.j
 
 ---
 
+### 5.3 Many Parts: Drawing and Finding Them
+
+- **Drawing.** `PlacedParts.swift` keeps the parts of each construct in cubes of 64 cells. Each cube is a group in the renderer (`lf_renderer_add_group`, `groups.hpp`), made again only when a part in it is built, removed, or looks different (a gate moving, a lamp brightening by 1/32). Rotors, see-through pieces and the part under the cursor are drawn anew every frame, outside the groups.
+- **Leaving out.** `Culler` drops groups, then single parts, that are out of view or under 0.7 pixels. What is out of view but may throw a shadow into it (80 m along the sun, a lamp's range, 3 m for ambient occlusion) stays in the ray tracing scene and is not rasterised. These reaches must match the rays in the shaders.
+- **Shadow history.** The denoiser starts over when `shadowSceneHash` changes, so that hash covers everything placed, not what the camera takes of it: turning must not change it.
+- **Finding.** `PartFinder.swift` has a box per part in a tree (Box3D's `b3DynamicTree`, `lf_box_tree_*`). The build tool sweeps it along the cursor's ray, asks it what is round the ghost, and the walker asks it what is within reach. `Engine.finder` is up to date with the scene whenever it is read; an edit changes only the boxes of the parts it touches. `BuildSnapper` itself is without the tree: it is given fewer parts, and must come to the same result as with all of them (`testSnappingWithThePartsNearbyIsTheSame`).
+- **Cost** of 20,000 parts in view, RTX 3060 Laptop, small viewport, before and now: a frame 26 and 4.2 ms of processor time (38 and 60 fps), the main pass 5.3 and 2.1 ms; with ray tracing 5.2 ms and 5.6 ms now. Pointing at them 101 and 0.6 ms, snapping a part 103 and 0.9 ms, an edit 2.3 ms in the finder. What is left per frame is mostly writing the rows of what is seen: simpler models far away would come next.
+
 ## 6. 1D Pressurized Pipe Network (`PipeNetwork`) & `HybridWater` Coupling
 
 ### 6.1 Nodal Head-Flow Solver

@@ -271,6 +271,19 @@ void lf_renderer_set_lights(LFRenderer *r, const LFLight *lights,
   }
 }
 
+uint32_t lf_renderer_add_group(LFRenderer *r, const double origin[3],
+                               const LFInstance *instances, uint32_t count) {
+  return r->groups.add(origin, instances, count, r->meshes);
+}
+
+void lf_renderer_remove_group(LFRenderer *r, uint32_t group) {
+  r->groups.remove(group);
+}
+
+void lf_renderer_set_frame_origin(LFRenderer *r, const double origin[3]) {
+  std::copy(origin, origin + 3, r->groups.frameOrigin);
+}
+
 int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
                             const LFCamera *camera,
                             const LFInstance *instances, uint32_t count,
@@ -302,14 +315,15 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   Frame frame;
   {
     LF_CPU_ZONE("prepare");
-    frame = r->prepare(b, *camera, instances, count, volumes, volume_count);
+    frame = r->prepare(b, *camera, instances, count, volumes, volume_count, t.height);
   }
   if (target == 0) {
     uint64_t tris = 0;
     uint32_t calls = 0;
     auto tally = [&](const std::vector<Draw> &list) {
       for (const Draw &d : list) {
-        if (d.mesh) tris += uint64_t(d.mesh->indexCount / 3) * d.count;
+        if (d.seen == 0) continue;
+        tris += uint64_t(d.mesh->indexCount / 3) * d.seen;
         calls += 1;
       }
     };

@@ -227,3 +227,60 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
   w->position[0] = at.x, w->position[1] = at.y, w->position[2] = at.z;
   w->velocity[0] = v.x, w->velocity[1] = v.y, w->velocity[2] = v.z;
 }
+
+struct LFBoxTree {
+  b3DynamicTree tree;
+};
+
+namespace {
+struct Found {
+  uint64_t* tags;
+  uint32_t capacity, count = 0;
+  void add(uint64_t tag) {
+    if (count < capacity) tags[count] = tag;
+    ++count;
+  }
+};
+}  // namespace
+
+LFBoxTree* lf_box_tree_create(void) { return new LFBoxTree{b3DynamicTree_Create(16)}; }
+
+void lf_box_tree_destroy(LFBoxTree* tree) {
+  if (!tree) return;
+  b3DynamicTree_Destroy(&tree->tree);
+  delete tree;
+}
+
+int32_t lf_box_tree_add(LFBoxTree* tree, const float lo[3], const float hi[3], uint64_t tag) {
+  return b3DynamicTree_CreateProxy(&tree->tree, {vec(lo), vec(hi)}, 1, tag);
+}
+
+void lf_box_tree_remove(LFBoxTree* tree, int32_t box) { b3DynamicTree_DestroyProxy(&tree->tree, box); }
+
+uint32_t lf_box_tree_touching(const LFBoxTree* tree, const float lo[3], const float hi[3], uint64_t* tags,
+                              uint32_t capacity) {
+  Found found{tags, capacity};
+  b3DynamicTree_Query(
+      &tree->tree, {vec(lo), vec(hi)}, 1, false,
+      [](int, uint64_t tag, void* context) {
+        static_cast<Found*>(context)->add(tag);
+        return true;
+      },
+      &found);
+  return found.count;
+}
+
+uint32_t lf_box_tree_along(const LFBoxTree* tree, const float from[3], const float way[3], float radius,
+                           uint64_t* tags, uint32_t capacity) {
+  Found found{tags, capacity};
+  const b3Vec3 at = vec(from), out = {radius, radius, radius};
+  const b3BoxCastInput input{{b3Sub(at, out), b3Add(at, out)}, vec(way), 1.0f};
+  b3DynamicTree_BoxCast(
+      &tree->tree, &input, 1, false,
+      [](const b3BoxCastInput* cast, int, uint64_t tag, void* context) {
+        static_cast<Found*>(context)->add(tag);
+        return cast->maxFraction;
+      },
+      &found);
+  return found.count;
+}

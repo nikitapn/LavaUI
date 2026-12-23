@@ -104,6 +104,10 @@ public:
   // they stand in and one around them, skipping those cached. Call after
   // advance, so the next one collides with what is there.
   void ensureSdfWhereParticles(DensityFn density);
+  // The same round particles that are about to be spawned, all at once: a
+  // box round each asks for the same bricks over and over, and thousands of
+  // them on a planet took minutes.
+  void ensureSdfAround(DensityFn density, const std::vector<Particle>& particles);
 
   // Lazily invalidate cached SDF bricks overlapping [lo, hi] without resampling
   // or touching Vulkan until particles actually run.

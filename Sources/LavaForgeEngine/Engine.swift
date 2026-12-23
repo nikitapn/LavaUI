@@ -1019,6 +1019,8 @@ final class Engine: @unchecked Sendable {
     var buildGateHover: ConstructPartHit?
     var gateDrag: (hit: ConstructPartHit, opening: Float, height: Double, before: Authoring)?
     var buildPartPieces: [String: [PartPiece]] = [:]
+    let placedParts = PlacedParts()
+    let partFinder = PartFinder()
     /// Somebody on foot (WalkController), and what they look like.
     var walk: Walk?
     var walkFigure: WalkFigure?
@@ -3743,6 +3745,8 @@ final class Engine: @unchecked Sendable {
                                                    overrides: scripts.textures.overrides(for: node.id))
             instances.append(instance)
         }
+        traceZone("Engine: sync parts") { syncParts(renderer) }
+        lf_renderer_set_frame_origin(renderer, [origin.x, origin.y, origin.z])
         appendConstructInstances(relative: relative, origin: origin, into: &instances)
         appendWalker(eye: origin, into: &instances)
         var depthLines: [LFOverlayVertex] = []
@@ -3849,7 +3853,7 @@ final class Engine: @unchecked Sendable {
             lf_renderer_set_ocean(renderer, nil)
         }
         var lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
-        appendLampLights(relative: relative, origin: origin, into: &lights)
+        appendLampLights(eye: camera.preciseEye, origin: origin, into: &lights)
         lights.withUnsafeBufferPointer { buf in
             lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))
         }

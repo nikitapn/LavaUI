@@ -401,7 +401,7 @@ TEST(CmsHybridWater, PlanetCubeFaceSeamFlowCpuAndGpu) {
   s.scanMinY = -16.0;
   s.scanMaxY = 16.0;
 
-  auto runSeam = [&](bool useGpu) -> std::pair<double, size_t> {
+  auto runSeam = [&](bool useGpu, bool moved = false) -> std::pair<double, size_t> {
     LayeredFlow flow(planetSlope, s);
     std::unique_ptr<GpuLayeredFlow> gpu;
     if (useGpu) {
@@ -414,7 +414,14 @@ TEST(CmsHybridWater, PlanetCubeFaceSeamFlowCpuAndGpu) {
       for (i32 lx = 12; lx < 16; ++lx)
         flow.addVolume(srcTile, lx, lz, 0, 60.0);
 
-    flow.advance(40);
+    flow.advance(1);
+    std::unique_ptr<GpuLayeredFlow> other;
+    if (moved) {
+      // A new device has neither tiles nor seams: it must get both.
+      other = std::make_unique<GpuLayeredFlow>(test::headless().ctx);
+      flow.useGpu(other.get(), true);
+    }
+    flow.advance(39);
     EXPECT_EQ(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta(),
               flow.addedQuanta() + u64(flow.exchangedQuanta()));
     EXPECT_GT(flow.seamCount(), 0u);
@@ -433,6 +440,9 @@ TEST(CmsHybridWater, PlanetCubeFaceSeamFlowCpuAndGpu) {
 
   const auto [cpuFaceY, cpuSeams] = runSeam(false);
   const auto [gpuFaceY, gpuSeams] = runSeam(true);
+  const auto [movedFaceY, movedSeams] = runSeam(true, true);
+  EXPECT_NEAR(movedFaceY, gpuFaceY, 1.0);
+  EXPECT_EQ(movedSeams, gpuSeams);
   std::printf("[H4] Cube-sphere +X -> +Y seam flow: CPU=%.2f m^3 (%zu seams), GPU=%.2f m^3 (%zu seams)\n",
               cpuFaceY, cpuSeams, gpuFaceY, gpuSeams);
 
@@ -670,6 +680,36 @@ TEST(CmsHybridWater, CheckpointSaveAndReloadPreservesExactVolume) {
 
   std::filesystem::remove(editsPath);
   std::filesystem::remove(waterPath);
+}
+
+// Switching ray tracing makes a new device: the water goes along, a splash
+// in the air included, and runs on there.
+TEST(CmsHybridWater, MovesToAnotherDeviceExactly) {
+  test::gValidationErrors = 0;
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmMaxParticles = 16384;
+  s.mpmMaxBricks = 512;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 14.0;
+  HybridWater hw(terrainWithBlocks({}, {}), s, &test::headless().ctx);
+  hw.activateBox(0.0, 0.0, 32.0, 16.0);
+  hw.fillBox({1.0, 0.0, 1.0}, {15.0, 4.0, 15.0});
+  hw.pourSphere(vec3(22.0f, 8.0f, 8.0f), 1.5f);
+  hw.advance(5);
+  const u64 stored = hw.storedQuanta(), flying = hw.mpmStoredQuanta();
+  ASSERT_GT(flying, 0u);
+
+  hw.moveTo(&test::headless().ctx);
+  EXPECT_EQ(hw.storedQuanta(), stored);
+  EXPECT_EQ(hw.mpmStoredQuanta(), flying);
+  hw.advance(10);
+  checkExactHybridBudget(hw);
+
+  hw.moveTo(nullptr); // the splash lands in the 2.5D water
+  EXPECT_EQ(hw.mpmStoredQuanta(), 0u);
+  checkExactHybridBudget(hw);
+  EXPECT_EQ(test::gValidationErrors, 0);
 }
 
 TEST(CmsHybridWater, QuadtreeTwoToOneAnd10KmRiverBenchmark) {

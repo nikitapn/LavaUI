@@ -4,11 +4,16 @@
 
 #include "renderer_internal.hpp"
 
+#define XXH_INLINE_ALL
+#include <xxhash.h>
+
 auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *instances,
-                         uint32_t count, const LFVolume *passed, uint32_t volumeCount) -> Frame {
+                         uint32_t count, const LFVolume *passed, uint32_t volumeCount,
+                         uint32_t height) -> Frame {
   // Build this frame's GPU material table: persistent materials first (once per
   // handle), followed by any transient rows for instances/volumes with material == 0.
-  std::vector<GpuMaterial> matTable;
+  std::vector<GpuMaterial> &matTable = frameMaterials;
+  matTable.clear();
   matTable.reserve(materials.entries.size() + count + volumeCount);
   std::map<uint32_t, uint32_t> persistentIndex;
   for (const auto &[handle, mat] : materials.entries) {
@@ -39,35 +44,60 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     uint32_t srcIndex;
     uint32_t matIndex;
   };
+  /// The instances of one mesh: those in view, those that only cast shadows,
+  /// and the same out of the groups.
+  struct Batch {
+    std::vector<ResolvedInstance> seen, shading;
+    const std::vector<GroupStore::Picked::Row> *groupSeen = nullptr, *groupShading = nullptr;
+    uint32_t inView() const { return uint32_t(seen.size() + (groupSeen ? groupSeen->size() : 0)); }
+    uint32_t total() const {
+      return uint32_t(inView() + shading.size() + (groupShading ? groupShading->size() : 0));
+    }
+  };
   const float3 eye(camera.eye[0], camera.eye[1], camera.eye[2]);
   const float4x4 viewProj = loadMat4(camera.view_proj);
-  const Frustum frustum = Frustum::fromViewProj(viewProj);
+  const Culler culler(camera, height, lights, gpu.hasRayQuery);
 
-  std::map<uint32_t, std::vector<ResolvedInstance>> byMesh, byWaxMesh, byVoxelMesh;
+  std::map<uint32_t, Batch> byMesh, byWaxMesh, byVoxelMesh;
   std::vector<std::pair<float, ResolvedInstance>> glass, clear;  // distance², instance
   for (uint32_t i = 0; i < count; ++i) {
     const LFInstance &in = instances[i];
     const Mesh *mesh = meshes.find(in.mesh);
     if (!mesh) continue;
+    const AABB wb = mesh->bounds.transformed(loadMat4(in.model));
+    const Sight sight = culler.box(wb);
+    const bool see = in.glass || in.color[3] < 0.999f || in.material != 0;
+    if (sight == Sight::None && !see) continue;
     const uint32_t matIdx = resolveInstanceMat(in);
     const GpuMaterial &mat = matTable[matIdx];
     const uint32_t model = MaterialStore::shadingModel(mat);
     const ResolvedInstance ri{i, matIdx};
     if (model == LF_SHADING_GLASS ||
         (model != LF_SHADING_WAX && model != LF_SHADING_VOXEL && mat.color[3] < 0.999f)) {
-      const AABB wb = mesh->bounds.transformed(loadMat4(in.model));
       const float3 center = wb.valid() ? wb.center()
                                        : float3(in.model[12], in.model[13], in.model[14]);
       const float3 delta = center - eye;
       const float d2 = hlslpp::dot(delta, delta);
-      (model == LF_SHADING_GLASS ? glass : clear).emplace_back(d2, ri);
-    } else if (model == LF_SHADING_WAX) {
-      byWaxMesh[in.mesh].push_back(ri);
-    } else if (model == LF_SHADING_VOXEL) {
-      byVoxelMesh[in.mesh].push_back(ri);
-    } else {
-      byMesh[in.mesh].push_back(ri);
+      if (model == LF_SHADING_GLASS) {
+        // Out of view it still colours light.
+        glass.emplace_back(d2, ri);
+      } else if (sight == Sight::Seen) {
+        clear.emplace_back(d2, ri);
+      }
+    } else if (sight != Sight::None) {
+      Batch &batch = (model == LF_SHADING_WAX ? byWaxMesh
+                      : model == LF_SHADING_VOXEL ? byVoxelMesh : byMesh)[in.mesh];
+      (sight == Sight::Seen ? batch.seen : batch.shading).push_back(ri);
     }
+  }
+  GroupStore::Picked picked;
+  groups.pick(culler, matTable, picked);
+  for (size_t slot = 0; slot < picked.seen.size(); ++slot) {
+    if (picked.seen[slot].empty() && picked.shading[slot].empty()) continue;
+    if (!meshes.find(groups.meshes[slot])) continue;
+    Batch &batch = byMesh[groups.meshes[slot]];
+    batch.groupSeen = &picked.seen[slot];
+    batch.groupShading = &picked.shading[slot];
   }
   // Back to front: each goes over what is behind it.
   const auto farthestFirst = [](const auto &a, const auto &b) { return a.first > b.first; };
@@ -83,86 +113,70 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
 
   Frame frame;
   uint32_t total = uint32_t(glass.size() + clear.size() + drawable.size());
-  for (auto &[mesh, list] : byMesh) total += uint32_t(list.size());
-  for (auto &[mesh, list] : byWaxMesh) total += uint32_t(list.size());
-  for (auto &[mesh, list] : byVoxelMesh) total += uint32_t(list.size());
+  for (const auto *kind : {&byMesh, &byWaxMesh, &byVoxelMesh})
+    for (const auto &[mesh, batch] : *kind) total += batch.total();
   const uint32_t cmdCount = uint32_t(byMesh.size() + byWaxMesh.size() + byVoxelMesh.size());
   if (!reserve(b, total, cmdCount) ||
       !materials.upload(b.materials, b.set, matTable)) {
     return frame;
   }
 
-  auto *rows = static_cast<GpuInstance *>(b.instances.mapped);
+  if (frameRows.size() < total) frameRows.resize(total + total / 2);
+  GpuInstance *rows = frameRows.data();
   auto *commands = static_cast<VkDrawIndexedIndirectCommand *>(b.commands.mapped);
   uint32_t row = 0;
   uint32_t cmdIdx = 0;
   auto instanceFlags = [](const LFInstance &in) {
     return (in.selected ? 1u : 0u) | (in.cube_edges ? 2u : 0u);
   };
-  for (auto &[handle, list] : byMesh) {
-    const Mesh &mesh = *meshes.find(handle);
-    commands[cmdIdx++] = VkDrawIndexedIndirectCommand{
-      .indexCount = mesh.indexCount,
-      .instanceCount = uint32_t(list.size()),
-      .firstIndex = 0,
-      .vertexOffset = 0,
-      .firstInstance = row,
-    };
-    AABB batchBounds;
-    const uint32_t firstRow = row;
-    for (const ResolvedInstance &ri : list) {
-      const LFInstance &in = instances[ri.srcIndex];
-      batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
-      writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
+  // Everything seen first: that is what the scene pass draws.
+  const auto write = [&](const std::map<uint32_t, Batch> &kind, std::vector<Draw> &draws, auto &&params) {
+    for (const auto &[handle, batch] : kind) {
+      const Mesh &mesh = *meshes.find(handle);
+      commands[cmdIdx++] = VkDrawIndexedIndirectCommand{
+        .indexCount = mesh.indexCount,
+        .instanceCount = batch.inView(),
+        .firstIndex = 0,
+        .vertexOffset = 0,
+        .firstInstance = row,
+      };
+      draws.push_back({&mesh, row, batch.total(), batch.inView()});
+      const auto own = [&](const std::vector<ResolvedInstance> &list) {
+        for (const ResolvedInstance &ri : list) {
+          const LFInstance &in = instances[ri.srcIndex];
+          writeInstance(rows[row], in.model, ri.matIndex, instanceFlags(in));
+          params(rows[row++], in);
+        }
+      };
+      const auto grouped = [&](const std::vector<GroupStore::Picked::Row> *list) {
+        if (!list) return;
+        for (const GroupStore::Picked::Row &p : *list) {
+          GpuInstance &made = rows[row++];
+          made = *p.from;
+          for (int i = 0; i < 3; ++i) made.model[12 + i] += p.offset[i];
+          made.materialIndex += p.materials;
+        }
+      };
+      own(batch.seen);
+      grouped(batch.groupSeen);
+      own(batch.shading);
+      grouped(batch.groupShading);
     }
-    frame.opaque.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
-  }
-  for (auto &[handle, list] : byWaxMesh) {
-    const Mesh &mesh = *meshes.find(handle);
-    commands[cmdIdx++] = VkDrawIndexedIndirectCommand{
-      .indexCount = mesh.indexCount,
-      .instanceCount = uint32_t(list.size()),
-      .firstIndex = 0,
-      .vertexOffset = 0,
-      .firstInstance = row,
-    };
-    AABB batchBounds;
-    const uint32_t firstRow = row;
-    for (const ResolvedInstance &ri : list) {
-      const LFInstance &in = instances[ri.srcIndex];
-      batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
-      writeInstance(rows[row], in.model, ri.matIndex, instanceFlags(in));
-      rows[row].waxParams[0] = -0.5f;
-      rows[row].waxParams[1] = 0.5f;
-      rows[row].waxParams[2] = 1.0f;
-      ++row;
-    }
-    frame.wax.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
-  }
-  for (auto &[handle, list] : byVoxelMesh) {
-    const Mesh &mesh = *meshes.find(handle);
-    commands[cmdIdx++] = VkDrawIndexedIndirectCommand{
-      .indexCount = mesh.indexCount,
-      .instanceCount = uint32_t(list.size()),
-      .firstIndex = 0,
-      .vertexOffset = 0,
-      .firstInstance = row,
-    };
-    AABB batchBounds;
-    const uint32_t firstRow = row;
-    for (const ResolvedInstance &ri : list) {
-      const LFInstance &in = instances[ri.srcIndex];
-      batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
-      writeInstance(rows[row], in.model, ri.matIndex, instanceFlags(in), in.voxel_origin);
-      // Voxel rows have no wax: its parameters carry the planet radius, the
-      // sea level above it and whether the ocean covers this ground.
-      rows[row].waxParams[0] = in.voxel_planet_radius;
-      rows[row].waxParams[1] = in.voxel_sea_level;
-      rows[row].waxParams[2] = in.voxel_ocean && oceanFramed() ? 1.0f : 0.0f;
-      ++row;
-    }
-    frame.voxel.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
-  }
+  };
+  write(byMesh, frame.opaque, [](GpuInstance &, const LFInstance &) {});
+  write(byWaxMesh, frame.wax, [](GpuInstance &out, const LFInstance &) {
+    out.waxParams[0] = -0.5f;
+    out.waxParams[1] = 0.5f;
+    out.waxParams[2] = 1.0f;
+  });
+  write(byVoxelMesh, frame.voxel, [&](GpuInstance &out, const LFInstance &in) {
+    for (int c = 0; c < 3; ++c) out.normalColumns[4 * c + 3] = in.voxel_origin[c];
+    // Voxel rows have no wax: its parameters carry the planet radius, the
+    // sea level above it and whether the ocean covers this ground.
+    out.waxParams[0] = in.voxel_planet_radius;
+    out.waxParams[1] = in.voxel_sea_level;
+    out.waxParams[2] = in.voxel_ocean && oceanFramed() ? 1.0f : 0.0f;
+  });
 
   std::vector<ScreenRect> batchRects;
   for (auto &[distance, ri] : glass) {
@@ -171,11 +185,12 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     const float4x4 modelMat = loadMat4(in.model);
     const AABB wb = mesh->bounds.transformed(modelMat);
     const uint32_t glassIdx = uint32_t(frame.glass.size());
-    frame.glass.push_back({mesh, row, 1, wb});
+    const bool visible = culler.frustum.intersects(wb);
+    frame.glass.push_back({mesh, row, 1, visible ? 1u : 0u});
     writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
 
     // Skip frustum-culled glass from overlap batching; TLAS still includes it.
-    if (!frustum.intersects(wb)) continue;
+    if (!visible) continue;
     const ScreenRect rect = projectAabbToNdc(mesh->bounds, modelMat, viewProj);
     bool overlapsBatch = false;
     for (const ScreenRect &prev : batchRects) {
@@ -195,8 +210,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
   for (auto &[distance, ri] : clear) {
     const LFInstance &in = instances[ri.srcIndex];
     const Mesh *mesh = meshes.find(in.mesh);
-    const AABB wb = mesh->bounds.transformed(loadMat4(in.model));
-    frame.seeThrough.push_back({mesh, row, 1, wb});
+    frame.seeThrough.push_back({mesh, row, 1, 1});
     writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
   }
   for (auto &[i, matIdx] : drawable) {
@@ -210,11 +224,27 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     rows[row].waxParams[2] = in.bulb > 0.0f ? in.bulb / kReferenceBulb : 1.0f;
     ++row;
   }
+
+  if (row > 0) std::memcpy(b.instances.mapped, rows, row * sizeof(GpuInstance));
+
+  // Of all there is, not of what this camera takes of it: that changes as
+  // it turns, and no shadow with it.
+  const auto mix = [&hash = frame.scene](const void *data, size_t bytes) {
+    hash = XXH3_64bits_withSeed(data, bytes, hash);
+  };
+  for (uint32_t i = 0; i < count; ++i) {
+    mix(&instances[i].mesh, sizeof instances[i].mesh);
+    mix(instances[i].model, sizeof instances[i].model);
+  }
+  if (!groups.groups.empty()) {
+    mix(&groups.version, sizeof groups.version);
+    mix(groups.frameOrigin, sizeof groups.frameOrigin);
+  }
   return frame;
 }
 
 void LFRenderer::writeInstance(GpuInstance &out, const float model[16],
-                               uint32_t materialIndex, uint32_t flags, const float *voxelOrigin) {
+                               uint32_t materialIndex, uint32_t flags) {
   std::memcpy(out.model, model, sizeof out.model);
   // The normal matrix: the upper 3x3's inverse transpose. Because `model` is
   // loaded directly into row-major `hlslpp::float4x4` without transposing,
@@ -227,12 +257,12 @@ void LFRenderer::writeInstance(GpuInstance &out, const float model[16],
     std::abs(det) > 1e-20f ? hlslpp::transpose(hlslpp::inverse(upper)) : float3x3(0.0f);
   // Store the matrix as a whole. Indexing rows through hlsl++ vector
   // references can alias the SIMD registers incorrectly in optimized GCC.
-  // Use the std430 padding for the terrain's volume-space texture offset.
+  // The std430 padding is for the terrain's volume-space texture offset.
   float normal[9];
   hlslpp::store(normal, normalMat);
   for (int c = 0; c < 3; ++c) {
     std::memcpy(&out.normalColumns[4 * c], &normal[3 * c], 3 * sizeof(float));
-    out.normalColumns[4 * c + 3] = voxelOrigin ? voxelOrigin[c] : 0.0f;
+    out.normalColumns[4 * c + 3] = 0.0f;
   }
   out.materialIndex = materialIndex;
   out.flags = flags;
@@ -362,19 +392,21 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
 }
 
 void LFRenderer::drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &frame,
-                            bool volumesDrawn) {
+                            bool volumesDrawn, bool all) {
   const VkDeviceSize zero = 0;
   auto drawList = [&](const std::vector<Draw> &list, size_t cmdBase) {
     for (size_t i = 0; i < list.size(); ++i) {
       const Draw &draw = list[i];
+      const uint32_t instances = all ? draw.count : draw.seen;
+      if (instances == 0) continue;
       vkCmdBindVertexBuffers(cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
       vkCmdBindIndexBuffer(cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      if (gpu.indirectFirstInstance) {
+      if (gpu.indirectFirstInstance && !all) {
         vkCmdDrawIndexedIndirect(cmd, b.commands.buffer,
                                  (cmdBase + i) * sizeof(VkDrawIndexedIndirectCommand), 1,
                                  sizeof(VkDrawIndexedIndirectCommand));
       } else {
-        vkCmdDrawIndexed(cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+        vkCmdDrawIndexed(cmd, draw.mesh->indexCount, instances, 0, 0, draw.first);
       }
     }
   };
@@ -471,15 +503,14 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   {
     LF_GPU_ZONE(gpu.trace, b.cmd, "TLAS: Build");
     meshes.buildTlas(b.cmd, b.tlas, b.set,
-                     static_cast<const GpuInstance *>(b.instances.mapped),
-                     static_cast<const GpuMaterial *>(b.materials.mapped),
+                     frameRows.data(), frameMaterials.data(),
                      frame, volumesDrawn);
   }
 
   if (shadows.built() && t.shadow.filtered.view && b.tlas.handle) {
     LF_GPU_ZONE(gpu.trace, b.cmd, "Shadow: RT + Denoise");
-    shadows.record(b.cmd, t.shadow, camera, shadowSceneHash(b, frame), !frame.volumes.empty(),
-                   b.set, [&] { drawOpaque(b.cmd, b, frame, volumesDrawn); });
+    shadows.record(b.cmd, t.shadow, camera, shadowSceneHash(frame), !frame.volumes.empty(),
+                   b.set, [&] { drawOpaque(b.cmd, b, frame, volumesDrawn, /*all=*/false); });
   }
 
   const VkDeviceSize zero = 0;
@@ -529,7 +560,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
           sp.eye[3] = activeShadowRange[slot];
           vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                              0, sizeof sp, &sp);
-          drawOpaque(b.cmd, b, frame, volumesDrawn);
+          drawOpaque(b.cmd, b, frame, volumesDrawn, /*all=*/true);
         }
         vkCmdEndRendering(b.cmd);
       }
@@ -632,6 +663,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   auto drawMeshes = [&](const std::vector<Draw> &list, size_t cmdBase) {
     for (size_t i = 0; i < list.size(); ++i) {
       const Draw &draw = list[i];
+      if (draw.seen == 0) continue;
       vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
       vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
       if (gpu.indirectFirstInstance) {
@@ -639,7 +671,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                                  (cmdBase + i) * sizeof(VkDrawIndexedIndirectCommand), 1,
                                  sizeof(VkDrawIndexedIndirectCommand));
       } else {
-        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.seen, 0, 0, draw.first);
       }
     }
   };
@@ -676,7 +708,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     push.debug[1] = 1.0f;
     vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                        0, sizeof push, &push);
-    drawOpaque(b.cmd, b, frame, volumesDrawn);
+    drawOpaque(b.cmd, b, frame, volumesDrawn, /*all=*/false);
     push.debug[1] = 0.0f;
     vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                        0, sizeof push, &push);
@@ -952,31 +984,10 @@ void LFRenderer::uploadOverlay(Buffer &b, const LFOverlayVertex *lines, uint32_t
   outTris = copyInto(b.overlayTris, tris, triCount);
 }
 
-uint64_t LFRenderer::shadowSceneHash(const Buffer &b, const Frame &frame) const {
+uint64_t LFRenderer::shadowSceneHash(const Frame &frame) const {
   // A shadow can change with no surface moving — a light or an occluder
   // moved — and reprojection cannot see that: the denoiser keeps its
   // history only while this is last frame's.
-  uint64_t hash = 1469598103934665603ull;
-  auto mix = [&hash](const void *data, size_t bytes) {
-    const auto *p = static_cast<const unsigned char *>(data);
-    for (size_t i = 0; i < bytes; ++i) {
-      hash ^= p[i];
-      hash *= 1099511628211ull;
-    }
-  };
-  if (const auto *l = static_cast<const GpuLightsBuffer *>(b.lightsBuffer.mapped)) {
-    mix(&l->count, sizeof l->count);
-    mix(l->lights, std::min<uint32_t>(l->count, kMaxLights) * sizeof(GpuLight));
-  }
-  if (const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped)) {
-    for (const auto *list : {&frame.opaque, &frame.voxel, &frame.wax}) {
-      for (const Draw &draw : *list) {
-        mix(&draw.mesh, sizeof draw.mesh);
-        for (uint32_t j = 0; j < draw.count; ++j) {
-          mix(rows[draw.first + j].model, sizeof rows[draw.first + j].model);
-        }
-      }
-    }
-  }
-  return hash;
+  return XXH3_64bits_withSeed(lights.data(), std::min<size_t>(lights.size(), kMaxLights) * sizeof(GpuLight),
+                              frame.scene);
 }

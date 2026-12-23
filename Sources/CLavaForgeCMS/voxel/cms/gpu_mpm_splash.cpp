@@ -608,6 +608,19 @@ void GpuMpmSplash::ensureSdfWhereParticles(DensityFn density) {
     if (const auto it = sdfKeyToSlot_.find(key); it != sdfKeyToSlot_.end()) sdfInUse_.push_back(it->second);
 }
 
+void GpuMpmSplash::ensureSdfAround(DensityFn density, const std::vector<Particle>& particles) {
+  const float span = float(kBrickSide) * set_.dx;
+  HashMap<u32, u8> seen;
+  activeBricks_.clear(); // of the last advance, which the next makes anew
+  for (const Particle& p : particles) {
+    const vec3 at = (p.pos - set_.gridOrigin) / span;
+    const i32 x = i32(std::floor(float(at.x))), y = i32(std::floor(float(at.y))), z = i32(std::floor(float(at.z)));
+    const u32 key = packBrick(x, y, z);
+    if (key != kEmptyKey && seen.emplace(key, u8(0)).second) activeBricks_.push_back({x, y, z, ~0u});
+  }
+  ensureSdfWhereParticles(std::move(density));
+}
+
 void GpuMpmSplash::sampleSdf(std::vector<SdfCandidate> cands, const std::vector<u32>& keep) {
   if (cands.empty()) return;
   const u32 maxSlots = std::max(1u, set_.maxSdfBricks);

@@ -28,6 +28,7 @@ u64 packBrick3(i32 x, i32 y, i32 z) {
 } // namespace
 
 void HybridWater::initGpu(const ComputeContext* ctx) {
+  device_ = ctx ? ctx->device : VK_NULL_HANDLE;
   if (!ctx || !ctx->device) return;
   gpuSwe_ = std::make_unique<GpuLayeredFlow>(*ctx);
   swe_->useGpu(gpuSwe_.get(), true);
@@ -1730,34 +1731,46 @@ void HybridWater::restore(const WaterPages& archive) {
   meshCache_.clear();
   swe_->importSnapshot(snap);
 
-  if (mpm_) {
-    mpm_->clearParticles();
-    if (!parts.empty()) {
-      vec3 lo(1e9f), hi(-1e9f);
-      for (const auto& p : parts) {
-        lo = hlslpp::min(lo, p.pos);
-        hi = hlslpp::max(hi, p.pos);
-      }
-      centreSplashOn(0.5f * (lo + hi));
-      // Refresh SDF around restored splash particles if within a compact bounding box.
-      const vec3 ext = hi - lo;
-      if (float(ext.x) <= 128.0f && float(ext.y) <= 128.0f && float(ext.z) <= 128.0f) {
-        ensureMpmSdfAround(lo - vec3(6.0f), hi + vec3(6.0f));
-      } else {
-        for (const auto& p : parts) ensureMpmSdfAround(p.pos - vec3(4.0f), p.pos + vec3(4.0f));
-      }
-      noteSplash(lo, hi);
-      // spawnParticles keeps only what fits under the cap. A save made with a
-      // larger cap would otherwise lose the rest: land it in the 2.5D water.
-      const size_t fits = std::min<size_t>(parts.size(), mpm_->freeSlots());
-      for (size_t i = fits; i < parts.size(); ++i) swe_->depositFromMpm3D(parts[i].pos, parts[i].vel, parts[i].waterQ);
-      parts.resize(fits);
-      if (!parts.empty()) mpm_->spawnParticles(parts);
-    }
-  } else if (!parts.empty()) {
+  if (mpm_) mpm_->clearParticles();
+  respawn(std::move(parts));
+}
+
+void HybridWater::respawn(std::vector<GpuMpmSplash::Particle> parts) {
+  if (parts.empty()) return;
+  if (!mpm_) {
     // CPU-only fallback: deposit restored MPM particles into 2.5D SWE (exact conservation!).
     for (const auto& p : parts) swe_->depositFromMpm3D(p.pos, p.vel, p.waterQ);
+    return;
   }
+  vec3 lo(1e9f), hi(-1e9f);
+  for (const auto& p : parts) {
+    lo = hlslpp::min(lo, p.pos);
+    hi = hlslpp::max(hi, p.pos);
+  }
+  centreSplashOn(0.5f * (lo + hi));
+  noteSplash(lo, hi);
+  // spawnParticles keeps only what fits under the cap. A save made with a
+  // larger cap would otherwise lose the rest: land it in the 2.5D water.
+  const size_t fits = std::min<size_t>(parts.size(), mpm_->freeSlots());
+  for (size_t i = fits; i < parts.size(); ++i) swe_->depositFromMpm3D(parts[i].pos, parts[i].vel, parts[i].waterQ);
+  parts.resize(fits);
+  if (parts.empty()) return;
+  if (splashed_) mpm_->ensureSdfAround(splashed_, parts);
+  mpm_->spawnParticles(parts);
+}
+
+void HybridWater::moveTo(const ComputeContext* ctx) {
+  std::vector<GpuMpmSplash::Particle> parts;
+  if (mpm_ && mpm_->particleCount() > 0) parts = mpm_->downloadParticles();
+  swe_->useGpu(nullptr); // reads the tiles back from the device being left
+  mpm_.reset();
+  gpuSwe_.reset();
+  initGpu(ctx);
+  if (mpm_) {
+    mpm_->setDensityFn(splashed_);
+    mpm_->setThinWalls(solids_ != nullptr);
+  }
+  respawn(std::move(parts));
 }
 
 } // namespace cms
