@@ -578,6 +578,47 @@ int lf_renderer_poll_shaders(LFRenderer *renderer);
 /// because `prctl` is variadic, and variadic C does not import.
 int lf_die_with_parent(int parent, int signal);
 
+// ─── Embedded Canvas 2D GPU Renderer (shared VkDevice) ───────────────────────
+
+/// Initializes Canvas (`RenderDevice::initBorrowed`) on this renderer's existing
+/// `VkDevice`, `VmaAllocator`, and graphics queue mutex. Idempotent; returns 1 on
+/// success, 0 on error.
+int lf_renderer_canvas_init(LFRenderer *renderer, char *error, size_t error_capacity);
+
+/// Registers a TrueType/OpenType font at `pixel_size` into the shared Canvas
+/// glyph atlas (FreeType/HarfBuzz). Returns a non-negative `fontId`, or -1 on error.
+int32_t lf_renderer_canvas_register_font(LFRenderer *renderer, const char *path,
+                                         float pixel_size);
+
+/// Creates an offscreen GPU-sampled Canvas surface (e.g. for a 3D HMI screen or
+/// in-engine HUD overlay) and binds its resolved `VkImageView` directly into the
+/// renderer's bindless texture table (`*out_texture_slot`) with zero CPU copies.
+/// Returns a 1-based `surface_id`, or -1 on error.
+int32_t lf_renderer_canvas_create_surface(LFRenderer *renderer,
+                                          uint32_t width, uint32_t height,
+                                          int transparent,
+                                          int32_t *out_texture_slot,
+                                          char *error, size_t error_capacity);
+
+/// Replays a Canvas `DrawList` (32-byte `DrawCommand` array, 16-byte `GlyphInstance`
+/// array, 8-byte `MeshVertex` array, 16-byte `GradientDesc` array) into `surface_id`
+/// on the shared `VkDevice` and transitions the resolved texture to
+/// `SHADER_READ_ONLY_OPTIMAL`. Returns 1 on success, 0 on error.
+int lf_renderer_canvas_render_drawlist(LFRenderer *renderer,
+                                       int32_t surface_id,
+                                       const void *commands, uint32_t command_count,
+                                       const void *glyphs, uint32_t glyph_count,
+                                       const void *mesh_vertices, uint32_t mesh_vertex_count,
+                                       const void *gradients, uint32_t gradient_count);
+
+/// Resizes an offscreen Canvas surface and rebinds its bindless texture slot.
+/// Returns 1 on success, 0 on error.
+int lf_renderer_canvas_resize_surface(LFRenderer *renderer, int32_t surface_id,
+                                      uint32_t width, uint32_t height, float scale);
+
+/// Destroys an offscreen Canvas surface and releases its bindless texture slot.
+void lf_renderer_canvas_destroy_surface(LFRenderer *renderer, int32_t surface_id);
+
 #ifdef __cplusplus
 }
 #endif

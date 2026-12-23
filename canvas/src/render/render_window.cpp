@@ -568,6 +568,7 @@ void RenderWindow::createResolveResources()
               dev_.colorFormat(),
               VK_IMAGE_TILING_OPTIMAL,
               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_SAMPLED_BIT |
                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
@@ -1125,6 +1126,31 @@ void RenderWindow::submitFrame(
                    blitCount, blits, VK_FILTER_NEAREST);
 
     exportTarget_->recordRelease(cmd, dev_.graphicsQueueFamily());
+  } else if (sampledTarget_) {
+    // Offscreen GPU-sampled target (e.g. 3D HMI screen): transition the
+    // resolved image straight to SHADER_READ_ONLY_OPTIMAL for the host 3D pass.
+    VkImageMemoryBarrier toSampled{
+      .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .srcAccessMask       = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      .dstAccessMask       = VK_ACCESS_SHADER_READ_BIT,
+      .oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      .newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image               = resolveImage_,
+      .subresourceRange =
+        {
+          .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
+          .baseMipLevel   = 0,
+          .levelCount     = 1,
+          .baseArrayLayer = 0,
+          .layerCount     = 1,
+        },
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &toSampled);
   } else if (stagingBuffer_ != VK_NULL_HANDLE) {
     // Offscreen: copy resolve → staging for readPixels().
     VkBufferImageCopy copyRegion {
@@ -3221,7 +3247,7 @@ void RenderWindow::render(const canvas::DrawList &list)
   // buffer every frame, so that one has to exist before recording begins. Every
   // other window — presenting, or exporting to a dma-buf — allocates one only if
   // something asks it for pixels. See `ensureStagingBuffer`.
-  if (!windowed_ && exportTarget_ == nullptr) ensureStagingBuffer();
+  if (!windowed_ && exportTarget_ == nullptr && !sampledTarget_) ensureStagingBuffer();
 
   // Claim this frame's submission index *before* recording anything, not just
   // before the submit.

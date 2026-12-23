@@ -18,6 +18,9 @@ struct Texture {
   uint32_t height = 0;
   uint32_t mipLevels = 1;
   VkFormat format = VK_FORMAT_UNDEFINED;
+  /// True when the image/view are owned by an external subsystem (e.g. Canvas
+  /// offscreen RenderWindow) and must not be destroyed by TextureStore.
+  bool external = false;
 };
 
 struct TextureStore {
@@ -52,6 +55,16 @@ struct TextureStore {
   /// Returns the 0-based bindless slot index, or -1 on error.
   int32_t addRgba8(const uint8_t *rgba, uint32_t width, uint32_t height,
                    bool srgb, char *error, size_t cap);
+
+  /// Binds an externally-owned `VkImageView` (in `SHADER_READ_ONLY_OPTIMAL`)
+  /// into a bindless slot with zero copy. Caller retains ownership of the view.
+  int32_t addExternalView(VkImageView view, uint32_t width, uint32_t height,
+                          char *error, size_t cap);
+
+  /// Updates an existing external bindless slot after its backing image was
+  /// resized/recreated.
+  bool updateExternalView(int32_t index, VkImageView view,
+                          uint32_t width, uint32_t height);
 
   // The caller retains the source through its mesh retirement fence.
   int32_t addFloodGrid(VkBuffer source, VkDeviceSize offset, uint32_t width, uint32_t height,

@@ -116,6 +116,16 @@ class RenderWindow {
   /// the rectangle the consumer crops to. See `canvas::DmabufImage`.
   void setExportTarget(canvas::DmabufImage *target);
 
+  /// Marks an offscreen window as a GPU-sampled texture (e.g. a 3D HMI screen
+  /// sampled directly by a host Vulkan renderer). Skips staging readback and
+  /// transitions `frameImage()` to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`
+  /// at the end of every `render()` call.
+  void setSampledTarget(bool sampled)
+  {
+    sampledTarget_ = sampled;
+    if (sampled) partialBaseline_ = false;
+  }
+
   /// The sync_file for the frame this window last exported, or -1 when there
   /// is none — either the device cannot make one or the frame was waited for
   /// instead. **The caller owns the fd** and must close it.
@@ -828,6 +838,7 @@ class RenderWindow {
   VkImageView   spatialResolveView_  = VK_NULL_HANDLE;
 
   // Host-visible buffer the resolve is copied into for CPU readback.
+  bool          sampledTarget_       = false;
   VkBuffer      stagingBuffer_       = VK_NULL_HANDLE;
   VmaAllocation stagingBufferAlloc_  = VK_NULL_HANDLE;
   void         *stagingBufferMapped_ = nullptr;

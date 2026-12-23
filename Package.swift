@@ -191,7 +191,6 @@ let canvasEngineSources: [String] = [
     "render/svg_image.cpp",
     "render/text_renderer.cpp",
     "render/texture_manager.cpp",
-    "render/vma_impl.cpp",
     "render/render_device.cpp",
     "render/render_window.cpp",
     "util/cout_ext.cpp",
@@ -398,6 +397,7 @@ var targets: [Target] = [
     .target(
         name: "CxxCanvas",
         dependencies: [
+            "CLavaVma",
             "CFreeType",
             "CHarfBuzz",
             "CGLFW",
@@ -704,16 +704,18 @@ var targets: [Target] = [
         dependencies: [
             "CLavaVma",
             "CMeshOptimizer",
+            "CxxCanvas",
             .target(
                 name: "CTracy",
                 condition: .when(platforms: [.linux])
             ),
         ],
-        exclude: ["shaders", "tests"],
+        exclude: ["shaders", "tests", "stb_image_impl.cpp"],
         cxxSettings: [
             .headerSearchPath("../../third-party/vma/include"),
             .headerSearchPath("../../third-party/stb"),
             .headerSearchPath("../../third-party/hlslpp/include"),
+            .headerSearchPath("../../canvas/src"),
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan")]
     ),
@@ -1245,6 +1247,7 @@ var targets: [Target] = [
     .testTarget(name: "LavaForgeCoreTests", dependencies: ["LavaForgeCore"]),
     .testTarget(name: "LavaForgePhysicsTests", dependencies: ["CLavaForgePhysics"], swiftSettings: interopCxx),
     .testTarget(name: "LavaForgeSTVMTests", dependencies: ["CLavaForgeSTVM"]),
+    .testTarget(name: "LavaForgeRenderTests", dependencies: ["CLavaForgeRender"]),
     .testTarget(name: "LavaFindCoreTests", dependencies: ["LavaFindCore"]),
     .testTarget(name: "LavaShotCoreTests", dependencies: ["LavaShotCore"]),
     .testTarget(name: "LavaExplorerCoreTests", dependencies: ["LavaExplorerCore"]),

@@ -13,6 +13,7 @@ LFRenderer::~LFRenderer() {
     inotifyFd = -1;
     shaderWatch = -1;
   }
+  destroyCanvas();
   destroyBuffers();
   if (gpu.device) {
     for (VkPipeline p : {blendPipeline, glassPipeline, copyPipeline,

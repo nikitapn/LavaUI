@@ -518,6 +518,10 @@ struct RenderTarget {
 // includes this header.
 using namespace lf;
 
+namespace lf {
+struct CanvasHost;
+}
+
 struct LFRenderer {
   /// The device and what it can do, its memory, and the entry points of
   /// its extensions (gpu.hpp).
@@ -536,6 +540,9 @@ struct LFRenderer {
   MaterialStore materials{gpu};
   /// Bindless mipmapped textures at set = 2, binding = 0 (textures.hpp).
   TextureStore textures{gpu};
+  /// Embedded Canvas 2D renderer sharing `gpu` (canvas_bridge.cpp).
+  lf::CanvasHost *canvas = nullptr;
+  void destroyCanvas();
 
   VkSampler sampler = VK_NULL_HANDLE;
   VkSampler shadowSampler = VK_NULL_HANDLE;

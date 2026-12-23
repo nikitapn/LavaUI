@@ -664,6 +664,9 @@ void RenderDevice::createLogicalDevice()
 
 RenderDevice::QueueLease RenderDevice::leaseGraphicsQueue()
 {
+  if (borrowedQueueMutex_ != nullptr) {
+    return {graphicsQueue_, borrowedQueueMutex_};
+  }
   assert(!graphicsQueues_.empty());
   QueueSlot &slot = *graphicsQueues_[nextQueue_.fetch_add(1) % graphicsQueues_.size()];
   return {slot.queue, &slot.mutex};
@@ -1374,9 +1377,11 @@ void RenderDevice::endSingleTimeCommands(
   };
 
   {
-    // Queue zero may also be leased to a window. Host access to one VkQueue
-    // requires external synchronization even when other queues run in parallel.
-    std::lock_guard queueLock(graphicsQueues_.front()->mutex);
+    // Queue zero may also be leased to a window (or shared with a host renderer).
+    // Host access to one VkQueue requires external synchronization.
+    std::mutex &qMutex =
+      borrowedQueueMutex_ ? *borrowedQueueMutex_ : graphicsQueues_.front()->mutex;
+    std::lock_guard queueLock(qMutex);
     VR(vkQueueSubmit(graphicsQueue_, 1, &submitInfo, VK_NULL_HANDLE),
        "failed to submit single time command buffer!");
 
@@ -1914,10 +1919,18 @@ void RenderDevice::generateMipmaps(VkImage image, int32_t width, int32_t height,
   endSingleTimeCommands(cmd);
 }
 
+RenderDevice::RenderDevice() = default;
+RenderDevice::~RenderDevice() = default;
+
 void RenderDevice::cleanUp()
 {
   if (device_ != VK_NULL_HANDLE) {
-    vkDeviceWaitIdle(device_);
+    if (borrowedQueueMutex_ != nullptr) {
+      std::lock_guard queueLock(*borrowedQueueMutex_);
+      vkDeviceWaitIdle(device_);
+    } else {
+      vkDeviceWaitIdle(device_);
+    }
   }
 
   // Windows own their own teardown and must be gone before this runs; if one
@@ -1967,27 +1980,39 @@ void RenderDevice::cleanUp()
     renderPassContinue_ = VK_NULL_HANDLE;
   }
 
-  auto &shaders = getShaders();
-  shaders.cleanUp();
+  if (shaders_) {
+    shaders_->cleanUp();
+    shaders_.reset();
+  }
 
   // Allocator must outlive every VMA-owned buffer/image (already destroyed
-  // above). Destroy before the logical device.
-  destroyAllocator();
-
-  if (device_ != VK_NULL_HANDLE) {
-    vkDestroyDevice(device_, nullptr);
-    device_ = VK_NULL_HANDLE;
+  // above). Destroy before the logical device unless borrowed from a host.
+  if (!borrowedAllocator_) {
+    destroyAllocator();
+  } else {
+    allocator_ = VK_NULL_HANDLE;
   }
 
-  if (enableValidationLayers_ && debugMessenger_ != VK_NULL_HANDLE) {
-    destroyDebugUtilsMessengerEXT(instance_, debugMessenger_, nullptr);
-    debugMessenger_ = VK_NULL_HANDLE;
+  if (!borrowedDevice_) {
+    if (device_ != VK_NULL_HANDLE) {
+      vkDestroyDevice(device_, nullptr);
+    }
+    if (enableValidationLayers_ && debugMessenger_ != VK_NULL_HANDLE) {
+      destroyDebugUtilsMessengerEXT(instance_, debugMessenger_, nullptr);
+    }
+    if (instance_ != VK_NULL_HANDLE) {
+      vkDestroyInstance(instance_, nullptr);
+    }
   }
-
-  if (instance_ != VK_NULL_HANDLE) {
-    vkDestroyInstance(instance_, nullptr);
-    instance_ = VK_NULL_HANDLE;
-  }
+  device_ = VK_NULL_HANDLE;
+  debugMessenger_ = VK_NULL_HANDLE;
+  instance_ = VK_NULL_HANDLE;
+  physicalDevice_ = VK_NULL_HANDLE;
+  graphicsQueue_ = VK_NULL_HANDLE;
+  graphicsQueues_.clear();
+  borrowedQueueMutex_ = nullptr;
+  borrowedDevice_ = false;
+  borrowedAllocator_ = false;
 
   // GLFW was ours to start (see init) and no window is left to need it.
   if (presentCapable_) {
@@ -1998,8 +2023,10 @@ void RenderDevice::cleanUp()
 
 Shaders &RenderDevice::getShaders()
 {
-  static Shaders shaders(*this);
-  return shaders;
+  if (!shaders_) {
+    shaders_ = std::make_unique<Shaders>(*this);
+  }
+  return *shaders_;
 }
 
 // Compute shader support implementations
@@ -2205,6 +2232,63 @@ void RenderDevice::init(const char *applicationName, bool presentCapable)
     probeSurface_ = VK_NULL_HANDLE;
   }
   if (probeWindow) glfwDestroyWindow(probeWindow);
+
+  createCommandPool();
+  createRenderPass();
+  text_ = std::make_unique<TextRenderer>(*this);
+}
+
+void RenderDevice::initBorrowed(const BorrowedVulkan &ext)
+{
+  assert(ext.instance != VK_NULL_HANDLE);
+  assert(ext.physicalDevice != VK_NULL_HANDLE);
+  assert(ext.device != VK_NULL_HANDLE);
+  assert(ext.queue != VK_NULL_HANDLE);
+
+  setSampleCap(sampleCap_);
+
+  borrowedDevice_ = true;
+  presentCapable_ = false;
+  enableValidationLayers_ = false;
+
+  instance_ = ext.instance;
+  physicalDevice_ = ext.physicalDevice;
+  device_ = ext.device;
+  graphicsAndPresentationQueueFamilyIdx_ = ext.queueFamily;
+  graphicsQueue_ = ext.queue;
+  borrowedQueueMutex_ = ext.queueMutex;
+  samplerAnisotropy_ = ext.samplerAnisotropy;
+
+  vkGetPhysicalDeviceProperties(physicalDevice_, &physicalDeviceProperties_);
+  vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &deviceMemoryProperties_);
+
+  const VkSampleCountFlags counts =
+    physicalDeviceProperties_.limits.framebufferColorSampleCounts &
+    physicalDeviceProperties_.limits.framebufferDepthSampleCounts;
+  msaaSamples_ = VK_SAMPLE_COUNT_1_BIT;
+  for (VkSampleCountFlagBits candidate : {
+         VK_SAMPLE_COUNT_64_BIT, VK_SAMPLE_COUNT_32_BIT, VK_SAMPLE_COUNT_16_BIT,
+         VK_SAMPLE_COUNT_8_BIT,  VK_SAMPLE_COUNT_4_BIT,  VK_SAMPLE_COUNT_2_BIT,
+       }) {
+    if (static_cast<uint32_t>(candidate) > sampleCap_) continue;
+    if (counts & candidate) {
+      msaaSamples_ = candidate;
+      break;
+    }
+  }
+
+  graphicsQueues_.clear();
+  auto slot = std::make_unique<QueueSlot>();
+  slot->queue = ext.queue;
+  graphicsQueues_.push_back(std::move(slot));
+
+  if (ext.allocator != VK_NULL_HANDLE) {
+    allocator_ = ext.allocator;
+    borrowedAllocator_ = true;
+  } else {
+    createAllocator();
+    borrowedAllocator_ = false;
+  }
 
   createCommandPool();
   createRenderPass();

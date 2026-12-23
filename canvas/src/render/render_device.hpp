@@ -87,7 +87,26 @@ class RenderDevice
   /// `lava.conf`, which the compositor passes to `setSampleCap`.
   static constexpr uint32_t kDefaultSampleCap = 4;
 
+  /// External Vulkan handles borrowed from a host renderer (e.g. `CLavaForgeRender`)
+  /// so Canvas shares the host's `VkDevice`, `VmaAllocator`, and queue lock instead
+  /// of creating a second device. Owned by the caller; must outlive `cleanUp()`.
+  struct BorrowedVulkan {
+    VkInstance       instance          = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice    = VK_NULL_HANDLE;
+    VkDevice         device            = VK_NULL_HANDLE;
+    VmaAllocator     allocator         = VK_NULL_HANDLE;
+    uint32_t         queueFamily       = 0;
+    VkQueue          queue             = VK_NULL_HANDLE;
+    std::mutex      *queueMutex        = nullptr;
+    bool             samplerAnisotropy = false;
+  };
+
  private:
+  bool borrowedDevice_ = false;
+  bool borrowedAllocator_ = false;
+  std::mutex *borrowedQueueMutex_ = nullptr;
+  std::unique_ptr<Shaders> shaders_;
+  std::string shaderBaseDir_;
   bool enableValidationLayers_ = false;
   // Vulkan instance
   VkInstance instance_ = VK_NULL_HANDLE;
@@ -340,6 +359,21 @@ class RenderDevice
   /// surface) triple and there is no real surface yet. Pass false for headless
   /// use (smoke tests, offscreen render).
   void init(const char *applicationName, bool presentCapable);
+
+  /// Initializes Canvas on an externally-owned Vulkan device. `cleanUp()` tears
+  /// down Canvas-owned pools, render passes, shaders, and glyph atlas while
+  /// leaving the borrowed `VkDevice`, `VkInstance`, and `VmaAllocator` intact.
+  void initBorrowed(const BorrowedVulkan &ext);
+
+  bool isBorrowed() const { return borrowedDevice_; }
+
+  /// Optional directory prepended to relative shader paths (e.g.
+  /// `shaders/quad.vert.bin`) so an embedded host does not need to `chdir`.
+  void setShaderBaseDir(std::string dir) { shaderBaseDir_ = std::move(dir); }
+  const std::string &shaderBaseDir() const { return shaderBaseDir_; }
+
+  RenderDevice();
+  ~RenderDevice();
 
   /// Pins device selection to the GPU behind `drmFd` and brings the device up
   /// able to export images as dmabufs. Call before `init`.

@@ -58,8 +58,10 @@ void TextureStore::collectRetired() {
 }
 
 void TextureStore::destroyTexture(Texture &tex) {
-  if (tex.view) vkDestroyImageView(gpu.device, tex.view, nullptr);
-  if (tex.image) vmaDestroyImage(gpu.allocator, tex.image, tex.alloc);
+  if (!tex.external) {
+    if (tex.view) vkDestroyImageView(gpu.device, tex.view, nullptr);
+    if (tex.image) vmaDestroyImage(gpu.allocator, tex.image, tex.alloc);
+  }
   tex = Texture{};
 }
 
@@ -535,9 +537,85 @@ bool TextureStore::updateRgba8(int32_t index, const uint8_t *rgba,
 
 void TextureStore::remove(int32_t index) {
   if (index < 0 || size_t(index) >= slots.size()) return;
-  if (slots[size_t(index)].image == VK_NULL_HANDLE) return;
+  if (slots[size_t(index)].image == VK_NULL_HANDLE && !slots[size_t(index)].external) return;
   unfenced.textures.emplace_back(uint32_t(index), slots[size_t(index)]);
   slots[size_t(index)] = Texture{};
+}
+
+int32_t TextureStore::addExternalView(VkImageView view, uint32_t width,
+                                      uint32_t height, char *error, size_t cap) {
+  if (view == VK_NULL_HANDLE || width == 0 || height == 0) {
+    say(error, cap, "invalid external texture view");
+    return -1;
+  }
+  collectRetired();
+  uint32_t slot = 0;
+  if (!freeSlots.empty()) {
+    slot = freeSlots.back();
+    freeSlots.pop_back();
+  } else {
+    if (slots.size() >= capacity) {
+      say(error, cap, "texture store full (%u)", capacity);
+      return -1;
+    }
+    slot = uint32_t(slots.size());
+    slots.emplace_back();
+  }
+
+  Texture tex;
+  tex.view = view;
+  tex.width = width;
+  tex.height = height;
+  tex.mipLevels = 1;
+  tex.format = VK_FORMAT_R8G8B8A8_UNORM;
+  tex.external = true;
+
+  VkDescriptorImageInfo imgDesc{
+    .sampler = sampler,
+    .imageView = view,
+    .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+  };
+  VkWriteDescriptorSet write{
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    .dstSet = set,
+    .dstBinding = 0,
+    .dstArrayElement = slot,
+    .descriptorCount = 1,
+    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    .pImageInfo = &imgDesc,
+  };
+  vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
+  slots[slot] = tex;
+  return int32_t(slot);
+}
+
+bool TextureStore::updateExternalView(int32_t index, VkImageView view,
+                                      uint32_t width, uint32_t height) {
+  if (index < 0 || size_t(index) >= slots.size() || !slots[size_t(index)].external ||
+      view == VK_NULL_HANDLE) {
+    return false;
+  }
+  Texture &tex = slots[size_t(index)];
+  tex.view = view;
+  tex.width = width;
+  tex.height = height;
+
+  VkDescriptorImageInfo imgDesc{
+    .sampler = sampler,
+    .imageView = view,
+    .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+  };
+  VkWriteDescriptorSet write{
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    .dstSet = set,
+    .dstBinding = 0,
+    .dstArrayElement = uint32_t(index),
+    .descriptorCount = 1,
+    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    .pImageInfo = &imgDesc,
+  };
+  vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
+  return true;
 }
 
 void TextureStore::bindSkyboxView(VkImageView view) {
