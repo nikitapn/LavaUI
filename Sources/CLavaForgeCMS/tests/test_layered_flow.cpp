@@ -109,6 +109,30 @@ TEST_F(CmsLayeredFlow, ViewAnswersAfterTheFlowMovedOnCpuAndGpu) {
   }
 }
 
+// A quarter of the pull: the same dam break, twice as slow.
+TEST_F(CmsLayeredFlow, RunsAsItsPlanetPullsOnCpuAndGpu) {
+  for (const bool onGpu : {false, true}) {
+    std::vector<float> levels[2];
+    for (const int slow : {0, 1}) {
+      LayeredFlow::Settings s;
+      s.scanMinY = -2.0;
+      s.scanMaxY = 30.0;
+      LayeredFlow flow(carveOpen({{vec3(0, 0, 0), vec3(80, 20, 16)}}), s);
+      if (onGpu) flow.useGpu(&gpu());
+      flow.fillBox({0, 0, 0}, {24, 8, 16});
+      flow.setGravity(slow ? 9.81 / 4 : 9.81);
+      flow.advance(slow ? 80 : 40);
+      const auto view = WaterView::all(flow);
+      for (float x = 2.5f; x < 60; x += 6) {
+        const auto at = view->at(vec3(x, 0.2f, 8.5f));
+        levels[slow].push_back(at ? at->surface : 0.0f);
+      }
+    }
+    EXPECT_GT(levels[0][5], 1.0f) << "it got out of the tank";
+    for (size_t i = 0; i < levels[0].size(); ++i) EXPECT_NEAR(levels[0][i], levels[1][i], 0.9f) << onGpu << " " << i;
+  }
+}
+
 TEST_F(CmsLayeredFlow, RestingPoolGpu) {
   REQUIRE_GPU();
   auto tank = carveOpen({{vec3(0, 0, 0), vec3(16, 40, 16)}});

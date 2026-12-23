@@ -313,6 +313,9 @@ void lf_cms_checkpoint_destroy(LFCmsCheckpoint *save);
 LFCmsWater *lf_cms_checkpoint_take_water(LFCmsCheckpoint *save);
 int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint *save);
 void lf_cms_checkpoint_attach(LFCmsCheckpoint *save, LFCmsFlood *flood);
+/// How hard the planet pulls its water, m/s2 (9.81 until told), from the next
+/// step on. Its pipes and turbines too.
+void lf_cms_flood_set_gravity(LFCmsFlood *flood, double gravity);
 /// Set before the first step. Zero disables removal of moving films.
 void lf_cms_flood_set_lifetime(LFCmsFlood *flood, double seconds);
 /// Applies at the next batch, including after wakeup. Safe while a worker runs.

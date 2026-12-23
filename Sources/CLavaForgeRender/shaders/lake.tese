@@ -8,8 +8,6 @@
 
 layout(triangles, fractional_even_spacing, ccw) in;
 
-#include "lake_waves.glsl"
-
 layout(push_constant) uniform Push {
   mat4 viewProj;
   vec4 eye;
@@ -33,6 +31,8 @@ layout(std430, set = 0, binding = 1) readonly buffer LightsHeader {
   vec4 floodCells;
   vec4 floodEye;
 };
+
+#include "lake_waves.glsl" // reads oceanFlow
 
 layout(set = 2, binding = 0) uniform sampler2D textures[];
 

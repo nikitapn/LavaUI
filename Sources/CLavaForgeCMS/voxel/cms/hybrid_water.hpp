@@ -29,6 +29,7 @@ public:
     u32    mpmMaxSdfBricks = 4096; // terrain cache cap (8 KiB a brick): a fall and the ring around it
     float  absorbTime = 0.25f;     // seconds calm MPM particles wait before absorbing into 2.5D
     double tick = 0.05;            // simulation tick (s)
+    double gravity = 9.81;         // m/s^2, down or towards the planet's middle
     // GPU meshing draws plain open water further than this from the eye with
     // coarser quads, one level per doubling of distance (0: full detail).
     float  meshLodNear = 48.0f;
@@ -130,6 +131,7 @@ public:
   double pending() const { return double(pendingQuanta()) * kQuantum; }
   double exchanged() const { return double(exchangedQuanta()) * kQuantum; }
   double dispersed() const { return double(dispersedQuanta()) * kQuantum; }
+  void   setGravity(double g); // between ticks
   void   setFilmLifetime(double seconds) {
     set_.filmLifetime = std::max(0.0, seconds);
     swe_->setFilmLifetime(set_.filmLifetime);

@@ -312,8 +312,9 @@ bool gather(b3ShapeId shape, const b3PlaneResult* found, int n, void* context) {
 // direction for up.
 void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input, float dt) {
   if (dt <= 0) return;
-  constexpr float kGravity = 9.81f, kJump = 4.4f, kSteepest = 0.64f, // 50 degrees
+  constexpr float kJump = 4.4f, kSteepest = 0.64f, // 50 degrees
                   kWeight = 80.0f, kPush = 420.0f;
+  const float gravity = b3MaxFloat(input->gravity, 0);
   const b3Vec3 up = b3Normalize(vec(input->up));
   const b3QueryFilter filter = notCarried();
   // The capsule stops a step's height over the ground and the spring's ray
@@ -388,7 +389,7 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
   } else {
     w->climb = 0;
     if (w->on_ground) rise = input->jump ? kJump * (1 - 0.5f * wade) : 0.0f;
-    rise -= kGravity * dt * (1 - 0.7f * wade);
+    rise -= gravity * dt * (1 - 0.7f * wade);
   }
   v = b3MulAdd(across, rise, up);
 
@@ -417,7 +418,7 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
       w->standing = b3StoreBodyId(body);
       const b3Vec3 moves = b3Body_GetWorldPointVelocity(body, below.point);
       w->carried[0] = moves.x, w->carried[1] = moves.y, w->carried[2] = moves.z;
-      b3Body_ApplyLinearImpulse(body, b3MulSV(-kWeight * kGravity * dt, up), below.point, stood != w->standing);
+      b3Body_ApplyLinearImpulse(body, b3MulSV(-kWeight * gravity * dt, up), below.point, stood != w->standing);
     }
   }
 

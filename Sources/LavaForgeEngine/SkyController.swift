@@ -7,7 +7,7 @@ import LavaForgeCore
 /// The sun, moons and stars over the scene's planet (SkySystem).
 extension Engine {
     /// The planet the sky is over: the scene's first.
-    private var skyHost: SceneNode? { scene.nodes.first { $0.voxel?.isPlanet == true } }
+    var skyHost: SceneNode? { scene.nodes.first { $0.voxel?.isPlanet == true } }
 
     /// The camera, in that planet's own space; its radius on +x until there
     /// is a camera near it.
@@ -61,7 +61,8 @@ extension Engine {
         let place = skyPlace(host)
         let fresh = authored.sky == nil
         let radius = cmsVolumes[host.id].map { Double(lf_cms_planet_radius($0.vol)) } ?? 0
-        var sky = authored.sky ?? SkySystem(homeRadius: radius > 0 ? radius : Double(voxel.extent) * 0.6)
+        var sky = authored.sky ?? SkySystem(homeRadius: radius > 0 ? radius : Double(voxel.extent) * 0.6,
+                                              gravity: Double(voxel.surfaceGravity))
         let hour = fresh ? 9 : sky.hour(at: skyTime, over: place)
         let sameDay = !fresh && abs(sky.dayLength - Double(dayMinutes) * 60) < 0.5
         sky.dayLength = min(max(Double(dayMinutes) * 60, SkySystem.dayRange.lowerBound), SkySystem.dayRange.upperBound)

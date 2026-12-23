@@ -329,6 +329,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     dst->oceanFlow[1] = mapped && ocean.water_layers > levels
                             ? float((ocean.water_layers - 1) * ocean.water_map_cells) : 0.0f;
     dst->oceanFlow[2] = ocean.flat ? 1.0f : 0.0f; // water.glsl's oceanFlat()
+    dst->oceanFlow[3] = ocean.gravity > 0 ? ocean.gravity : 9.81f;
     bool zero = true;
     for (float x : ocean.to_local) zero = zero && x == 0;
     for (int r = 0; r < 3; ++r)

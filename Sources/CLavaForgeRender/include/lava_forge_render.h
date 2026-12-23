@@ -484,6 +484,8 @@ typedef struct {
   /// the frame's +y everywhere instead of away from its centre, as the flat
   /// volume's flood falls along -y.
   uint32_t flat;
+  /// The planet's pull, m/s2, which sets how fast its waves run; 0 means 9.81.
+  float gravity;
 } LFOcean;
 
 /// The ocean for the frames after this, or NULL for none. One ocean at a

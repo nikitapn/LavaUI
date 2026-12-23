@@ -41,14 +41,14 @@ void HybridWater::initGpu(const ComputeContext* ctx) {
   ms.tick = float(set_.tick);
   ms.soundSpeed = 18.0f;
   ms.terminalSpeed = 20.0f;
-  if (set_.planet) {
-    ms.gravity = vec3(0.0f);
-    ms.radialGravity = 9.81f;
-  } else {
-    ms.gravity = vec3(0.0f, -9.81f, 0.0f);
-    ms.radialGravity = 0.0f;
-  }
   mpm_ = std::make_unique<GpuMpmSplash>(*ctx, ms);
+  setGravity(set_.gravity);
+}
+
+void HybridWater::setGravity(double g) {
+  set_.gravity = g;
+  swe_->setGravity(g);
+  if (mpm_) mpm_->setGravity(set_.planet ? vec3(0.0f) : vec3(0.0f, -float(g), 0.0f), set_.planet ? float(g) : 0.0f);
 }
 
 HybridWater::HybridWater(DensityFn density, Settings settings, const ComputeContext* ctx)
@@ -56,6 +56,7 @@ HybridWater::HybridWater(DensityFn density, Settings settings, const ComputeCont
   LayeredFlow::Settings ls;
   ls.spacing = set_.spacing;
   ls.tick = set_.tick;
+  ls.gravity = set_.gravity;
   ls.scanMinY = set_.scanMinY;
   ls.scanMaxY = set_.scanMaxY;
   ls.planet = set_.planet;
@@ -75,6 +76,7 @@ HybridWater::HybridWater(LayeredFlow::ColumnFn columns, DensityFn sdfForMpm, Set
   LayeredFlow::Settings ls;
   ls.spacing = set_.spacing;
   ls.tick = set_.tick;
+  ls.gravity = set_.gravity;
   ls.scanMinY = set_.scanMinY;
   ls.scanMaxY = set_.scanMaxY;
   ls.planet = set_.planet;

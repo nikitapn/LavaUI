@@ -401,6 +401,7 @@ public:
   u64    droppedQuanta() const { return droppedQ_; }
   u64    dispersedQuanta() const { return dispersedQ_; }
   // Moving films' lifetime (Settings::filmLifetime): 0 keeps every drop.
+  void   setGravity(double g) { set_.gravity = g; } // between ticks
   void   setFilmLifetime(double seconds) { set_.filmLifetime = std::max(0.0, seconds); }
   i64    exchangedQuanta() const { return exchangedQ_; }
 

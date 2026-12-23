@@ -94,7 +94,7 @@ vec3 lakeGroupNoise(int g, vec3 q, float time, out vec3 ex, out vec3 ey, out vec
                     out float groupScale) {
   float lamMid = kLakeWaves[3 * g + 1].w;
   groupScale = clamp(5.0 * lamMid, 25.0, 160.0);
-  float groupSpeed = 0.5 * sqrt(9.81 * lamMid / 6.2831853);
+  float groupSpeed = 0.5 * sqrt(oceanFlow.w * lamMid / 6.2831853);
   return waveNoise3((q - kWaveWind * (groupSpeed * time)) / groupScale +
                     vec3(13.7, 5.3, 29.1) * float(g + 1), ex, ey, ez);
 }
@@ -169,7 +169,7 @@ void evalLakeGerstner(vec3 q, vec3 up, float time, float steepness, float chop,
         vec3 envGrad = vec3(ex[m], ey[m], ez[m]) * (dEnv / groupScale);
 
         float k = 6.2831853 / lambda;
-        float speed = sqrt(9.81 / k); // deep-water dispersion
+        float speed = sqrt(oceanFlow.w / k); // deep-water dispersion
         float phase = k * (dot(dir, q + warp) - speed * time) + kLakeWaveShape[i].y;
         float s = sin(phase);
         float c = cos(phase);
@@ -245,7 +245,7 @@ vec3 lakeWaveSlope(vec3 q, vec3 up, float time, float shoreDamp, float triSize,
       vec3 envGrad = vec3(ex[m], ey[m], ez[m]) * (dEnv / groupScale);
 
       float k = 6.2831853 / lambda;
-      float speed = sqrt(9.81 / k);
+      float speed = sqrt(oceanFlow.w / k);
       float phase = k * (dot(dir, q + warp) - speed * time) + kLakeWaveShape[i].y;
       vec3 phaseGrad = k * (dir + gw0 * dir.x + gw1 * dir.y + gw2 * dir.z);
 

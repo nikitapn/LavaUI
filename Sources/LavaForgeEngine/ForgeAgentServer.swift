@@ -600,6 +600,12 @@ extension Engine {
 
         // {node, density: kg/m3, 0 for fixed}, both optional: answers with what
         // is loose, where it is and whether it moves.
+        case "set_gravity":
+            let id = (params["node"] as? Int).map { Int32($0) } ?? skyHost?.id ?? -1
+            guard scene[id]?.voxel?.isPlanet == true else { return ["ok": false, "error": "not a planet"] }
+            if let g = params["gravity"] as? NSNumber { setVoxelGravity(nodeID: id, gravity: g.floatValue) }
+            return ["ok": true, "node": Int(id), "gravity": Double(scene[id]?.voxel?.surfaceGravity ?? 0)]
+
         case "set_loose":
             if let id = params["node"] as? Int {
                 setLoose(node: Int32(id), density: (params["density"] as? NSNumber)?.floatValue ?? LooseBody().density)

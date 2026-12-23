@@ -27,6 +27,23 @@ final class SkySystemTests: XCTestCase {
         for a in areas { XCTAssertEqual(a, areas[0], accuracy: 1e-5 * areas[0]) }
     }
 
+    func testAnotherGravityLeavesTheMoonsWhereTheyAreAndChangesTheirPace() {
+        let now = 123_456.0
+        var light = sky
+        light.setHomeGravity(9.81 / 4, at: now)
+        XCTAssertNil(light.problem)
+        for (a, b) in zip(sky.positions(at: now), light.positions(at: now)) { XCTAssertLessThan(length(a - b), 0.01) }
+        for i in sky.bodies.indices {
+            let same = sky.bodies[i].parent != sky.home
+            if let orbit = sky.bodies[i].orbit, let changed = light.bodies[i].orbit, let parent = sky.bodies[i].parent {
+                XCTAssertEqual(changed.period(around: light.bodies[parent].mu) / orbit.period(around: sky.bodies[parent].mu),
+                               same ? 1 : 2, accuracy: 1e-9)
+            }
+        }
+        light.setHomeGravity(9.81, at: now)
+        for (a, b) in zip(sky.positions(at: now + 5000), light.positions(at: now + 5000)) { XCTAssertLessThan(length(a - b), 0.01) }
+    }
+
     func testTheSunRisesInTheEastAndADayIsADay() {
         let place = SIMD3<Double>(10_000, 0, 0), east = SIMD3<Double>(0, 0, -1) // north is +y
         for start in [0.0, 5e5, 1e9] {

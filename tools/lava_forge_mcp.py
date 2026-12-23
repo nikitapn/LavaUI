@@ -144,7 +144,7 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             r = engine_call(name)
         elif name == "set_water_aging":
             r = engine_call(name, {"enabled": arguments["enabled"]})
-        elif name == "set_loose":
+        elif name in ("set_loose", "set_gravity"):
             r = engine_call(name, dict(arguments))
         elif name == "set_sky":
             r = engine_call(name, dict(arguments))
@@ -493,6 +493,18 @@ TOOLS = [
             "undo/redo labels."
         ),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_gravity",
+        "description": (
+            "How hard a planet pulls at its surface, m/s2 (0.5 to 30, Earth's is 9.81): walkers, loose things, "
+            "water, turbines, waves and its moons' orbits follow. Without a node, the scene's first planet; "
+            "without gravity it only tells."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"node": {"type": "integer"}, "gravity": {"type": "number"}},
+        },
     },
     {
         "name": "set_loose",

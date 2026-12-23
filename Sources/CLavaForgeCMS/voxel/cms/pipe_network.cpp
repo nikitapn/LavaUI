@@ -86,7 +86,7 @@ double PipeNetwork::edgeResistance(const Edge& e) const {
   const double f = 0.022;
   const double L = std::max(0.05, e.length);
   const double K = f * (L / D) + std::max(0.0, e.minorLossK);
-  double R = K / (2.0 * kGravity * A * A);
+  double R = K / (2.0 * gravity_ * A * A);
   if (e.kind == EdgeKind::Valve) {
     const double open = std::clamp(e.openFraction, 0.0, 1.0);
     if (open <= 1e-4) return 1e18; // closed
@@ -162,7 +162,7 @@ void PipeNetwork::traceBallisticStream(const Node& outlet, double flowM3s,
   const float stepDt = 0.04f;
   const int maxSteps = 64; // up to ~2.5 s of free fall (~30 m drop)
   for (int s = 0; s < maxSteps; ++s) {
-    const vec3 g = gravityDirAt(p, planet) * float(kGravity);
+    const vec3 g = gravityDirAt(p, planet) * float(gravity_);
     const vec3 nextV = v + g * stepDt;
     const vec3 nextP = p + (v + nextV) * (0.5f * stepDt);
 
@@ -221,7 +221,7 @@ void PipeNetwork::stepTurbines(double dt, HybridWater& water, bool planet, doubl
     const double top = computeElevation(in.pos, planet, planetRadius) + 0.5 * bore;
     const double cover = std::clamp((above - top) / 0.35, 0.0, 1.0);
     const double target = wet && e.pumpEnabled
-        ? kTurbinePassage * area * cover * std::sqrt(2.0 * kGravity * e.headM) : 0.0;
+        ? kTurbinePassage * area * cover * std::sqrt(2.0 * gravity_ * e.headM) : 0.0;
     // Tonnes of water do not start or stop at once.
     e.flowM3s += (target - e.flowM3s) * (1.0 - std::exp(-dt / 0.8));
     if (target <= 0.0 && e.flowM3s < 1e-3) e.flowM3s = 0.0;

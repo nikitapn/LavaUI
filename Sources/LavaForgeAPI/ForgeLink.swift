@@ -113,6 +113,7 @@ extension ForgeScene {
             voxelDepth: summary.selectedVoxel.brickDepth,
             voxelHasSea: summary.selectedVoxel.seaLevel != nil,
             voxelSeaLevel: summary.selectedVoxel.seaLevel ?? 0,
+            voxelGravity: summary.selectedVoxel.surfaceGravity,
             voxelSprings: summary.selectedVoxel.springs.map { ForgeSpring(x: $0.x, y: $0.y, z: $0.z, flow: $0.flow) },
             selectedSpring: summary.selectedSpring,
             selectedDensity: summary.selectedDensity,
@@ -154,6 +155,7 @@ extension SceneSummary {
             selectedVoxel: VoxelConfig(seed: scene.voxelSeed, extent: scene.voxelExtent,
                                        brickDepth: scene.voxelDepth,
                                        seaLevel: scene.voxelHasSea ? scene.voxelSeaLevel : nil,
+                                       gravity: scene.voxelGravity,
                                        springs: scene.voxelSprings.map {
                                            WaterSpring(x: $0.x, y: $0.y, z: $0.z, flow: $0.flow)
                                        }),

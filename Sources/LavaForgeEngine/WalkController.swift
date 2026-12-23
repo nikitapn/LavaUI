@@ -10,12 +10,15 @@ import LavaForgeMath
 final class Walk {
     /// Solid things nearer than this are kept, metres.
     static let reach = 40.0
-    /// What can be lifted, kg, and from how far off, metres from the head.
-    static let strength: Float = 90, armsReach: Float = 2.8
+    /// What can be lifted, newtons (90 kg on Earth), and from how far off,
+    /// metres from the head.
+    static let strength: Float = 90 * VoxelConfig.earthGravity, armsReach: Float = 2.8
 
     let solid: SolidWorld
     var walker = LFWalker()
     var up = Vec3(0, 1, 0)
+    /// How hard the ground pulls where they are, m/s².
+    var gravity = VoxelConfig.earthGravity
     /// Where the camera looks: along the ground, and up from it, radians.
     var heading: Vec3
     var pitch: Float = -0.2
@@ -168,8 +171,9 @@ extension Engine {
         defer { aimWalk(walk) }
         let flyKeys = walk.panel == nil ? self.flyKeys : []
         if walk.panel != nil { walk.jump = false }
-        let up = up(at: walk.position, volumes)
+        let (up, gravity) = pull(at: walk.position, volumes)
         walk.up = up
+        walk.gravity = gravity
         walk.heading = Walk.across(walk.heading, up)
         walk.facing = Walk.across(walk.facing, up)
         // Held still rather than dropped through terrain not made yet.
@@ -214,7 +218,7 @@ extension Engine {
             let risen = Vec3(walk.position - start).dot(up)
             var input = LFWalkerInput(up: (up.x, up.y, up.z), wish: (wish.x, wish.y, wish.z), jump: walk.jump ? 1 : 0,
                                       depth: surface > 0 ? surface - risen : 0, flow: (flow.x, flow.y, flow.z),
-                                      rise: flyKeys.contains(.up) ? 1 : 0, sink: flyKeys.contains(.down) ? 1 : 0)
+                                      rise: flyKeys.contains(.up) ? 1 : 0, sink: flyKeys.contains(.down) ? 1 : 0, gravity: gravity)
             lf_walker_step(walk.solid.physics, &walk.walker, &input, Float(span) / Float(steps))
             walk.jump = false
         }
@@ -224,7 +228,8 @@ extension Engine {
             walk.falling = 0
         } else {
             walk.falling += span
-            if walk.falling > 8 {
+            // Some 300 m, however hard it pulls.
+            if walk.falling > 8 * Double((VoxelConfig.earthGravity / gravity).squareRoot()) {
                 walk.walker = LFWalker()
                 walk.position = walk.lastGround + SIMD3<Double>(up * 0.5)
                 walk.falling = 0

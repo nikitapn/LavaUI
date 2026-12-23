@@ -16,7 +16,6 @@ namespace cms {
 class PipeNetwork {
 public:
   static constexpr double kQuantum = LayeredFlow::kQuantum; // 2^-16 m^3
-  static constexpr double kGravity = 9.81;
 
   enum class NodeKind : u8 {
     Junction = 0,
@@ -106,6 +105,8 @@ public:
   bool setValveState(u32 edgeId, double openFraction, bool checkValve);
   bool setPumpState(u32 edgeId, bool enabled, double maxHeadMeters);
 
+  void setGravity(double g) { gravity_ = g; } // m/s^2
+
   // Step 1D hydraulics and exchange exact 2^-16 m^3 quanta with `water`.
   // `density` is used to raycast open-air outlet ballistic arcs against voxel terrain.
   void step(double dt, HybridWater& water, const DensityFn& density,
@@ -134,6 +135,7 @@ private:
   std::vector<Node> nodes_;
   std::vector<Edge> edges_;
   std::vector<BallisticStream> streams_;
+  double gravity_ = 9.81;
 
   double edgeResistance(const Edge& e) const;
   double edgeConductance(const Edge& e, double dH) const;

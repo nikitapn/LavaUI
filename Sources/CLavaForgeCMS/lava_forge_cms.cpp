@@ -1289,6 +1289,7 @@ struct LFCmsFlood {
   // A hybrid flood's film lifetime while aging (lf_cms_flood_set_lifetime);
   // 0 there means VolumeFlow's default of 3 s, as for the volumetric solver.
   double filmSeconds = 0.0;
+  double gravity = 9.81; // engine thread only, copied into each job
   // Diagnostics of a hybrid flood's last step (lf_cms_flood_islands,
   // lf_cms_flood_debug_lines); debugTiles is the engine thread's switch.
   std::vector<LFCmsWaterIsland> islands;
@@ -1377,6 +1378,10 @@ LFCmsWater* lf_cms_checkpoint_take_water(LFCmsCheckpoint* save) {
   return save ? save->water.release() : nullptr;
 }
 int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint* save) { return save && save->flood; }
+
+void lf_cms_flood_set_gravity(LFCmsFlood* f, double gravity) {
+  if (f && std::isfinite(gravity) && gravity > 0) f->gravity = gravity;
+}
 
 void lf_cms_flood_set_lifetime(LFCmsFlood* f, double seconds) {
   if (f && f->flow && !f->wet && std::isfinite(seconds) && seconds >= 0) {
@@ -1866,7 +1871,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   const vec3 focus(focus_x, focus_y, focus_z);
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
                                                pours = std::move(pours), ticks, focus, aging = flood->aging,
-                                               filmSeconds = flood->filmSeconds,
+                                               filmSeconds = flood->filmSeconds, gravity = flood->gravity,
                                                debugTiles = flood->debugTiles, solids = vol->solids, springs = std::move(springs),
                                                rivers = std::move(rivers), sceneSprings = flood->springs.size(),
                                                activations = std::move(activations),
@@ -1958,6 +1963,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           flood->riverReadings = {};
         }
         hw.setSprings(springs);
+        hw.setGravity(gravity);
         hw.setFilmLifetime(aging ? (filmSeconds > 0.0 ? filmSeconds : 3.0) : 0.0);
         {
           std::lock_guard<std::mutex> lock(flood->pipesMutex);
@@ -1967,6 +1973,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
               const float d = vol ? vol->field.sample(p) : float(p.y);
               return solids ? std::min(d, solids->distance(p, std::max(d, 0.0f) + 0.01f)) : d;
             };
+            flood->pipes->setGravity(gravity);
             flood->pipes->step(hs.tick * double(ticks), hw, dens, hs.planet, hs.planetRadius);
           }
         }
@@ -3362,6 +3369,7 @@ void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt) {
   cms::DensityFn dens = [vol = flood->vol](const vec3& p) -> float {
     return vol ? vol->field.sample(p) : float(p.y);
   };
+  flood->pipes->setGravity(hs.gravity);
   flood->pipes->step(dt, *flood->hybrid, dens, hs.planet, hs.planetRadius);
 }
 

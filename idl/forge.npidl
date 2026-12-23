@@ -157,6 +157,8 @@ message ForgeScene {
   /// above the planet's datum radius.
   voxelHasSea: boolean;
   voxelSeaLevel: f32;
+  /// How hard it pulls at its surface, m/s2.
+  voxelGravity: f32;
   /// The selected voxel node's springs, and which one the flow slider sets
   /// (-1 for none).
   voxelSprings: vector<ForgeSpring>;
@@ -586,6 +588,10 @@ interface ForgeEngine {
   /// its datum radius, or takes it away. Only drawing changes: the volume
   /// is not regenerated.
   void SetVoxelSeaLevel(nodeId: in i32, enabled: in boolean, seaLevel: in f32);
+
+  /// Sets how hard a planet pulls at its surface, m/s2: everything on it, its
+  /// water, and its moons.
+  void SetVoxelGravity(nodeId: in i32, gravity: in f32);
 
   /// Gives the scene's planet a sky, changes it, or takes it away. A new one
   /// turns the studio light off, which is shown instead of it.

@@ -47,6 +47,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   // 1; below 1 the map has a second layer, where it started. y: the first
   // row of the map's bed layer, 0 for none (water.glsl's waterDepthAt).
   // z: 1 for a flat volume's frame, up along its +y (water.glsl's oceanFlat).
+  // w: the planet's gravity, m/s2, for the waves' speed.
   vec4 oceanFlow;
   // The planet's volumetric water (water.glsl's floodAt). floodOrigin: its
   // grid's low corner in planet space, metres per cell (0: none).

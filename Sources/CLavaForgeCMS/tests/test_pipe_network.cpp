@@ -89,6 +89,39 @@ TEST(CmsPipeNetwork, GravitySiphonAndExactConservation) {
 // A turbine in a dam between two basins: it passes what its head pushes, stops
 // before it draws air, loses nothing, and on a river settles at passing just
 // what comes, with the pool still up.
+TEST(CmsPipeNetwork, ATurbinePassesWaterAsThePlanetPulls) {
+  double flow[2];
+  for (const int moon : {0, 1}) {
+    HybridWater::Settings hs{};
+    hs.scanMinY = -2.0;
+    hs.scanMaxY = 16.0;
+    hs.gravity = moon ? 1.62 : 9.81;
+    HybridWater water([](const vec3& p) -> float {
+      const float x = float(p.x), y = float(p.y), z = float(p.z);
+      if (!(z > 0 && z < 40 && x > 0 && x < 100)) return y - 8;
+      return x > 40 && x < 41 ? y - 6 : y;
+    }, hs, nullptr);
+    water.fillBox({0, 0, 0}, {40, 5, 40});
+    PipeNetwork net;
+    net.setGravity(hs.gravity);
+    std::vector<PipeNetwork::Node> nodes(2);
+    nodes[0].kind = PipeNetwork::NodeKind::Intake;
+    nodes[1].kind = PipeNetwork::NodeKind::Outlet;
+    nodes[0].pos = vec3(39.25f, 0.86f, 20.5f);
+    nodes[1].pos = vec3(41.75f, 0.86f, 20.5f);
+    nodes[1].nozzleDir = vec3(1, 0, 0);
+    nodes[0].nozzleDiameter = nodes[1].nozzleDiameter = 1.32;
+    std::vector<PipeNetwork::Edge> edges(1);
+    edges[0].v = 1;
+    edges[0].kind = PipeNetwork::EdgeKind::Turbine;
+    net.setTopology(nodes, edges);
+    for (int t = 0; t < 40; ++t) net.step(0.25, water, nullptr), water.advance(5);
+    flow[moon] = net.edges()[0].flowM3s / std::sqrt(net.edges()[0].headM);
+  }
+  EXPECT_GT(flow[0], 0.5);
+  EXPECT_NEAR(flow[1] / flow[0], std::sqrt(1.62 / 9.81), 0.02);
+}
+
 TEST(CmsPipeNetwork, ATurbineRunsOnItsHeadAndHoldsThePool) {
   for (const double river : {0.0, 0.8}) {
     HybridWater::Settings hs{};

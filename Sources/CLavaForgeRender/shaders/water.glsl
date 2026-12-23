@@ -391,7 +391,7 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
     if (fade <= 0.0) continue;
     vec3 dir = waves[i].xyz;
     float wavenumber = 6.2831853 / lambda;
-    float speed = sqrt(9.81 / wavenumber); // deep water
+    float speed = sqrt(oceanFlow.w / wavenumber); // deep water
     float phase = wavenumber * (dot(dir, q) - speed * time);
     // The same steepness each (amplitude times wavenumber), so long and
     // short waves tilt the surface alike: the slope of A sin(phase) is
@@ -437,7 +437,7 @@ vec3 waveMicroSlope(vec3 q, float time, float footprint, float steepness) {
     if (fade <= 0.0) continue;
     vec3 dir = waves[i].xyz;
     float wavenumber = 6.2831853 / lambda;
-    float speed = sqrt(9.81 / wavenumber);
+    float speed = sqrt(oceanFlow.w / wavenumber);
     float phase = wavenumber * (dot(dir, q) - speed * time) + float(i) * 2.39996;
     float env = mix(0.2, 1.6, smoothstep(0.15, 0.85, envs[i]));
     g += dir * (steepness * gustScale * env * cos(phase) * fade);

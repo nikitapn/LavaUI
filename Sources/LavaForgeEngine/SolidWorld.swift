@@ -99,6 +99,8 @@ struct VolumeFrame {
     var world: Mat4, inverse: Mat4
     /// Of a planet, 0 for flat ground.
     var radius: Float
+    /// At its surface, m/s².
+    var gravity: Float
 }
 
 extension Engine {
@@ -107,19 +109,29 @@ extension Engine {
         return zip(scene.nodes, scene.worldMatrices()).compactMap { node, world -> VolumeFrame? in
             guard let entry = cmsVolumes[node.id], let inverse = world.inverse else { return nil }
             return VolumeFrame(id: node.id, vol: entry.vol, world: world, inverse: inverse,
-                               radius: Float(lf_cms_planet_radius(entry.vol)))
+                               radius: Float(lf_cms_planet_radius(entry.vol)),
+                               gravity: node.voxel?.surfaceGravity ?? VoxelConfig.earthGravity)
         }
     }
 
-    /// Away from the middle of a planet; the Y axis on flat ground.
-    func up(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> Vec3 {
-        var up = Vec3(0, 1, 0), nearest = Double.infinity
+    /// Which way is up and how hard the ground pulls, m/s²: away from the
+    /// middle of the planet that pulls hardest there, and only that one, so
+    /// that water and floors on it are level. It weakens with height as a
+    /// planet's does (and the moons' orbits have it), and is the same all the
+    /// way down below the surface. The Y axis on flat ground.
+    func pull(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> (up: Vec3, gravity: Float) {
+        var up = Vec3(0, 1, 0), most = 0.0
         for volume in volumes where volume.radius > 0 {
             let out = p - SIMD3<Double>(volume.world.transformPoint(.zero)), far = (out * out).sum().squareRoot()
-            if far > 1, far < nearest { (nearest, up) = (far, Vec3(out / far)) }
+            let radius = Double(volume.radius) * Double(volume.world.transformDirection(Vec3(1, 0, 0)).length)
+            let near = min(1, radius / max(far, 1))
+            let pulls = Double(volume.gravity) * near * near
+            if far > 1, pulls > most { (most, up) = (pulls, Vec3(out / far)) }
         }
-        return up
+        return (up, most > 0 ? Float(most) : VoxelConfig.earthGravity)
     }
+
+    func up(at p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> Vec3 { pull(at: p, volumes).up }
 
     /// How far to lift something at `p` out of terrain it is buried in, 0 for
     /// not at all: the triangles are solid from outside only.

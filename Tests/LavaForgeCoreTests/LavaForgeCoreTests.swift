@@ -115,6 +115,22 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertEqual(node.voxel?.seaLevel, -12.5)
     }
 
+    func testAPlanetsGravityIsSavedAndLeavesTheGroundAlone() throws {
+        let earth = VoxelConfig.planet
+        XCTAssertEqual(earth.surfaceGravity, 9.81)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(earth), as: UTF8.self).contains("gravity"), "saved as before")
+        var moon = earth
+        moon.gravity = 1.62
+        XCTAssertTrue(moon.sameVolume(as: earth))
+        let back = try JSONDecoder().decode(VoxelConfig.self, from: JSONEncoder().encode(moon))
+        XCTAssertEqual(back, moon)
+        XCTAssertEqual(back.surfaceGravity, 1.62)
+        for bad in ["0", "-3", "1e9"] {
+            let text = #"{"seed":9,"extent":16384,"brickDepth":13,"gravity":\#(bad)}"#
+            XCTAssertThrowsError(try JSONDecoder().decode(VoxelConfig.self, from: Data(text.utf8)))
+        }
+    }
+
     func testSpringsAreSavedButNeverRegenerateTheVolume() throws {
         let dry = VoxelConfig.planet
         let text = String(decoding: try JSONEncoder().encode(dry), as: UTF8.self)

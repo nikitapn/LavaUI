@@ -1352,6 +1352,34 @@ TEST(CmsHybridWater, WaterGoingOverACliffFallsAsStreaks) {
 // particle sat off the grid, frozen and never absorbed, until they filled
 // the pool and every fall went straight into the 2.5D water. The grid now
 // moves to where splashes start, and a particle still off it is handed back.
+// Water in the air falls as its planet pulls, also when told in flight.
+TEST(CmsHybridWater, SplashesFallAsThePlanetPulls) {
+  REQUIRE_GPU();
+  double fell[3];
+  for (int k = 0; k < 3; ++k) {
+    HybridWater::Settings hs{};
+    hs.scanMinY = -2.0;
+    hs.scanMaxY = 80.0;
+    hs.gravity = k == 1 ? 1.62 : 9.81;
+    HybridWater water([](const vec3& p) { return float(p.y); }, hs, &test::headless().ctx);
+    water.pourSphere(vec3(0, 60, 0), 2.0f);
+    if (k == 2) water.setGravity(1.62);
+    const auto middle = [&] {
+      double y = 0;
+      const auto parts = water.mpm()->downloadParticles();
+      for (const auto& p : parts) y += double(p.pos.y);
+      return y / double(std::max<size_t>(parts.size(), 1));
+    };
+    water.advance(1);
+    const double from = middle();
+    water.advance(20);
+    fell[k] = from - middle();
+  }
+  EXPECT_GT(fell[0], 3.5);
+  EXPECT_NEAR(fell[1] / fell[0], 1.62 / 9.81, 0.04);
+  EXPECT_NEAR(fell[2], fell[1], 0.05);
+}
+
 TEST(CmsHybridWater, SplashesFallOnABigPlanet) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;

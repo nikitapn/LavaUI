@@ -57,7 +57,7 @@ extension Engine {
             } else {
                 power = PowerState.solve(
                     scene: scene, catalog: buildCatalog,
-                    water: turbines.mapValues { 1000 * 9.81 * $0.flow * $0.head }, apart: apart
+                    water: turbines.mapValues { 1000 * $0.gravity * $0.flow * $0.head }, apart: apart
                 )
             }
             if power != before { dirty = true }
@@ -79,7 +79,7 @@ extension Engine {
     }
 
     private func readTurbines() {
-        var found: [PartRef: (flow: Double, head: Double)] = [:]
+        var found: [PartRef: (flow: Double, head: Double, gravity: Double)] = [:]
         var edges: [Int32: [UInt32: LFCmsTurbine]] = [:]
         for device in devices.turbines {
             let host = device.host, ref = device.ref
@@ -101,7 +101,7 @@ extension Engine {
                 flow += Double(e.flow)
                 power += Double(e.flow) * Double(e.head)
             }
-            found[ref] = (flow, flow > 0 ? power / flow : 0)
+            found[ref] = (flow, flow > 0 ? power / flow : 0, Double(scene[host]?.voxel?.surfaceGravity ?? VoxelConfig.earthGravity))
         }
         turbines = found
     }

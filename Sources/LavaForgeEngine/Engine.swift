@@ -257,6 +257,8 @@ final class Engine: @unchecked Sendable {
         /// m³ the flood traded where no water could stand: it shows in
         /// neither balance, so it is logged.
         var lost: Double = 0
+        /// What the solver was told its planet pulls with, nil for not yet.
+        var gravity: Float?
         /// What the solver last got (lf_cms_flood_set_springs).
         var springs: [WaterSpring] = []
         var restoreFrame = false
@@ -568,6 +570,16 @@ final class Engine: @unchecked Sendable {
                 guard cmsVolumes[id]?.vol == flood.vol else {
                     dropFlood(id)
                     continue
+                }
+                let gravity = scene[id]?.voxel?.surfaceGravity ?? VoxelConfig.earthGravity
+                if flood.gravity != gravity {
+                    lf_cms_flood_set_gravity(flood.handle, Double(gravity))
+                    // Steady under another pull, its streams are not any more.
+                    if flood.gravity != nil {
+                        wakeFlood(id)
+                        flood = floods[id] ?? flood
+                    }
+                    flood.gravity = gravity
                 }
                 var error = [CChar](repeating: 0, count: 256)
                 switch lf_cms_flood_poll(flood.handle, &error, error.count) {
@@ -1040,7 +1052,7 @@ final class Engine: @unchecked Sendable {
     var powerWait = 0.0
     let plc = PLCManager()
     let hmi = HMIManager()
-    var turbines: [PartRef: (flow: Double, head: Double)] = [:]
+    var turbines: [PartRef: (flow: Double, head: Double, gravity: Double)] = [:]
     var rotorAt: [PartRef: (angle: Double, speed: Double)] = [:]
     /// The Cable mode: the part a cable starts at, and the one it would go to.
     var cableFrom: TerminalRef?
@@ -2614,7 +2626,8 @@ final class Engine: @unchecked Sendable {
         let springs = before?.seed == seed && before?.extent == clampedExtent ? before?.springs ?? [] : []
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth,
                               planetFile: terrain, procedural: planet ? scene[nodeID]?.voxel?.procedural : nil,
-                              seaLevel: planet ? scene[nodeID]?.voxel?.seaLevel : nil, springs: springs)
+                              seaLevel: planet ? scene[nodeID]?.voxel?.seaLevel : nil,
+                              gravity: planet ? scene[nodeID]?.voxel?.gravity : nil, springs: springs)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
         if planet && !wasPlanet { framePlanet(nodeID) }
@@ -2637,6 +2650,25 @@ final class Engine: @unchecked Sendable {
         edit(enabled ? "Sea Level" : "Remove Ocean", key: "sea \(nodeID)") {
             scene.update(nodeID) { $0.voxel?.seaLevel = level }
             authored.update(nodeID) { $0.voxel?.seaLevel = level }
+        }
+        dirty = true
+        if nodeID == selected { sendScene() }
+    }
+
+    /// How hard a planet pulls: walkers, crates, water, turbines and waves on
+    /// it, and its moons. The ground stays as it is.
+    func setVoxelGravity(nodeID: Int32, gravity: Float) {
+        guard let voxel = scene[nodeID]?.voxel, voxel.isPlanet, gravity.isFinite else { return }
+        let range = VoxelConfig.gravityRange
+        let pulls = min(max(gravity, range.lowerBound), range.upperBound)
+        let saved = abs(pulls - VoxelConfig.earthGravity) < 0.005 ? nil : pulls
+        edit("Gravity", key: "gravity \(nodeID)") {
+            scene.update(nodeID) { $0.voxel?.gravity = saved }
+            authored.update(nodeID) { $0.voxel?.gravity = saved }
+            if skyHost?.id == nodeID {
+                scene.sky?.setHomeGravity(Double(pulls), at: skyTime)
+                authored.sky = scene.sky
+            }
         }
         dirty = true
         if nodeID == selected { sendScene() }
@@ -3831,6 +3863,7 @@ final class Engine: @unchecked Sendable {
                     o.clarity = 1
                     o.sea_level = seaLevel ?? 0
                     o.scale = scale
+                    o.gravity = node.voxel?.surfaceGravity ?? VoxelConfig.earthGravity
                     // Rows of the world-to-planet rotation: the world
                     // matrix's columns, unscaled.
                     let axes = [Vec3(w.c0.x, w.c0.y, w.c0.z), Vec3(w.c1.x, w.c1.y, w.c1.z),

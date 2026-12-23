@@ -184,6 +184,7 @@ public:
   std::vector<Particle> downloadParticles();
 
   const Settings& settings() const { return set_; }
+  void setGravity(vec3 uniform, float radial) { set_.gravity = uniform, set_.radialGravity = radial; }
   const Stats& stats() const { return stats_; }
   u64 addedQuanta() const { return addedQ_; }
   double addedVolume() const { return double(addedQ_) * kQuantum; }

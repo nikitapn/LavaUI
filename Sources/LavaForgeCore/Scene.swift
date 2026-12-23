@@ -78,6 +78,12 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     /// radius, or nil for no ocean. Only drawing reads it, so changing it
     /// never regenerates the volume (see `sameVolume`).
     public var seaLevel: Float?
+    /// How hard the planet pulls at its surface, m/s², or nil for Earth's.
+    /// Nothing about the ground hangs on it.
+    public var gravity: Float?
+    public static let earthGravity: Float = 9.81
+    public static let gravityRange: ClosedRange<Float> = 0.5...30
+    public var surfaceGravity: Float { gravity ?? Self.earthGravity }
     /// Its springs, in the order they were placed. Like the sea level, they
     /// never regenerate the volume. Saved only when there are any.
     public var springs: [WaterSpring] {
@@ -92,6 +98,8 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         var a = self, b = other
         a.seaLevel = nil
         b.seaLevel = nil
+        a.gravity = nil
+        b.gravity = nil
         a.springs = []
         b.springs = []
         return a == b
@@ -100,7 +108,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     public var hasExternalSource: Bool { planetFile != nil || procedural != nil }
 
     private enum CodingKeys: String, CodingKey {
-        case seed, extent, brickDepth, file, procedural, seaLevel, waterFile, waterEnd
+        case seed, extent, brickDepth, file, procedural, seaLevel, gravity, waterFile, waterEnd
         case planetFile = "planet"
         case springList = "springs"
     }
@@ -113,6 +121,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         planetFile: String? = nil,
         procedural: String? = nil,
         seaLevel: Float? = nil,
+        gravity: Float? = nil,
         springs: [WaterSpring] = []
     ) {
         self.seed = planetFile == nil && procedural == nil ? seed : Self.planet.seed
@@ -122,6 +131,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         self.planetFile = planetFile
         self.procedural = procedural
         self.seaLevel = seaLevel
+        self.gravity = gravity
         self.springs = springs
     }
 
@@ -145,6 +155,11 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         if let seaLevel, !seaLevel.isFinite {
             throw DecodingError.dataCorruptedError(forKey: .seaLevel, in: c,
                 debugDescription: "Sea level must be finite")
+        }
+        gravity = try c.decodeIfPresent(Float.self, forKey: .gravity)
+        if let gravity, !Self.gravityRange.contains(gravity) {
+            throw DecodingError.dataCorruptedError(forKey: .gravity, in: c,
+                debugDescription: "A planet's gravity must be within \(Self.gravityRange) m/s²")
         }
         let saved = try c.decodeIfPresent([WaterSpring].self, forKey: .springList) ?? []
         springList = saved.isEmpty ? nil : saved

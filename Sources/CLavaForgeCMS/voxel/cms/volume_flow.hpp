@@ -143,6 +143,8 @@ public:
   double dispersed() const { return dispersed_; }
   void reclaimDry();
   void evict();
+  // How hard it pulls, m/s^2, the way it does already. Between steps.
+  void setGravity(double g);
   void setFilmLifetime(double seconds) { set_.filmLifetime = seconds; setFilmAging(seconds > 0); }
   // Adaptive grid on (maxLevel > 0) or off, which refines every brick.
   void setLevels(u8 maxLevel, size_t brickBudget);

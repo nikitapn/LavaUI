@@ -2037,6 +2037,8 @@ private struct VoxelSection: View {
                 decimals: 0
             ) { session.applyVoxelConfig(extent: $0) }
             if session.planetSelected {
+                FluidSlider(label: "Gravity (m/s²)", value: session.voxelGravity, range: VoxelConfig.gravityRange,
+                            decimals: 2, logarithmic: true) { session.applyVoxelGravity($0) }
                 HStack(alignment: .center, spacing: 6) {
                     Text("Ocean", color: Theme.current.textSecondary)
                     Spacer()

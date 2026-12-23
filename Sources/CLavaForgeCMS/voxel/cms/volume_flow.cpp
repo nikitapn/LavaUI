@@ -74,6 +74,16 @@ void VolumeFlow::useGpu(GpuVolumeFlow* gpu, bool resident) {
   for (auto& b : bricks_) b.dirty = true;
 }
 
+void VolumeFlow::setGravity(double g) {
+  if (gravity_.toward > 0) {
+    gravity_.toward = g;
+    return;
+  }
+  auto& v = gravity_.vector;
+  const double was = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  if (was > 0) for (double& x : v) x *= g / was;
+}
+
 VolumeFlow::VolumeFlow(DensityFn density, Gravity gravity, Settings settings)
     : density_(std::move(density)), gravity_(std::move(gravity)), set_(settings) {
   if (!density_ || !(set_.spacing > 0) || !(set_.tick > 0) || !(set_.cfl > 0) || !(set_.quantum >= 0))

@@ -220,6 +220,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setVoxelConfig(nodeId: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
         engine.setVoxelConfig(nodeID: nodeId, seed: seed, extent: extent, brickDepth: brickDepth)
     }
+    override func setVoxelGravity(nodeId: Int32, gravity: Float) {
+        engine.setVoxelGravity(nodeID: nodeId, gravity: gravity)
+    }
+
     override func setVoxelSeaLevel(nodeId: Int32, enabled: Bool, seaLevel: Float) {
         engine.setVoxelSeaLevel(nodeID: nodeId, enabled: enabled, seaLevel: seaLevel)
     }

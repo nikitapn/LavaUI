@@ -186,6 +186,21 @@ public struct SkySystem: Equatable, Codable, Sendable {
         return nil
     }
 
+    /// Gives the home planet another gravity at its surface, m/s². Its moons go
+    /// round faster or slower from then on, from where they are at `time`.
+    public mutating func setHomeGravity(_ gravity: Double, at time: Double) {
+        let old = bodies[home].mu, mu = gravity * bodies[home].radius * bodies[home].radius
+        guard mu.isFinite, mu > 0, mu != old else { return }
+        bodies[home].mu = mu
+        for i in bodies.indices where bodies[i].parent == home {
+            guard var orbit = bodies[i].orbit else { continue }
+            let ahead = (time / orbit.period(around: old)).truncatingRemainder(dividingBy: 1)
+                - (time / orbit.period(around: mu)).truncatingRemainder(dividingBy: 1)
+            orbit.phase = (orbit.phase + 2 * .pi * ahead).remainder(dividingBy: 2 * .pi)
+            bodies[i].orbit = orbit
+        }
+    }
+
     // MARK: Where things are
 
     /// Every body from the star.

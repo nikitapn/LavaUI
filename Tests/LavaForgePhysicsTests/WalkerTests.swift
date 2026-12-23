@@ -62,7 +62,7 @@ final class WalkerTests: XCTestCase {
         }
 
         func step() {
-            let down = f(up * -9.81)
+            let down = f(up * -gravity)
             let pulls = loose.map { id in
                 var pull = LFPull()
                 pull.body = id
@@ -104,6 +104,7 @@ final class WalkerTests: XCTestCase {
         /// The water's surface in the place's own axes, and how it runs along Z.
         var water: Double?
         var current = 0.0
+        var gravity = 9.81
 
         func walk(_ x: Double, _ z: Double, seconds: Double, jump: Bool = false, y: Double = 0,
                   rise: Bool = false, sink: Bool = false) {
@@ -111,7 +112,7 @@ final class WalkerTests: XCTestCase {
             for k in 0..<Int(seconds * 60) {
                 var input = LFWalkerInput(up: f(up), wish: f(wish), jump: jump && k == 0 ? 1 : 0,
                                           depth: Float((water ?? -1e6) - at.y), flow: f(along * current),
-                                          rise: rise ? 1 : 0, sink: sink ? 1 : 0)
+                                          rise: rise ? 1 : 0, sink: sink ? 1 : 0, gravity: Float(gravity))
                 lf_walker_step(physics, &walker, &input, 1 / 60)
                 if !loose.isEmpty { step() }
             }
@@ -190,6 +191,27 @@ final class WalkerTests: XCTestCase {
         // The camera's ray sees the floor.
         let from = p.world(0, 2, 0), down = p.up * -4
         XCTAssertEqual(lf_physics_ray(p.physics, [from.x, from.y, from.z], [Float(down.x), Float(down.y), Float(down.z)]), 0.5, accuracy: 1e-3)
+    }
+
+    func testJumpsAndFallsAsThePlanetPulls() {
+        // As fast off the ground, so 1/g as high and as long in the air.
+        for (gravity, high) in [(1.62, 5.97), (9.81, 0.95), (25.0, 0.37)] {
+            let p = Place(planet: true)
+            p.gravity = gravity
+            p.box([-20, -1, -20], [20, 0, 20])
+            p.stand(0, 0.1, 0)
+            p.walk(0, 0, seconds: 1)
+            XCTAssertEqual(p.at.y, 0, accuracy: 0.03, "stands as high, whatever it weighs")
+            var top = 0.0, frames = 0
+            p.walk(0, 0, seconds: 1 / 60, jump: true)
+            repeat {
+                p.walk(0, 0, seconds: 1 / 60)
+                top = max(top, p.at.y)
+                frames += 1
+            } while p.walker.on_ground == 0 && frames < 900
+            XCTAssertEqual(top, high, accuracy: 0.04 + 0.02 * high)
+            XCTAssertEqual(Double(frames) / 60, 2 * 4.4 / gravity, accuracy: 0.1)
+        }
     }
 
     func testFloatsDivesAndIsCarried() {

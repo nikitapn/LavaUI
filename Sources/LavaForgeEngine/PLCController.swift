@@ -477,7 +477,7 @@ final class PLCManager {
                         "snippet": "SET_GATE(\(ref.deviceNumber), 0.5);",
                     ])
                 } else if case .turbine = def.power?.role {
-                    let t = engine.turbines[ref] ?? (0, 0)
+                    let t = engine.turbines[ref] ?? (0, 0, 0)
                     let on = part.state?.enabled ?? true
                     devicesJSON.append([
                         "kind": "turbine",

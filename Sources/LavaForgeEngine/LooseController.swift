@@ -271,7 +271,7 @@ extension Engine {
         for (id, thing) in solid.loose where thing.body != 0 && !thing.dragged {
             // A sleeper is asked now and then whether the water has come.
             guard thing.awake || (Int(id) + solid.frame) % 16 == 0 else { continue }
-            let up = up(at: thing.middle, volumes)
+            let (up, gravity) = pull(at: thing.middle, volumes)
             // From its lowest: over the surface there is no water to be found.
             let low = thing.reach + 0.1
             let found = water(at: thing.middle - SIMD3<Double>(up) * low, volumes)
@@ -288,7 +288,7 @@ extension Engine {
             }
             var pull = LFPull()
             pull.body = thing.body
-            pull.gravity = (up.x * -9.81, up.y * -9.81, up.z * -9.81)
+            pull.gravity = (up.x * -gravity, up.y * -gravity, up.z * -gravity)
             if let found {
                 let surface = thing.middle + SIMD3<Double>(up) * Double(depth)
                 pull.wet = 1
@@ -421,7 +421,7 @@ extension Engine {
             let way = Vec3(dir * reach)
             var body: UInt64 = 0
             let hit = Double(lf_physics_ray_loose(solid.physics, [from.x, from.y, from.z], [way.x, way.y, way.z], &body)) * reach
-            guard body != 0, let (id, thing) = solid.loose.first(where: { $0.value.body == body }), thing.mass <= Walk.strength,
+            guard body != 0, let (id, thing) = solid.loose.first(where: { $0.value.body == body }), thing.mass * walk.gravity <= Walk.strength,
                   Vec3(from + dir * hit - walk.head).length < Walk.armsReach else { return nil }
             return (id, hit)
         }
