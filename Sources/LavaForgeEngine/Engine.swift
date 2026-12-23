@@ -1045,6 +1045,7 @@ final class Engine: @unchecked Sendable {
     var buildMode: UInt8 = 0
     var buildPartId: String = "pipe.straight.4"
     var buildSnapCells: UInt8 = 1
+    var buildMaterial: BuildMaterial = .concrete
     var buildRot: Orientation24 = .identity
     var buildPortIndex: UInt8 = 0
     var buildPreview: BuildCandidate?

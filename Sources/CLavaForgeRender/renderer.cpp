@@ -273,7 +273,7 @@ void lf_renderer_set_lights(LFRenderer *r, const LFLight *lights,
 
 uint32_t lf_renderer_add_group(LFRenderer *r, const double origin[3],
                                const LFInstance *instances, uint32_t count) {
-  return r->groups.add(origin, instances, count, r->meshes);
+  return r->groups.add(origin, instances, count, r->meshes, r->materials);
 }
 
 void lf_renderer_remove_group(LFRenderer *r, uint32_t group) {

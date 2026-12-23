@@ -165,6 +165,11 @@ struct ForgeView: View {
         case KeyCode.tab where plain:
             guard session.buildActive && !session.showsBuildCatalog else { return false }
             session.setBuild(portIndex: session.buildPortIndex &+ 1)
+        case KeyCode.m where plain:
+            guard session.buildActive && !session.showsBuildCatalog,
+                  PartCatalog.default[session.buildPartId]?.isGreedyMeshable == true
+            else { return false }
+            session.setBuild(material: session.buildMaterial.next)
         case KeyCode.w where plain:
             session.setGizmoMode(.move)
         case KeyCode.e where plain:
@@ -663,12 +668,19 @@ private struct Viewport: View {
                                         : "Click two power parts to tie a cable, or to take it away", color: Theme.current.textSecondary)
                                     .padding(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
                             } else {
-                                let partTitle = PartCatalog.default[session.buildPartId]?.displayName ?? session.buildPartId
+                                let partDef = PartCatalog.default[session.buildPartId]
+                                let partTitle = partDef?.displayName ?? session.buildPartId
                                 let catalogLabel = (session.showsBuildCatalog ? "▾ " : "▸ ") + partTitle
                                 Button(catalogLabel, style: session.showsBuildCatalog ? gizmoActive : gizmoBtn) {
                                     session.toggleBuildCatalog()
                                 }
                                 .agentId("build-catalog-toggle")
+                                if partDef?.isGreedyMeshable == true {
+                                    Button(session.buildMaterial.displayName, style: gizmoBtn) {
+                                        session.setBuild(material: session.buildMaterial.next)
+                                    }
+                                    .agentId("build-material")
+                                }
                                 let snapOptions: [UInt8] = [1, 2, 4]
                                 let snapIdx = snapOptions.firstIndex(of: session.buildSnapCells) ?? 0
                                 let snapText = String(format: "%.2fm", Float(session.buildSnapCells) * kDefaultBuildCellSize)

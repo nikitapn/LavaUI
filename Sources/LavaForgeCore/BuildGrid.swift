@@ -438,6 +438,13 @@ public struct PartDef: Equatable, Codable, Sendable {
     /// click-and-drag bulk placement with a live multi-block ghost preview.
     public var isBulkPlaceable: Bool { category == .structural && panel == nil }
 
+    /// Box-solid structural blocks whose visual geometry is exactly `solids`
+    /// (e.g. Cement Cube 1m, Cement Wall 2m, Cement Wall 4m) can be merged by
+    /// `GreedyBlockMesher` with hidden-face culling and planar meter UVs.
+    public var isGreedyMeshable: Bool {
+        category == .structural && panel == nil && solids != nil && !(solids?.isEmpty ?? true)
+    }
+
     /// Resolved hierarchy path in the build catalog tree.
     public var effectivePath: [String] {
         if let path = hierarchyPath, !path.isEmpty { return path }
@@ -606,7 +613,192 @@ public struct PartDef: Equatable, Codable, Sendable {
 
 // MARK: - Placed Parts & Constructs
 
-/// Mutable per-instance configuration (pump power/head, valve openness, custom tint).
+/// Surface material for bulk-placeable / greedy-meshed structural blocks.
+public enum BuildMaterial: UInt8, CaseIterable, Codable, Hashable, Sendable {
+    case concrete = 0
+    case redBrick = 1
+    case darkStone = 2
+    case steel = 3
+
+    public var displayName: String {
+        switch self {
+        case .concrete: "Concrete"
+        case .redBrick: "Red Brick"
+        case .darkStone: "Dark Stone"
+        case .steel: "Steel"
+        }
+    }
+
+    public var next: BuildMaterial {
+        let all = Self.allCases
+        let idx = all.firstIndex(of: self) ?? 0
+        return all[(idx + 1) % all.count]
+    }
+
+    /// Fallback sRGB base color (used for previews, thumbnails, and untextured views).
+    public var baseColor: [Float] {
+        switch self {
+        case .concrete:  [0.66, 0.65, 0.62, 1.0]
+        case .redBrick:  [0.68, 0.25, 0.19, 1.0]
+        case .darkStone: [0.36, 0.37, 0.39, 1.0]
+        case .steel:     [0.44, 0.48, 0.53, 1.0]
+        }
+    }
+
+    public var metallic: Float {
+        switch self {
+        case .concrete:  0.0
+        case .redBrick:  0.0
+        case .darkStone: 0.05
+        case .steel:     0.65
+        }
+    }
+
+    public var roughness: Float {
+        switch self {
+        case .concrete:  0.90
+        case .redBrick:  0.86
+        case .darkStone: 0.82
+        case .steel:     0.42
+        }
+    }
+
+    /// Generates a seamless 1 m × 1 m tileable albedo (sRGB RGBA8) and tangent-space
+    /// normal map (linear RGBA8) for this block material.
+    public func generateTextures(size: Int = 256) -> (albedo: [UInt8], normal: [UInt8]) {
+        let n = max(16, size)
+        var albedo = [UInt8](repeating: 255, count: n * n * 4)
+        var height = [Float](repeating: 0.5, count: n * n)
+
+        func hash2(_ x: Int, _ y: Int) -> Float {
+            var h = UInt32(truncatingIfNeeded: x) &* 374761393 &+ UInt32(truncatingIfNeeded: y) &* 668265263
+            h = (h ^ (h >> 13)) &* 1274126177
+            return Float((h ^ (h >> 16)) & 0xFFFF) / 65535.0
+        }
+
+        func clampByte(_ v: Float) -> UInt8 {
+            UInt8(max(0, min(255, Int((v * 255.0).rounded()))))
+        }
+
+        for py in 0..<n {
+            let v = Float(py) / Float(n)
+            for px in 0..<n {
+                let u = Float(px) / Float(n)
+                let idx = (py * n + px) * 4
+                let grain = (hash2(px, py) - 0.5) * 0.06
+                let coarse = (hash2(px >> 2, py >> 2) - 0.5) * 0.05
+
+                switch self {
+                case .concrete:
+                    // Subtle poured concrete with faint 0.5 m formwork seam lines.
+                    let seamU = min(u.truncatingRemainder(dividingBy: 0.5), 0.5 - u.truncatingRemainder(dividingBy: 0.5))
+                    let seamV = min(v.truncatingRemainder(dividingBy: 0.5), 0.5 - v.truncatingRemainder(dividingBy: 0.5))
+                    let seam = (seamU < 0.008 || seamV < 0.008) ? -0.07 : Float(0.0)
+                    let base = 0.64 + grain + coarse + seam
+                    albedo[idx]     = clampByte(base * 1.02)
+                    albedo[idx + 1] = clampByte(base * 1.00)
+                    albedo[idx + 2] = clampByte(base * 0.96)
+                    height[py * n + px] = 0.5 + grain * 1.2 + seam * 3.0
+
+                case .redBrick:
+                    // Classic running-bond red brick: 8 courses per meter, 4 bricks across.
+                    let rows = 8.0 as Float
+                    let cols = 4.0 as Float
+                    let fy = v * rows
+                    let row = Int(floorf(fy))
+                    let localY = fy - Float(row)
+                    let stagger: Float = (row % 2 == 0) ? 0.0 : 0.5
+                    let fx = (u * cols + stagger).truncatingRemainder(dividingBy: cols)
+                    let col = Int(floorf(fx))
+                    let localX = fx - Float(col)
+
+                    let mortarY: Float = 0.11
+                    let mortarX: Float = 0.055
+                    let inMortar = localY < mortarY || localY > (1.0 - mortarY * 0.4)
+                        || localX < mortarX || localX > (1.0 - mortarX * 0.4)
+
+                    if inMortar {
+                        let m = 0.72 + grain * 0.8
+                        albedo[idx]     = clampByte(m * 1.00)
+                        albedo[idx + 1] = clampByte(m * 0.97)
+                        albedo[idx + 2] = clampByte(m * 0.92)
+                        height[py * n + px] = 0.18 + grain * 0.5
+                    } else {
+                        let tint = (hash2(col + row * 17, row * 31 + 7) - 0.5) * 0.16
+                        let r = 0.68 + tint + grain + coarse * 0.7
+                        let g = 0.24 + tint * 0.45 + grain * 0.6
+                        let b = 0.17 + tint * 0.35 + grain * 0.5
+                        albedo[idx]     = clampByte(r)
+                        albedo[idx + 1] = clampByte(g)
+                        albedo[idx + 2] = clampByte(b)
+                        height[py * n + px] = 0.78 + grain * 1.4 + coarse
+                    }
+
+                case .darkStone:
+                    // Cut ashlar basalt blocks: 4 courses × 2 stones per meter.
+                    let rows: Float = 4.0, cols: Float = 2.0
+                    let fy = v * rows
+                    let row = Int(floorf(fy))
+                    let localY = fy - Float(row)
+                    let fx = (u * cols + (row % 2 == 0 ? 0.0 : 0.5)).truncatingRemainder(dividingBy: cols)
+                    let col = Int(floorf(fx))
+                    let localX = fx - Float(col)
+                    let inJoint = localY < 0.045 || localX < 0.025
+                    if inJoint {
+                        let j = 0.22 + grain * 0.5
+                        albedo[idx] = clampByte(j); albedo[idx + 1] = clampByte(j); albedo[idx + 2] = clampByte(j * 1.04)
+                        height[py * n + px] = 0.2
+                    } else {
+                        let tint = (hash2(col * 13 + row, row * 29) - 0.5) * 0.10
+                        let s = 0.37 + tint + grain + coarse
+                        albedo[idx]     = clampByte(s * 0.97)
+                        albedo[idx + 1] = clampByte(s * 1.00)
+                        albedo[idx + 2] = clampByte(s * 1.05)
+                        height[py * n + px] = 0.72 + grain * 1.5 + coarse * 1.5
+                    }
+
+                case .steel:
+                    // Brushed industrial steel panels with 0.5 m plate seams and corner rivets.
+                    let lu = (u * 2.0).truncatingRemainder(dividingBy: 1.0)
+                    let lv = (v * 2.0).truncatingRemainder(dividingBy: 1.0)
+                    let brush = (hash2(px >> 3, py) - 0.5) * 0.04
+                    let seam = (lu < 0.02 || lu > 0.98 || lv < 0.02 || lv > 0.98)
+                    let base = (seam ? 0.28 : 0.48) + brush + grain * 0.4
+                    albedo[idx]     = clampByte(base * 0.94)
+                    albedo[idx + 1] = clampByte(base * 0.98)
+                    albedo[idx + 2] = clampByte(base * 1.05)
+                    height[py * n + px] = seam ? 0.25 : (0.72 + brush)
+                }
+            }
+        }
+
+        // Convert height field to seamless tangent-space normal map.
+        var normal = [UInt8](repeating: 255, count: n * n * 4)
+        let strength: Float = 2.6
+        for py in 0..<n {
+            let ym = (py - 1 + n) % n
+            let yp = (py + 1) % n
+            for px in 0..<n {
+                let xm = (px - 1 + n) % n
+                let xp = (px + 1) % n
+                let dx = (height[py * n + xp] - height[py * n + xm]) * strength
+                let dy = (height[yp * n + px] - height[ym * n + px]) * strength
+                let len = sqrtf(dx * dx + dy * dy + 1.0)
+                let nx = -dx / len
+                let ny = -dy / len
+                let nz = 1.0 / len
+                let off = (py * n + px) * 4
+                normal[off]     = clampByte(nx * 0.5 + 0.5)
+                normal[off + 1] = clampByte(ny * 0.5 + 0.5)
+                normal[off + 2] = clampByte(nz * 0.5 + 0.5)
+                normal[off + 3] = 255
+            }
+        }
+        return (albedo, normal)
+    }
+}
+
+/// Mutable per-instance configuration (pump power/head, valve openness, custom tint, block material).
 public struct PartState: Equatable, Codable, Sendable {
     /// Whether a pump or a turbine runs (it does when unset).
     public var enabled: Bool?
@@ -618,23 +810,28 @@ public struct PartState: Equatable, Codable, Sendable {
     public var checkValve: Bool?
     /// Optional RGBA tint override.
     public var color: [Float]?
+    /// Optional `BuildMaterial.rawValue` override for greedy-meshed structural blocks.
+    public var material: UInt8?
 
     public init(
         enabled: Bool? = nil,
         headMeters: Float? = nil,
         openFraction: Float? = nil,
         checkValve: Bool? = nil,
-        color: [Float]? = nil
+        color: [Float]? = nil,
+        material: UInt8? = nil
     ) {
         self.enabled = enabled
         self.headMeters = headMeters
         self.openFraction = openFraction
         self.checkValve = checkValve
         self.color = color
+        self.material = material
     }
 
     public var isEmpty: Bool {
-        enabled == nil && headMeters == nil && openFraction == nil && checkValve == nil && color == nil
+        enabled == nil && headMeters == nil && openFraction == nil && checkValve == nil
+            && color == nil && material == nil
     }
 }
 
@@ -959,6 +1156,7 @@ public struct Construct: Equatable, Codable, Sendable {
         partId: String,
         cells: [Cell3],
         rot: Orientation24 = .identity,
+        state: PartState? = nil,
         catalog: PartCatalog
     ) -> Int {
         guard !cells.isEmpty, let def = catalog[partId] else { return 0 }
@@ -988,7 +1186,7 @@ public struct Construct: Equatable, Codable, Sendable {
             for r in rotated {
                 occ.insert(cell + r)
             }
-            let placed = PlacedPart(id: nextPartId, partId: partId, cell: cell, rot: rot, state: nil)
+            let placed = PlacedPart(id: nextPartId, partId: partId, cell: cell, rot: rot, state: state)
             nextPartId += 1
             parts.append(placed)
             placedCount += 1

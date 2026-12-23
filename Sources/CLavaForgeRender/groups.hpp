@@ -120,7 +120,8 @@ struct GroupStore {
   /// Changes with every group added or removed.
   uint64_t version = 0;
 
-  uint32_t add(const double origin[3], const LFInstance *instances, uint32_t count, const MeshStore &store);
+  uint32_t add(const double origin[3], const LFInstance *instances, uint32_t count,
+               const MeshStore &store, const MaterialStore &materialStore);
   void remove(uint32_t handle);
 
   /// What one frame takes of the groups.

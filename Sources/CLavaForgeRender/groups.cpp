@@ -109,7 +109,7 @@ uint32_t GroupStore::materialIndex(const GpuMaterial &material) {
 }
 
 uint32_t GroupStore::add(const double origin[3], const LFInstance *instances, uint32_t count,
-                         const MeshStore &store) {
+                         const MeshStore &store, const MaterialStore &materialStore) {
   std::vector<std::pair<uint32_t, uint32_t>> order;  // mesh, instance
   order.reserve(count);
   for (uint32_t i = 0; i < count; ++i) {
@@ -128,7 +128,8 @@ uint32_t GroupStore::add(const double origin[3], const LFInstance *instances, ui
   for (uint32_t k = 0; k < order.size(); ++k) {
     const auto [handle, i] = order[k];
     const LFInstance &in = instances[i];
-    const GpuMaterial mat = MaterialStore::fromInstance(in);
+    const GpuMaterial *named = in.material != 0 ? materialStore.find(in.material) : nullptr;
+    const GpuMaterial mat = named ? *named : MaterialStore::fromInstance(in);
     const uint32_t m = materialIndex(mat);
     if (std::find(g.materials.begin(), g.materials.end(), m) == g.materials.end()) {
       g.materials.push_back(m);

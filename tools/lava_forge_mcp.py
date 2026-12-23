@@ -200,6 +200,8 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
                 p["world"] = [float(v) for v in arguments["world"]]
             if "sinkFooting" in arguments:
                 p["sinkFooting"] = bool(arguments["sinkFooting"])
+            if "material" in arguments:
+                p["material"] = arguments["material"]
             r = engine_call("place_part", p)
         elif name == "remove_part":
             r = engine_call(
@@ -645,6 +647,7 @@ TOOLS = [
                 "yaw_deg": {"type": "number"},
                 "pitch_deg": {"type": "number"},
                 "rot": {"type": "integer"},
+                "material": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
             },
             "required": ["partId"],
         },

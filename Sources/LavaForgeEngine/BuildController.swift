@@ -92,12 +92,17 @@ extension Engine {
 
     func setBuildTool(active: Bool, mode: UInt8, partId: String,
                       snapCells: UInt8, rot: UInt8, portIndex: UInt8) {
+        let unpackedSnap = max(1, min(snapCells & 0x0F, 8))
+        let unpackedMat = BuildMaterial(rawValue: (snapCells >> 4) & 0x0F) ?? .concrete
+
         // Pressing Tab mid-drag bumps portIndex: cycle the 2D drag plane live
         // (`XZ → XY → ZY`) without cancelling the active bulk drag.
         if var drag = buildBulkDrag,
            active == buildActive,
            min(mode, 4) == buildMode,
            partId == buildPartId,
+           unpackedSnap == buildSnapCells,
+           unpackedMat == buildMaterial,
            rot == buildRot.rawValue,
            portIndex != buildPortIndex
         {
@@ -120,7 +125,8 @@ extension Engine {
         if !partId.isEmpty, buildCatalog[partId] != nil {
             buildPartId = partId
         }
-        buildSnapCells = max(1, min(snapCells, 8))
+        buildSnapCells = unpackedSnap
+        buildMaterial = unpackedMat
         buildRot = Orientation24(rawValue: rot % 24) ?? .identity
         buildPortIndex = portIndex
         if active {
@@ -480,12 +486,14 @@ extension Engine {
             )
         }
 
+        let matState: PartState? = buildMaterial == .concrete ? nil : PartState(material: buildMaterial.rawValue)
         var placedCount = 0
         authored.updateConstruct(cid) { c in
             placedCount = c.placeBulk(
                 partId: drag.plan.partId,
                 cells: validItems.map(\.cell),
                 rot: drag.plan.rot,
+                state: matState,
                 catalog: buildCatalog
             )
         }

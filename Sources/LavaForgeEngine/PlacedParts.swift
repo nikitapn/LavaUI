@@ -31,6 +31,7 @@ final class PlacedParts {
         var loose: [Int] = []
         var lamps: [Lamp] = []
         var group: UInt32 = 0
+        var mergedMeshes: [UInt32] = []
         var made = false
     }
 
@@ -53,6 +54,8 @@ final class PlacedParts {
 
     var built: [UInt32: Built] = [:]
     var cables: [PowerCable: Cable] = [:]
+    /// Procedural PBR material handles (`LFMaterial`) for greedy-meshed block materials.
+    var blockMaterials: [BuildMaterial: UInt32] = [:]
 
     // What it was last brought up to date with. Comparing a value with its
     // own copy is one pointer comparison, so nothing here costs much until
@@ -95,6 +98,7 @@ extension Engine {
             placed.renderer = renderer
             placed.built = [:]
             placed.cables = [:]
+            placed.blockMaterials = [:]
             placed.constructs = []
             placed.tied = []
         }
@@ -141,17 +145,32 @@ extension Engine {
                 func cube(_ v: Int32) -> Int32 { Int32((Float(v) / Float(PlacedParts.cube)).rounded(.down)) }
                 clusters[Cell3(cube(part.cell.x), cube(part.cell.y), cube(part.cell.z)), default: .init(parts: [])].parts.append(part)
             }
+            var dirtyKeys: Set<Cell3> = []
             for (key, cluster) in clusters {
                 if let known = kept.removeValue(forKey: key) {
                     if known.parts == cluster.parts {
                         clusters[key] = known
                         continue
                     }
-                    if known.group != 0 { lf_renderer_remove_group(renderer, known.group) }
+                    dropCluster(known, renderer)
                 }
+                dirtyKeys.insert(key)
                 clusters[key] = inspected(cluster, construct, at)
             }
-            for cluster in kept.values where cluster.group != 0 { lf_renderer_remove_group(renderer, cluster.group) }
+            for (key, cluster) in kept {
+                dirtyKeys.insert(key)
+                dropCluster(cluster, renderer)
+            }
+            // Invalidate 6-connected neighbor clusters so cross-cluster greedy
+            // face culling stays airtight when a block changes at a chunk edge.
+            for key in dirtyKeys {
+                for dir in CardinalDir.allCases {
+                    let neighbor = key + dir.delta
+                    if clusters[neighbor]?.made == true {
+                        clusters[neighbor]?.made = false
+                    }
+                }
+            }
             placed.built[construct.id] = .init(construct: construct, host: at, clusters: clusters)
         }
         for (id, old) in gone {
@@ -160,8 +179,15 @@ extension Engine {
         }
     }
 
+    private func dropCluster(_ cluster: PlacedParts.Cluster, _ renderer: OpaquePointer) {
+        if cluster.group != 0 { lf_renderer_remove_group(renderer, cluster.group) }
+        for handle in cluster.mergedMeshes where handle != 0 {
+            lf_renderer_destroy_mesh(renderer, handle)
+        }
+    }
+
     private func drop(_ built: PlacedParts.Built, _ renderer: OpaquePointer) {
-        for cluster in built.clusters.values where cluster.group != 0 { lf_renderer_remove_group(renderer, cluster.group) }
+        for cluster in built.clusters.values { dropCluster(cluster, renderer) }
     }
 
     /// Notes which parts of a new cluster can change, and where its lamps are.
@@ -202,9 +228,12 @@ extension Engine {
         placed.loose.removeAll(keepingCapacity: true)
         placed.lit.removeAll(keepingCapacity: true)
         let apart = Dictionary(grouping: placed.apart, by: \.construct)
+        var batched = false
+        defer { if batched { lf_renderer_end_mesh_batch(renderer) } }
         for id in Array(placed.built.keys) {
             let construct = placed.built[id]!.construct
             let openings = placed.gates[id]
+            let apartIds = Set((apart[id] ?? []).map(\.part))
             for key in Array(placed.built[id]!.clusters.keys) {
                 let cluster = placed.built[id]!.clusters[key]!
                 var looks: [Int: PlacedParts.Look] = [:]
@@ -226,31 +255,130 @@ extension Engine {
                     if glow > 0.002 { placed.lit.append((lamp, glow)) }
                 }
                 guard !cluster.made || looks != cluster.looks else { continue }
-                if cluster.group != 0 { lf_renderer_remove_group(renderer, cluster.group) }
+                dropCluster(cluster, renderer)
+                if !batched {
+                    lf_renderer_begin_mesh_batch(renderer)
+                    batched = true
+                }
+                let built = makeGroup(renderer, construct, cluster.parts, looks, apartIds: apartIds)
                 placed.built[id]!.clusters[key]!.made = true
                 placed.built[id]!.clusters[key]!.looks = looks
-                placed.built[id]!.clusters[key]!.group = makeGroup(renderer, construct, cluster.parts, looks)
+                placed.built[id]!.clusters[key]!.group = built.group
+                placed.built[id]!.clusters[key]!.mergedMeshes = built.mergedMeshes
             }
         }
     }
 
-    private func makeGroup(_ renderer: OpaquePointer, _ construct: Construct, _ parts: [PlacedPart],
-                           _ looks: [Int: PlacedParts.Look]) -> UInt32 {
-        guard let first = parts.first else { return 0 }
+    private func makeGroup(
+        _ renderer: OpaquePointer,
+        _ construct: Construct,
+        _ parts: [PlacedPart],
+        _ looks: [Int: PlacedParts.Look],
+        apartIds: Set<UInt32>
+    ) -> (group: UInt32, mergedMeshes: [UInt32]) {
+        guard let first = parts.first else { return (0, []) }
         // Near the parts, in the world's doubles.
         let start = partMatrix(first, in: construct, relativeTo: .zero).c3
         let origin = placedParts.hosts[construct.hostNodeId] ?? .identity == .identity
             ? construct.cellCenterInHost(first.cell) : SIMD3(Double(start.x), Double(start.y), Double(start.z))
+
         var instances: [LFInstance] = []
-        instances.reserveCapacity(parts.count * 2)
+        instances.reserveCapacity(parts.count)
+        var greedyParts: [PlacedPart] = []
+
         for (i, part) in parts.enumerated() where looks[i]?.apart != true {
             guard let def = buildCatalog[part.partId] else { continue }
+            let alpha = (part.state?.color?.count == 4 ? part.state!.color![3] : (def.defaultColor.count > 3 ? def.defaultColor[3] : 1.0))
+            if def.isGreedyMeshable && alpha >= 0.999 {
+                greedyParts.append(part)
+                continue
+            }
             let base = partMatrix(part, in: construct, relativeTo: origin)
             for piece in partPieces(def) where !isLoose(piece, of: part) {
                 appendPiece(piece, of: part, at: base, looks[i] ?? .init(), into: &instances)
             }
         }
-        return lf_renderer_add_group(renderer, [origin.x, origin.y, origin.z], instances, UInt32(instances.count))
+
+        var mergedMeshes: [UInt32] = []
+        if !greedyParts.isEmpty {
+            let batches = GreedyBlockMesher.mesh(
+                parts: greedyParts,
+                in: construct,
+                excluding: apartIds,
+                originCell: first.cell,
+                catalog: buildCatalog
+            )
+            let base = partMatrix(
+                PlacedPart(id: 0, partId: "", cell: first.cell, rot: .identity),
+                in: construct,
+                relativeTo: origin
+            )
+            for batch in batches {
+                guard let handle = uploadGreedyMesh(batch.mesh, to: renderer) else { continue }
+                mergedMeshes.append(handle)
+                let bMat = BuildMaterial(rawValue: batch.material.materialId) ?? .concrete
+                let matHandle = blockMaterialHandle(bMat, renderer: renderer)
+                var inst = LFInstance()
+                setModel(&inst, base)
+                inst.mesh = handle
+                inst.material = matHandle
+                inst.color = matHandle != 0 ? (1, 1, 1, 1) : batch.material.colorTuple
+                inst.metallic = batch.material.metallicFloat
+                inst.roughness = batch.material.roughnessFloat
+                instances.append(inst)
+            }
+        }
+
+        let group = lf_renderer_add_group(renderer, [origin.x, origin.y, origin.z], instances, UInt32(instances.count))
+        return (group, mergedMeshes)
+    }
+
+    private func blockMaterialHandle(_ material: BuildMaterial, renderer: OpaquePointer) -> UInt32 {
+        if let cached = placedParts.blockMaterials[material] { return cached }
+        let texSize = 256
+        let (albedo, normal) = material.generateTextures(size: texSize)
+        var error = [CChar](repeating: 0, count: 256)
+        let albedoTex: Int32 = albedo.withUnsafeBufferPointer { buf in
+            lf_renderer_create_texture_rgba8(renderer, buf.baseAddress, UInt32(texSize), UInt32(texSize), 1, &error, error.count)
+        }
+        let normalTex: Int32 = normal.withUnsafeBufferPointer { buf in
+            lf_renderer_create_texture_rgba8(renderer, buf.baseAddress, UInt32(texSize), UInt32(texSize), 0, &error, error.count)
+        }
+        var mat = LFMaterial()
+        mat.color = (1, 1, 1, 1)
+        mat.metallic = material.metallic
+        mat.roughness = material.roughness
+        mat.emissive = 0
+        mat.normal_strength = 1.0
+        mat.shading_model = LF_SHADING_PBR
+        mat.albedo_tex = albedoTex
+        mat.normal_tex = normalTex
+        mat.mr_tex = -1
+        mat.emissive_tex = -1
+        let handle = lf_renderer_create_material(renderer, &mat, &error, error.count)
+        if handle != 0 { placedParts.blockMaterials[material] = handle }
+        return handle
+    }
+
+    private func uploadGreedyMesh(_ data: MeshData, to renderer: OpaquePointer) -> UInt32? {
+        guard data.isValid else { return nil }
+        var vertices = [LFVertex](repeating: LFVertex(), count: data.positions.count)
+        for i in vertices.indices {
+            let p = data.positions[i], n = data.normals[i], uv = data.uvs[i]
+            vertices[i].position = (p.x, p.y, p.z)
+            vertices[i].normal = (n.x, n.y, n.z)
+            vertices[i].uv = (uv.x, uv.y)
+        }
+        var error = [CChar](repeating: 0, count: 256)
+        let handle = vertices.withUnsafeBufferPointer { v in
+            data.indices.withUnsafeBufferPointer { idx in
+                lf_renderer_create_mesh(
+                    renderer, v.baseAddress, UInt32(v.count), idx.baseAddress, UInt32(idx.count),
+                    &error, error.count
+                )
+            }
+        }
+        return handle != 0 ? handle : nil
     }
 
     private func appendPiece(_ piece: PartPiece, of part: PlacedPart, at base: Mat4, _ look: PlacedParts.Look,

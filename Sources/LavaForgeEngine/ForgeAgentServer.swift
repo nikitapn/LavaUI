@@ -312,10 +312,25 @@ extension Engine {
                 cz = Int32((params["z"] as? Int) ?? 0)
             }
             let rot = Self.resolveOrientation(params)
+            let partState: PartState? = {
+                if let matInt = params["material"] as? Int, let m = BuildMaterial(rawValue: UInt8(max(0, min(255, matInt)))) {
+                    return m == .concrete ? nil : PartState(material: m.rawValue)
+                }
+                if let matStr = (params["material"] as? String)?.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: " ", with: "") {
+                    switch matStr {
+                    case "concrete": return nil
+                    case "redbrick", "brick": return PartState(material: BuildMaterial.redBrick.rawValue)
+                    case "darkstone", "stone": return PartState(material: BuildMaterial.darkStone.rawValue)
+                    case "steel", "metal": return PartState(material: BuildMaterial.steel.rawValue)
+                    default: break
+                    }
+                }
+                return nil
+            }()
             let before = Authoring(scene: authored, selected: selected)
             var placedId: UInt32?
             authored.updateConstruct(cid) { c in
-                placedId = c.place(partId: partId, at: Cell3(cx, cy, cz), rot: rot, catalog: buildCatalog)?.id
+                placedId = c.place(partId: partId, at: Cell3(cx, cy, cz), rot: rot, state: partState, catalog: buildCatalog)?.id
             }
             guard let placedId else {
                 if createdConstruct { authored.constructs.removeAll { $0.id == cid } }

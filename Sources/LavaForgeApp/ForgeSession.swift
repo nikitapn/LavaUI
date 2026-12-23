@@ -93,6 +93,7 @@ final class ForgeSession: @unchecked Sendable {
     var buildPartId: String = "pipe.straight.4"
     /// Grid snap multiplier in 0.25 m cells (1 = 0.25 m, 2 = 0.5 m, 4 = 1.0 m).
     var buildSnapCells: UInt8 = 1
+    var buildMaterial: BuildMaterial = .concrete
     var buildRot: Orientation24 = .identity
     var buildPortIndex: UInt8 = 0
     @ObservationIgnored let buildCatalogState = BuildCatalogState()
@@ -725,6 +726,7 @@ final class ForgeSession: @unchecked Sendable {
         category: PartCategory? = nil,
         partId: String? = nil,
         snapCells: UInt8? = nil,
+        material: BuildMaterial? = nil,
         rot: Orientation24? = nil,
         portIndex: UInt8? = nil
     ) {
@@ -750,10 +752,12 @@ final class ForgeSession: @unchecked Sendable {
             buildCategory = part.category
         }
         if let snapCells { buildSnapCells = max(1, min(snapCells, 8)) }
+        if let material { buildMaterial = material }
         if let rot { buildRot = rot }
         if let portIndex { buildPortIndex = portIndex }
         let a = buildActive, m = buildMode, pid = buildPartId
-        let sc = buildSnapCells, r = buildRot.rawValue, pi = buildPortIndex
+        let sc: UInt8 = (buildSnapCells & 0x0F) | ((buildMaterial.rawValue & 0x0F) << 4)
+        let r = buildRot.rawValue, pi = buildPortIndex
         link.send("SetBuildTool") { engine in
             try await engine.setBuildTool(
                 active: a, mode: m, partId: pid, snapCells: sc, rot: r, portIndex: pi

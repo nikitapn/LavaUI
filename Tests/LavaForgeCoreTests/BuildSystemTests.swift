@@ -626,4 +626,58 @@ final class BuildSystemTests: XCTestCase {
         )
         XCTAssertEqual(xyTarget, Cell3(8, 8, 0))
     }
+
+    func testGreedyBlockMesherMergesSameMaterialAndSplitsDifferentMaterials() throws {
+        let catalog = PartCatalog.default
+        var c = Construct(id: 1, hostNodeId: -1)
+
+        // Place a 10 × 1 × 1 row of identical Cement Cube 1m blocks (120 raw tris -> 12 merged tris).
+        for i in 0..<10 {
+            XCTAssertNotNil(c.place(partId: "struct.cement.1", at: Cell3(Int32(i * 4), 0, 0), catalog: catalog))
+        }
+        let uniform = GreedyBlockMesher.mesh(parts: c.parts, in: c, originCell: .zero, catalog: catalog)
+        XCTAssertEqual(uniform.count, 1, "10 identical cubes should merge into 1 material batch")
+        XCTAssertTrue(uniform[0].mesh.isValid)
+        XCTAssertEqual(uniform[0].mesh.indices.count / 3, 12, "10-cube prism should have exactly 12 triangles (6 faces × 2)")
+
+        // Check planar meter UVs on the +Z face span 0..10 m horizontally and 0..1 m vertically.
+        let maxU = uniform[0].mesh.uvs.map(\.x).max() ?? 0
+        let maxV = uniform[0].mesh.uvs.map(\.y).max() ?? 0
+        XCTAssertEqual(maxU, 10.0, accuracy: 0.001)
+        XCTAssertEqual(maxV, 1.0, accuracy: 0.001)
+
+        // Paint cube #5 red -> splits into 2 material batches, still culling all internal faces!
+        c.parts[5].state = PartState(color: [0.85, 0.2, 0.2, 1.0])
+        let mixed = GreedyBlockMesher.mesh(parts: c.parts, in: c, originCell: .zero, catalog: catalog)
+        XCTAssertEqual(mixed.count, 2, "2 materials should produce 2 batches")
+        for batch in mixed {
+            XCTAssertTrue(batch.mesh.isValid)
+        }
+        // Left 5 cubes (10 tris, right internal face culled) + right 4 cubes (10 tris, left internal face culled)
+        // + middle red cube (8 tris, both left & right internal faces culled) = 28 tris total!
+        let totalTris = mixed.reduce(0) { $0 + $1.mesh.indices.count / 3 }
+        XCTAssertEqual(totalTris, 28)
+
+        // Place a Cement Wall 2m directly below cubes 0..1 -> shared horizontal seam is culled!
+        var c2 = Construct(id: 2, hostNodeId: -1)
+        XCTAssertNotNil(c2.place(partId: "struct.cement.2", at: Cell3(0, 0, 0), catalog: catalog))
+        XCTAssertNotNil(c2.place(partId: "struct.cement.1", at: Cell3(0, 12, 0), catalog: catalog))
+        XCTAssertNotNil(c2.place(partId: "struct.cement.1", at: Cell3(4, 12, 0), catalog: catalog))
+        let stacked = GreedyBlockMesher.mesh(parts: c2.parts, in: c2, originCell: .zero, catalog: catalog)
+        XCTAssertEqual(stacked.count, 1)
+        XCTAssertEqual(stacked[0].mesh.indices.count / 3, 12, "wall + 2 flush cubes on top form one 12-triangle prism")
+
+        // Verify BuildMaterial (Concrete vs Red Brick) splits batches cleanly and generates valid textures.
+        var c3 = Construct(id: 3, hostNodeId: -1)
+        XCTAssertNotNil(c3.place(partId: "struct.cement.1", at: Cell3(0, 0, 0), catalog: catalog))
+        XCTAssertNotNil(c3.place(partId: "struct.cement.1", at: Cell3(4, 0, 0), state: PartState(material: BuildMaterial.redBrick.rawValue), catalog: catalog))
+        let brickMix = GreedyBlockMesher.mesh(parts: c3.parts, in: c3, originCell: .zero, catalog: catalog)
+        XCTAssertEqual(brickMix.count, 2)
+        XCTAssertEqual(Set(brickMix.map(\.material.materialId)), [BuildMaterial.concrete.rawValue, BuildMaterial.redBrick.rawValue])
+        for m in BuildMaterial.allCases {
+            let (albedo, normal) = m.generateTextures(size: 64)
+            XCTAssertEqual(albedo.count, 64 * 64 * 4)
+            XCTAssertEqual(normal.count, 64 * 64 * 4)
+        }
+    }
 }
