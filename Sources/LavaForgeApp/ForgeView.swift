@@ -865,7 +865,7 @@ private struct Viewport: View {
                 )
             }
         }
-        .overlay(alignment: .center) {
+        .overlay(alignment: .center, inset: 10) {
             if !session.fullscreen && session.showsLaptop {
                 LaptopOverlay(
                     state: session.laptopState,

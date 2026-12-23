@@ -1,6 +1,7 @@
 .build
 .build-tracy-full
 .claude
+tools/__pycache__
 
 # Compositor (meson). `.vm` is the QEMU disk from scripts/vm-init
 # and `.cache` is meson's; both are regenerable and neither belongs in git.

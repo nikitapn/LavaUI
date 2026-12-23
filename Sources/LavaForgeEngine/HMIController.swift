@@ -87,7 +87,7 @@ final class HMIManager {
             for part in construct.parts where part.partId == "logic.hmi" {
                 let ref = PartRef(construct: construct.id, part: part.id)
                 let isPowered = (engine.power.level[ref] ?? 0) >= 0.5
-                let layout = part.state?.hmiLayout ?? HMILayout.defaultDashboard(gates: gateIds, turbines: turbineIds)
+                let layout = part.state?.hmiLayout?.editable ?? HMILayout.defaultDashboard(gates: gateIds, turbines: turbineIds)
 
                 if let existing = panels[ref] {
                     if existing.powered != isPowered {
@@ -217,7 +217,7 @@ final class HMIManager {
 
         if action == "save" {
             guard let data = payload.data(using: .utf8),
-                  let layout = try? JSONDecoder().decode(HMILayout.self, from: data)
+                  let layout = (try? JSONDecoder().decode(HMILayout.self, from: data))?.editable
             else {
                 return #"{"ok":false,"error":"invalid HMILayout JSON"}"#
             }
@@ -257,7 +257,7 @@ final class HMIManager {
             }
         }
         let layout = panels[ref]?.layout
-            ?? engine.scene.part(ref)?.1.state?.hmiLayout
+            ?? engine.scene.part(ref)?.1.state?.hmiLayout?.editable
             ?? HMILayout.defaultDashboard(
                 gates: gateIds, turbines: turbineIds
             )

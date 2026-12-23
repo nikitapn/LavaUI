@@ -66,4 +66,22 @@ final class HMILayoutTests: XCTestCase {
         XCTAssertEqual(close.action, .setGate(part: gate, opening: 0))
         XCTAssertEqual(try XCTUnwrap(close.color) & 0xFF, 0xCC, "red is the low byte")
     }
+
+    func testTheBuilderCanAlwaysBeOpened() throws {
+        var layout = HMILayout.defaultDashboard(gates: [], turbines: [])
+        let edit = try XCTUnwrap(layout.widgets.first { $0.opensBuilder })
+        let count = layout.widgets.count
+        layout.remove(edit.id)
+        XCTAssertEqual(layout.widgets.count, count, "EDIT stays")
+        layout.remove("pwr-made")
+        XCTAssertEqual(layout.widgets.count, count - 1)
+        XCTAssertEqual(layout.editable, layout)
+
+        // One saved without it, and one with a button over it.
+        layout.widgets.removeAll { $0.opensBuilder }
+        XCTAssertEqual(layout.editable.widgets.last, edit)
+        layout = layout.editable
+        layout.widgets.append(HMIWidget(kind: .button, x: 400, y: 0, w: 112, h: 60, title: "OVER", action: .publishBool(channel: 1, value: true)))
+        XCTAssertEqual(layout.hitTestButton(px: 440, py: 20), edit)
+    }
 }

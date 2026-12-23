@@ -78,6 +78,8 @@ public struct HMIWidget: Identifiable, Equatable, Codable, Sendable {
         self.color = color
     }
 
+    public var opensBuilder: Bool { kind == .button && action == .openBuilder }
+
     public func contains(px: Float, py: Float) -> Bool {
         px >= x && px <= x + w && py >= y && py <= y + h
     }
@@ -96,8 +98,35 @@ public struct HMILayout: Equatable, Codable, Sendable {
         self.widgets = widgets
     }
 
+    /// Opens the builder, which nothing else does.
+    static let editButton = HMIWidget(
+        id: "btn-edit", kind: .button, x: 432, y: 10, w: 68, h: 32,
+        title: "EDIT", action: .openBuilder, color: HMIWidget.rgb(0x3E4C63)
+    )
+
+    /// The layout with a way back into the builder: one saved without EDIT
+    /// would leave its panel as it is for good.
+    public var editable: HMILayout {
+        guard !widgets.contains(where: \.opensBuilder) else { return self }
+        var out = self
+        out.widgets.append(Self.editButton)
+        return out
+    }
+
+    /// Takes a widget away, unless it is the last one that opens the builder.
+    public mutating func remove(_ id: String) {
+        guard canRemove(id) else { return }
+        widgets.removeAll { $0.id == id }
+    }
+
+    public func canRemove(_ id: String) -> Bool {
+        widgets.contains { $0.id != id && $0.opensBuilder }
+    }
+
     /// Returns the topmost interactive widget (`.button`) under `(px, py)`.
     public func hitTestButton(px: Float, py: Float) -> HMIWidget? {
+        // EDIT wins over a button placed on top of it.
+        if let edit = widgets.first(where: { $0.opensBuilder && $0.contains(px: px, py: py) }) { return edit }
         for widget in widgets.reversed() where widget.kind == .button {
             if widget.contains(px: px, py: py) { return widget }
         }
@@ -110,10 +139,7 @@ public struct HMILayout: Equatable, Codable, Sendable {
         var w: [HMIWidget] = []
 
         // Top-right Edit button to open the HMI Builder overlay
-        w.append(HMIWidget(
-            id: "btn-edit", kind: .button, x: 432, y: 10, w: 68, h: 32,
-            title: "EDIT", action: .openBuilder, color: HMIWidget.rgb(0x3E4C63)
-        ))
+        w.append(editButton)
 
         // Row 1: Power grid readouts
         w.append(HMIWidget(

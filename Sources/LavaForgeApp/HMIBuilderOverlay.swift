@@ -30,9 +30,14 @@ final class HMIBuilderState {
         {
             layout = decoded
             if selectedWidgetId == nil || !layout.widgets.contains(where: { $0.id == selectedWidgetId }) {
-                selectedWidgetId = layout.widgets.first?.id
+                selectFirst()
             }
         }
+    }
+
+    /// Not EDIT, which there is little to do with.
+    private func selectFirst() {
+        selectedWidgetId = (layout.widgets.first { !$0.opensBuilder } ?? layout.widgets.first)?.id
     }
 
     func encodedLayoutJSON() -> String {
@@ -49,8 +54,8 @@ final class HMIBuilderState {
 
     func removeSelected() {
         guard let id = selectedWidgetId else { return }
-        layout.widgets.removeAll { $0.id == id }
-        selectedWidgetId = layout.widgets.first?.id
+        layout.remove(id)
+        selectFirst()
     }
 
     func nudgeSelected(dx: Float, dy: Float, dw: Float = 0, dh: Float = 0) {
@@ -154,6 +159,7 @@ struct HMIBuilderOverlay: View {
                 }
                 .padding(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
                 .frame(width: .pt(250))
+                .flexShrink(1)
                 .background(Color(r: 0.09, g: 0.11, b: 0.14))
 
                 // Middle: Selected widget properties & layout nudge
@@ -188,8 +194,14 @@ struct HMIBuilderOverlay: View {
                             Button("H+", style: btn) { state.nudgeSelected(dx: 0, dy: 0, dw: 0, dh: 12) }
                         }
 
-                        Button("Delete Widget", style: dangerBtn) {
-                            state.removeSelected()
+                        if state.layout.canRemove(w.id) {
+                            Button("Delete Widget", style: dangerBtn) {
+                                state.removeSelected()
+                            }
+                            .agentId("hmi-delete")
+                        } else {
+                            Text("EDIT stays: it opens this builder.",
+                                 color: Theme.current.textSecondary, font: smallFont)
                         }
                     } else {
                         Text("Select a widget on the left or add one on the right.",
@@ -202,7 +214,10 @@ struct HMIBuilderOverlay: View {
                     Spacer()
                 }
                 .padding(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
-                .flexGrow(1)
+                .frame(width: .pt(300), minWidth: 225)
+                // Gives way first, down to its rows of buttons: the columns
+                // beside it are lists of labels, which wrap when narrowed.
+                .flexShrink(20)
                 .background(Color(r: 0.08, g: 0.09, b: 0.12))
 
                 // Right: Add Widget Palette
@@ -283,10 +298,13 @@ struct HMIBuilderOverlay: View {
                 }
                 .padding(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
                 .frame(width: .pt(210))
+                .flexShrink(1)
                 .background(Color(r: 0.10, g: 0.11, b: 0.15))
             }
         }
-        .frame(width: .pt(760), height: .pt(440))
+        // As wide as its columns, 760, or as the viewport where that is
+        // narrower: a width set here would stop the overlay narrowing it.
+        .frame(height: .pt(440))
         .background(Color(r: 0.09, g: 0.10, b: 0.13))
         .cornerRadius(8)
         .border(Theme.current.accent.opacity(0.65), width: 1.5)
