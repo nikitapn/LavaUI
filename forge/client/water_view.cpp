@@ -33,7 +33,7 @@ uint32_t WaterView::upload(const LFCmsVertex* vertices, uint32_t count, const ui
   return sent ? mesh : 0;
 }
 
-void WaterView::advance(Simulation& world, DVec3 eye, double now) {
+void WaterView::advance(Shown& world, DVec3 eye, double now) {
   const WaterLook look = world.waterLook();
   any_ = look.flood != nullptr;
   if (!any_) return;
@@ -114,7 +114,7 @@ void WaterView::showRivers(const WaterLook& look, DVec3 eye) {
   });
 }
 
-std::optional<LFOcean> WaterView::draw(const Simulation& world, DVec3 eye, double now) const {
+std::optional<LFOcean> WaterView::draw(const Shown& world, DVec3 eye, double now) const {
   if (!any_) return std::nullopt;
   LFOcean o{};
   const double radius = world.settings().planetRadius;

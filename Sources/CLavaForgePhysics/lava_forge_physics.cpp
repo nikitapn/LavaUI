@@ -482,7 +482,8 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
       w->standing = b3StoreBodyId(body);
       const b3Vec3 moves = b3Body_GetWorldPointVelocity(body, below.point);
       w->carried[0] = moves.x, w->carried[1] = moves.y, w->carried[2] = moves.z;
-      b3Body_ApplyLinearImpulse(body, b3MulSV(-kWeight * gravity * dt, up), below.point, stood != w->standing);
+      if (!input->ghost)
+        b3Body_ApplyLinearImpulse(body, b3MulSV(-kWeight * gravity * dt, up), below.point, stood != w->standing);
     }
   }
 
@@ -500,7 +501,7 @@ void lf_walker_step(LFPhysics* physics, LFWalker* w, const LFWalkerInput* input,
   }
   // What it leans on is pushed no harder than somebody can. From above it is
   // held off the head.
-  for (int i = 0; i < planes.touched; ++i) {
+  for (int i = 0; i < planes.touched && !input->ghost; ++i) {
     const auto& t = planes.touches[i];
     const float level = b3Dot(t.normal, up);
     if (level > 0.7f || !b3Body_IsValid(t.body)) continue;

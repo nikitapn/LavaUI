@@ -102,6 +102,7 @@ void Simulation::World::giveWater() {
   for (const entt::entity e : lapped)
     if (registry.valid(e) && !registry.all_of<Awake>(e)) eyes.push_back(registry.get<Loose>(e).middle);
   water->watch(eyes);
+  water->share(sharedRound, sharedReach);
   water->launch();
   // Lakes and rivers are slow, and a wave down a dry river takes minutes.
   if (tick % (10 * kWaterEvery) == 0) {

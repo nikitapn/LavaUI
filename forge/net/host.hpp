@@ -1,0 +1,139 @@
+#pragma once
+// Lets others into a world: takes in what they hold down and ask for, and
+// tells each of them what changed. The world goes on being stepped by whoever
+// has it, who calls `before` and `after` round every tick.
+//
+// What is there and what is not, digging and answers go the sure way. How
+// things are just now goes in packets that may be lost: each observer is owed
+// the newest state of everything until a packet with it was seen, so that the
+// last thing said of something that then lies still arrives too.
+#include <deque>
+#include <map>
+#include <memory>
+#include <set>
+
+#include "forge/net/link.hpp"
+#include "forge/net/messages.hpp"
+
+namespace forge::net {
+
+class Host {
+ public:
+  struct Options {
+    /// To each of them, all told.
+    double bytesPerSecond = 256 << 10;
+    /// Ticks from one round of fresh packets to the next: 20 a second.
+    Tick every = 3;
+    /// Where they come in, and looking which way.
+    DVec3 spawn;
+    Vec3 heading{0, 0, 1};
+    size_t most = 16;
+    /// How far off they are told of water that runs, m.
+    float waterReach = 160;
+  };
+  /// Reads the files the world is made of once, to say which they are.
+  Host(Simulation& world, Options options);
+  /// Everybody leaves.
+  ~Host();
+  Host(const Host&) = delete;
+  Host& operator=(const Host&) = delete;
+
+  void welcome(std::unique_ptr<Link> link);
+  /// Ahead of a tick: their inputs go in, and what they ask for is added to
+  /// `requests`, in the order it is to be looked into.
+  void before(std::vector<Request>& requests);
+  /// After it. Changes of the world made between ticks are in there too.
+  void after(const Changes& changes);
+
+  struct Guest {
+    std::string name;
+    /// Nobody yet while it still gets the world.
+    EntityId player;
+    /// What is on its way to them, and what they are owed.
+    uint64_t unread = 0;
+    size_t owed = 0;
+    /// Packets there and back, ticks.
+    float roundTrip = 0;
+    uint32_t waiting = 0;
+    uint64_t sent = 0;
+  };
+  std::vector<Guest> guests() const;
+
+ private:
+  using Key = std::pair<Kind, EntityId>;
+  struct Owed {
+    /// Of the newest state there is of it, and of the one last sent.
+    Tick changed = 0, sent = 0;
+    /// When it was sent.
+    Tick at = 0;
+  };
+  struct Packet {
+    uint32_t sequence;
+    Tick at;
+    std::vector<std::pair<Key, Tick>> holds;
+  };
+  struct Observer {
+    std::unique_ptr<Link> link;
+    std::string name;
+    bool greeted = false, gone = false;
+    /// When they were last heard of.
+    Tick heardAt = 0;
+    EntityId player;
+
+    // The sure way: what waits, and how much was handed over and read.
+    std::deque<Bytes> queue;
+    uint64_t queued = 0, handed = 0, got = 0;
+    /// It knows of a thing once it read so far.
+    std::map<EntityId, uint64_t> since;
+
+    std::map<Key, Owed> owed;
+    /// Last version queued for each tile. Empty while waiting for them to
+    /// acknowledge its removal. Tiles just out of reach can miss changes.
+    std::map<uint64_t, std::optional<uint64_t>> water;
+    std::deque<Packet> packets;
+    uint32_t sequence = 0;
+    Seen heard;
+
+    std::map<uint32_t, Input> inputs;
+    uint32_t input = 0;
+    int starved = 0;
+    float roundTrip = 6;
+    double budget = 0;
+    uint64_t sent = 0;
+  };
+  void listen(Observer& o, std::vector<Request>& requests);
+  void greet(Observer& o, const Hello& hello);
+  void heed(Observer& o, const Steps& steps);
+  void feed(Observer& o);
+  void say(Observer& o, const Bytes& message);
+  void owe(Observer& o, Key key, Tick changed);
+  void tell(Observer& o);
+  void takeWater();
+  void tellWater(Observer& o);
+  double farOff(const Observer& o, const Key& key) const;
+  Added::One described(EntityId id) const;
+  bool write(Writer& w, const Observer& o, const Key& key) const;
+
+  Simulation& world_;
+  Options options_;
+  std::optional<Content> recipe_, planet_;
+  std::vector<std::unique_ptr<Observer>> observers_;
+  /// The world counts all inputs in one line; theirs are only theirs.
+  uint32_t inputs_ = 0;
+  struct Tile {
+    DVec3 middle;
+    uint64_t version = 0;
+    bool wet = false;
+    Bytes bytes;
+  };
+  /// The water round them, as of its last step.
+  std::map<uint64_t, Tile> water_;
+  uint64_t waterAt_ = 0;
+  /// Players as others see them: which input that is counts for nobody else.
+  std::map<EntityId, PlayerState> seen_;
+};
+
+/// The size and the hash of a file, to know it again.
+std::optional<Content> contentOf(const std::filesystem::path& file);
+
+}  // namespace forge::net

@@ -29,6 +29,27 @@ LAVA_FORGE_AGENT_PORT=9897 build/forge/LavaForgeEngine --headless \
 LAVA_FORGE_ENGINE=$PWD/build/forge/LavaForgeEngine .build/release/LavaForge <project>
 ```
 
+Several play in one world with `forge/server`, a program without a window.
+It writes an invitation, a file that says where it is and whom to trust; the
+engine's agent joins with it (`connect`, then `steer` and `act` as at home):
+
+```bash
+ninja -C build forge/LavaForgeServer forge/forge_net_tests forge/forge_quic_tests
+build/forge/LavaForgeServer --scene Examples/ForgeRivers/scene.json \
+  --port 4950 --invitation /tmp/rivers.invite      # --host for other machines
+build/forge/forge_net_tests                        # latency, loss, reordering
+build/forge/forge_quic_tests build/forge/LavaForgeServer
+```
+
+`forge/net` holds it: `host.cpp` tells each player what they lack, `remote.cpp`
+is the world as a player sees it, `link.hpp` what carries it (memory in tests,
+`quic.cpp` otherwise). The peers come from `idl/forge_game.npidl`.
+
+- Whoever has the invitation can join: treat the file as a key.
+- The files of a world are not sent, only their hashes. The joining side
+  needs the same ones, in `Examples` or in the folders of `connect`'s `content`.
+- The packed form is in `messages.hpp`: change both ends together.
+
 - Set `LAVA_FORGE_AGENT_PORT`: 9877 is the engine of whoever has the editor open.
 - It takes a GPU no desktop runs on when there is one; `--gpu` names another.
   A cut of the ground that is too fine loses the device, and the session of

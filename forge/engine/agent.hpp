@@ -21,6 +21,9 @@ class Agent {
   Agent(const Agent&) = delete;
   Agent& operator=(const Agent&) = delete;
 
+  /// Where the files are that others' worlds are made of.
+  void setContent(std::vector<std::filesystem::path> folders) { content_ = std::move(folders); }
+
   /// To be waited for, on the engine's thread.
   void watch(std::vector<pollfd>& into) const;
   /// Reads, does what it was asked and answers. Never waits for anybody.
@@ -42,6 +45,7 @@ class Agent {
   };
   Engine& engine_;
   int listener_;
+  std::vector<std::filesystem::path> content_;
   std::vector<std::shared_ptr<Peer>> peers_;
 };
 

@@ -401,6 +401,29 @@ int32_t lf_cms_flood_watch(LFCmsFlood *flood, const float *points, uint32_t coun
 /// ground but dry, -1 none of its ground: ask the lakes and rivers.
 /// Never waits.
 int32_t lf_cms_flood_water_at(LFCmsFlood *flood, const float pos[3], LFCmsWaterAt *out);
+/// For others to see the same water elsewhere: each step from the next one
+/// packs the flood's own water within `reach` metres of the points, tile by
+/// tile (lf_cms_flood_shared). A hybrid flood only. 1 when the copy no longer
+/// reaches far enough and the flood rests, as for lf_cms_flood_watch.
+int32_t lf_cms_flood_share(LFCmsFlood *flood, const float *points, uint32_t count, float reach);
+typedef struct LFCmsWaterTile {
+  uint64_t name;
+  float centre[3];
+  /// Goes up when the bytes change.
+  uint64_t version;
+  /// 1000 at most. One that fell dry is in it, and says so, while it is near.
+  const uint8_t *bytes;
+  uint32_t size;
+  int32_t wet;
+} LFCmsWaterTile;
+/// The tiles of the last step polled, borrowed until the next poll.
+uint32_t lf_cms_flood_shared(const LFCmsFlood *flood, const LFCmsWaterTile **out);
+/// The other end: a hybrid flood of the same ground that is never stepped
+/// (only by 0 ticks, and from here on nothing in it runs) shows this tile from its next step on, going over to it
+/// from what it showed before. No bytes: it is dry. 0 when they make no sense.
+int32_t lf_cms_flood_put(LFCmsFlood *flood, uint64_t name, const uint8_t *bytes, uint32_t size);
+/// Whether it is still on its way there, or tiles wait for a step.
+int32_t lf_cms_flood_changing(const LFCmsFlood *flood);
 /// 1 once a step has finished, the first time it is asked; its mesh, grid
 /// and stats are then readable until the next step starts. 0 while a step
 /// runs or after nothing; -1 when it failed, the reason in `error`.

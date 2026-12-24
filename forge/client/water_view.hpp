@@ -18,10 +18,10 @@ class WaterView {
   WaterView& operator=(const WaterView&) = delete;
 
   /// Once a frame, between two ticks. `now`: seconds of the world.
-  void advance(Simulation& world, DVec3 eye, double now);
+  void advance(Shown& world, DVec3 eye, double now);
   /// Nothing when there is no water to draw. Its colour is over the ground,
   /// so the ground has to be told of it.
-  std::optional<LFOcean> draw(const Simulation& world, DVec3 eye, double now) const;
+  std::optional<LFOcean> draw(const Shown& world, DVec3 eye, double now) const;
   bool settled() const { return !job_.valid(); }
 
  private:

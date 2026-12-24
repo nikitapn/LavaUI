@@ -1,0 +1,617 @@
+// Several in one world over ways that are slow and lose things
+// (docs/forge-cpp-rewrite.md, stage 4).
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <random>
+#include <thread>
+
+#include "forge/net/host.hpp"
+#include "forge/net/remote.hpp"
+#include "forge/water_look.hpp"
+#include "lava_forge_physics.h"
+
+namespace forge::net {
+namespace {
+
+const std::filesystem::path kExamples = FORGE_EXAMPLES;
+constexpr double kStep = 1.0 / kTickRate;
+/// 100 ms there and back, uneven, and one in fifty is lost.
+constexpr Wire::Weather kRough{.delay = 0.05, .jitter = 0.03, .lost = 0.02, .sureRate = 0};
+
+/// Somebody at the other end.
+struct Client {
+  Wire wire;
+  std::unique_ptr<Remote> world;
+  Input input;
+  double owed = 0;
+  std::vector<Result> answers;
+  std::vector<Cut> cuts;
+
+  explicit Client(Host& host, Wire::Weather weather = {}, uint32_t seed = 1) : wire(weather, seed) {
+    host.welcome(wire.end(0));
+    world = std::make_unique<Remote>(wire.end(1), "somebody", std::vector{kExamples / "ForgeWater"});
+    world->lateWater = LateWater::Wait;
+  }
+  void step() {
+    for (owed += world->pace(); owed >= 1; owed -= 1) {
+      const Changes& c = world->step(input);
+      answers.insert(answers.end(), c.results.begin(), c.results.end());
+      cuts.insert(cuts.end(), c.cuts.begin(), c.cuts.end());
+    }
+  }
+  EntityId me() const { return world->you(); }
+};
+
+struct Net : testing::Test {
+  Simulation sim;
+  std::unique_ptr<Host> host;
+  std::vector<std::unique_ptr<Client>> clients;
+  std::vector<Result> results;
+
+  void open(Host::Options options = {}) { host = std::make_unique<Host>(sim, options); }
+  void floor() { ASSERT_TRUE(sim.addSolidBox({200, 0.5, 200}, {{0, -0.5, 0}, {}})); }
+  Client& come(Wire::Weather weather = {}, uint32_t seed = 1) { return *clients.emplace_back(std::make_unique<Client>(*host, weather, seed)); }
+  void tick() {
+    for (auto& c : clients) c->wire.advance(kStep);
+    std::vector<Request> requests;
+    host->before(requests);
+    const Changes& changes = sim.step(requests);
+    results.insert(results.end(), changes.results.begin(), changes.results.end());
+    host->after(changes);
+    for (auto& c : clients) c->step();
+  }
+  void run(int ticks) {
+    for (int i = 0; i < ticks; ++i) tick();
+  }
+  bool until(auto&& done, int ticks = 1200) {
+    for (int i = 0; i < ticks; ++i) {
+      if (done()) return true;
+      tick();
+      // Loading the ground takes real time.
+      for (const auto& c : clients)
+        if (c->world->stage() == Remote::Stage::Loading) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return done();
+  }
+  /// For what they show of the water to come to what there is.
+  void look() { run(180); }
+  /// There, and heard of oneself.
+  bool all() {
+    return until([&] { return std::ranges::all_of(clients, [](const auto& c) { return c->me() && c->world->player(c->me()); }); });
+  }
+  EntityId crate(DVec3 at, float density = 250) { return sim.addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, density, at)); }
+  /// They know the same of everything as the world does.
+  void agree(const Remote& r) {
+    const auto there = sim.everything();
+    EXPECT_EQ(r.everything(), there);
+    for (const EntityId id : there) {
+      if (const auto s = sim.loose(id)) {
+        const auto h = r.heard(id);
+        ASSERT_TRUE(h);
+        EXPECT_LT(length(h->pose.at - s->pose.at), 0.002) << id.index;
+        EXPECT_EQ(h->asleep, s->asleep);
+      }
+      if (const auto s = sim.player(id)) {
+        EXPECT_LT(length(r.player(id)->at - s->at), 0.01) << id.index;
+        EXPECT_EQ(r.player(id)->holding, s->holding);
+      }
+      if (const auto s = sim.machine(id)) {
+        EXPECT_EQ(r.machine(id), s);
+      }
+    }
+  }
+};
+
+TEST_F(Net, TwoWhoWantOneCrate) {
+  floor();
+  const EntityId thing = crate({0, 0.31, 1});
+  open();
+  Client &a = come(), &b = come();
+  ASSERT_TRUE(all());
+  run(120);
+  EXPECT_NE(a.me(), b.me());
+  agree(*a.world);
+
+  results.clear();
+  const uint32_t one = a.world->ask(Lift{thing}), other = b.world->ask(Lift{thing});
+  run(30);
+  ASSERT_EQ(results.size(), 2u);
+  EXPECT_EQ(results[0].tick, results[1].tick) << "asked at the same time";
+  ASSERT_EQ(a.answers.size(), 1u);
+  ASSERT_EQ(b.answers.size(), 1u);
+  EXPECT_EQ(a.answers[0].request, one);
+  EXPECT_EQ(b.answers[0].request, other);
+  EXPECT_EQ(int(a.answers[0].outcome == Outcome::Done) + int(b.answers[0].outcome == Outcome::Done), 1);
+  EXPECT_EQ(int(a.answers[0].outcome == Outcome::Taken) + int(b.answers[0].outcome == Outcome::Taken), 1);
+  for (Client* c : {&a, &b}) agree(*c->world);
+
+  // Who has it goes, and the other can have it.
+  const bool first = a.answers[0].outcome == Outcome::Done;
+  Client& left = first ? b : a;
+  const EntityId gone = first ? a.me() : b.me();
+  clients.erase(clients.begin() + (first ? 0 : 1));
+  run(20);
+  EXPECT_FALSE(sim.player(gone));
+  EXPECT_EQ(left.world->everything(), sim.everything());
+  left.world->ask(Lift{thing});
+  run(20);
+  EXPECT_EQ(left.answers.back().outcome, Outcome::Done);
+  EXPECT_EQ(sim.player(left.me())->holding, thing);
+}
+
+/// One's own steps are seen at once, and the guess is right.
+TEST_F(Net, OneselfIsNotLate) {
+  floor();
+  open();
+  Client& c = come(kRough, 7);
+  ASSERT_TRUE(all());
+  run(90);
+  const DVec3 from = c.world->player(c.me())->at;
+  c.input.keys = kForward;
+  run(3);
+  EXPECT_GT(length(c.world->player(c.me())->at - from), 0.02) << "though nobody over there has heard of it";
+  EXPECT_LT(length(sim.player(c.me())->at - from), 0.001);
+
+  const uint32_t corrections = c.world->report().corrections;
+  // Round and about, with jumps.
+  for (int i = 0; i < 600; ++i) {
+    c.input.heading = {float(std::sin(i * 0.02)), 0, float(std::cos(i * 0.02))};
+    c.input.keys = uint16_t(kForward | (i % 100 < 50 ? kBoost : 0) | (i % 90 < 5 ? kUp : 0));
+    tick();
+  }
+  const auto r = c.world->report();
+  EXPECT_LT(r.corrections - corrections, 6u) << "worst " << r.worst;
+  EXPECT_LT(r.worst, 0.3);
+  EXPECT_LT(r.ahead, 20u);
+  EXPECT_EQ(r.ownSnapshots, 1u) << "only inputs are replayed for the local player";
+  EXPECT_GT(length(sim.player(c.me())->at - from), 1);
+  c.input.keys = 0;
+  run(90);
+  agree(*c.world);
+}
+
+/// What is guessed pushes nothing: only the world's own step does.
+TEST_F(Net, AGuessPushesNothing) {
+  LFPhysics* p = lf_physics_create();
+  const float hull[] = {-.3f, -.3f, -.3f, .3f, -.3f, -.3f, -.3f, .3f, -.3f, .3f, .3f, -.3f, -.3f, -.3f, .3f, .3f, -.3f, .3f, -.3f, .3f, .3f, .3f, .3f, .3f};
+  const uint32_t n = 8;
+  for (const uint32_t ghost : {1u, 0u}) {
+    const double at[3] = {0, 0.5, 0.65};
+    const float turn[4] = {0, 0, 0, 1};
+    const uint64_t body = lf_loose_add(p, hull, &n, 1, 100, 0.6f, at, turn, 1);
+    LFWalker w{};
+    LFWalkerInput in{};
+    in.up[1] = 1, in.wish[2] = 5, in.ghost = ghost;
+    for (int i = 0; i < 20; ++i) lf_walker_step(p, &w, &in, 1 / 60.0f);
+    LFLoose s;
+    ASSERT_TRUE(lf_loose_get(p, body, &s));
+    EXPECT_EQ(length(Vec3(s.velocity[0], s.velocity[1], s.velocity[2])) > 0.1f, ghost == 0);
+    lf_physics_remove(p, body);
+  }
+  lf_physics_destroy(p);
+}
+
+/// Pushing a crate along in bad weather, nobody ends up in it, and they agree
+/// on where it came to lie.
+TEST_F(Net, ACrateIsPushedOnce) {
+  floor();
+  const EntityId thing = crate({0, 0.31, 2}, 60);
+  open();
+  Client& c = come(kRough, 3);
+  Client& watcher = come(kRough, 4);
+  ASSERT_TRUE(all());
+  run(60);
+  c.input.keys = kForward;
+  double furthest = 0;
+  for (int i = 0; i < 240; ++i) {
+    const double before = sim.loose(thing)->pose.at.z;
+    tick();
+    furthest = std::max(furthest, sim.loose(thing)->pose.at.z - before);
+  }
+  EXPECT_GT(sim.loose(thing)->pose.at.z, 4);
+  EXPECT_LT(furthest, 2.5 * kStep) << "no faster than somebody walks";
+  c.input.keys = 0;
+  run(400);
+  EXPECT_TRUE(sim.loose(thing)->asleep);
+  agree(*c.world);
+  agree(*watcher.world);
+}
+
+/// Everything about how it came to rest is lost, and then nothing changes any
+/// more: it still has to be heard of.
+TEST_F(Net, TheLastWordArrives) {
+  floor();
+  const EntityId thing = crate({0, 3, 3});
+  open();
+  Client& c = come(kRough, 5);
+  ASSERT_TRUE(all());
+  c.wire.loses() = [&](int from, const Bytes&) { return from == 0; };
+  ASSERT_TRUE(until([&] { return sim.loose(thing)->asleep; }));
+  run(60);
+  EXPECT_FALSE(c.world->heard(thing)->asleep);
+  c.wire.loses() = nullptr;
+  run(60);
+  agree(*c.world);
+  // And then there is nothing more to say of it.
+  EXPECT_EQ(host->guests()[0].owed, 0u);
+  run(20);
+  const uint64_t sent = host->guests()[0].sent;
+  run(120);
+  EXPECT_LT(host->guests()[0].sent - sent, 40u * 160);
+}
+
+/// Somebody comes while much is there, over a thin line, and whoever plays
+/// already does not feel it.
+TEST_F(Net, SomebodyComesLater) {
+  floor();
+  for (int i = 0; i < 2000; ++i) {
+    LooseSpec s = LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, {double(i % 50) * 2 - 50, 0.3, double(i / 50) * 2 + 20});
+    s.awake = false;
+    ASSERT_TRUE(sim.addLoose(s));
+  }
+  const EntityId turbine = sim.addLamp({{5, 0, 5}, 400, 500});
+  ASSERT_TRUE(turbine);
+  open();
+  Wire::Weather thin = kRough;
+  thin.sureRate = 100 << 10;
+  Client& a = come(thin, 11);
+  ASSERT_TRUE(all());
+  run(60);
+  EXPECT_EQ(a.world->report().looseVisited, 0u) << "the 2000 crates are asleep";
+  a.input.keys = kForward;
+  const uint32_t before = a.world->report().corrections;
+  Client& b = come(thin, 12);
+  int took = 0;
+  while (!(b.me() && b.world->player(b.me())) && took < 1200) a.input.heading = {float(std::sin(took * 0.05)), 0, float(std::cos(took * 0.05))}, tick(), ++took;
+  EXPECT_GT(took, 60) << "there was something to wait for";
+  EXPECT_LT(took, 1200);
+  EXPECT_LT(a.world->report().corrections - before, 6u);
+  EXPECT_LT(a.world->report().ahead, 20u);
+  EXPECT_EQ(a.world->report().looseVisited, 0u);
+  a.input.keys = 0;
+  run(120);
+  agree(*a.world);
+  agree(*b.world);
+}
+
+TEST_F(Net, OnlyMovingCratesNeedInterpolation) {
+  floor();
+  const EntityId thing = crate({0, 0.31, 1});
+  open();
+  Client& c = come();
+  ASSERT_TRUE(all());
+  run(180);
+  ASSERT_TRUE(c.world->loose(thing)->asleep);
+  EXPECT_EQ(c.world->report().looseVisited, 0u);
+
+  c.world->ask(Lift{thing});
+  run(45);
+  ASSERT_EQ(c.world->player(c.me())->holding, thing);
+  EXPECT_EQ(c.world->report().looseVisited, 1u);
+  c.world->ask(LetGo{true});
+  run(30);
+  EXPECT_EQ(c.world->report().looseVisited, 1u);
+  ASSERT_TRUE(until([&] { return sim.loose(thing)->asleep; }));
+  run(60);
+  EXPECT_EQ(c.world->loose(thing), c.world->heard(thing));
+  EXPECT_TRUE(c.world->loose(thing)->asleep);
+  EXPECT_EQ(c.world->report().looseVisited, 0u);
+
+  const EntityId falling = crate({0, 5, 2});
+  run(12);
+  ASSERT_EQ(c.world->report().looseVisited, 1u);
+  ASSERT_TRUE(sim.remove(falling));
+  run(6);
+  EXPECT_FALSE(c.world->loose(falling));
+  EXPECT_EQ(c.world->report().looseVisited, 0u);
+}
+
+/// How a thing is comes ahead of that it is there, and it never changes again.
+TEST_F(Net, WhatIsNotKnownYetIsNotLost) {
+  floor();
+  open();
+  Client& c = come({.delay = 0.03, .jitter = 0.01, .lost = 0, .sureRate = 20 << 10}, 2);
+  ASSERT_TRUE(all());
+  // Something large holds up the sure way for two seconds.
+  std::vector<Vec3> corners;
+  std::vector<uint32_t> indices;
+  for (uint32_t i = 0; i < 2000; ++i) {
+    const float x = float(i % 50), z = 60 + float(i / 50);
+    for (const Vec3 v : {Vec3{x, 0, z}, Vec3{x, 0, z + 1}, Vec3{x + 1, 0, z}}) indices.push_back(uint32_t(corners.size())), corners.push_back(v);
+  }
+  ASSERT_TRUE(sim.addSolid(corners, indices));
+  const EntityId thing = crate({0, 0.6, 5});
+  ASSERT_TRUE(until([&] { return sim.loose(thing)->asleep; }, 100));
+  EXPECT_FALSE(c.world->thing(thing)) << "or this shows nothing";
+  ASSERT_TRUE(until([&] { return c.world->thing(thing).has_value(); }));
+  run(60);
+  agree(*c.world);
+}
+
+/// The ground is dug before and after somebody came, and while they did.
+TEST_F(Net, TheGroundIsTheSame) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({kExamples / "ForgeWater/Flat.procedural", {}, 16384, 13}, error)) << error;
+  sim.step();
+  sim.dig({5, 0, 0}, 2);
+  sim.step();
+  open();
+  Client& c = come(kRough, 9);
+  run(8);
+  sim.dig({-5, 0, 0}, 2);  // while it is on its way
+  ASSERT_TRUE(all()) << c.world->failure();
+  sim.fill({5, -1, 0}, 1);
+  sim.dig({0, 0, 4}, 2.5f);
+  run(60);
+  EXPECT_GE(c.cuts.size(), 2u);
+  for (const double x : {-5.0, 0.0, 5.0})
+    for (const double z : {0.0, 1.0, 4.0}) {
+      const auto here = sim.groundAlong({x, 20, z}, {0, -1, 0}), there = c.world->groundAlong({x, 20, z}, {0, -1, 0});
+      ASSERT_TRUE(here && there);
+      EXPECT_LT(length(*here - *there), 1e-4) << x << " " << z;
+    }
+  // Down into it, and the guess knows the way.
+  const uint32_t before = c.world->report().corrections;
+  c.input.keys = kForward;
+  run(130);
+  c.input.keys = 0;
+  run(90);
+  EXPECT_LT(sim.player(c.me())->at.y, -1);
+  EXPECT_LT(c.world->report().corrections - before, 6u);
+  agree(*c.world);
+}
+
+/// A pond, a splash that runs out and dries up, and what is said of the last
+/// of it is lost: nobody may go on seeing water that is gone.
+TEST_F(Net, TheWaterIsTheSame) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({kExamples / "ForgeWater/Flat.procedural", {}, 16384, 13}, error)) << error;
+  WaterSettings water;
+  water.filmSeconds = 1;
+  ASSERT_TRUE(sim.startWater(nullptr, water, error)) << error;
+  sim.dig({12, 0, 4}, 3);
+  sim.step();
+  open();
+  Client& c = come(kRough, 21);
+  ASSERT_TRUE(all()) << c.world->failure();
+  sim.pour({12, 0, 4}, 2.5f);
+  sim.pour({-6, 1, 0}, 1);
+  run(45);
+  EXPECT_GT(c.world->water().stored, 5) << "it is seen as it runs";
+  run(450);
+  look();
+  const double there = sim.water().stored;
+  EXPECT_GT(there, 10);
+  EXPECT_NEAR(c.world->water().stored, there, 0.03 * there);
+  EXPECT_LT(c.world->water().stored, there + 0.15) << "nor what dried up";
+  const WaterLook seen = c.world->waterLook();
+  ASSERT_TRUE(seen.flood && *seen.flood);
+  EXPECT_GT((*seen.flood)->indices.size(), 100u);
+
+  // Whoever comes now sees the pond at once.
+  Client& late = come(kRough, 22);
+  ASSERT_TRUE(all());
+  look();
+  EXPECT_NEAR(late.world->water().stored, there, 0.03 * there);
+
+  // A little on the dry ground is gone soon; nothing of that gets through.
+  sim.pour({-6, 0.3, 0}, 0.8f);
+  run(24);
+  ASSERT_GT(sim.water().stored, there + 0.3);
+  EXPECT_GT(c.world->water().stored, there + 0.2);
+  c.wire.loses() = [](int from, const Bytes&) { return from == 0; };
+  ASSERT_TRUE(until([&] { return sim.water().stored < there + 0.05; }, 500));
+  run(30);
+  const double after = sim.water().stored;
+  EXPECT_LT(after, there + 0.1);
+  EXPECT_GT(c.world->water().stored, after + 0.1) << "it does not know";
+  c.wire.loses() = nullptr;
+  look();
+  EXPECT_NEAR(c.world->water().stored, after, 0.03 * after);
+  EXPECT_LT(c.world->water().stored, after + 0.15);
+}
+
+/// Out of reach it is forgotten, and there again when one comes back.
+TEST_F(Net, WaterThatIsFarOff) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({kExamples / "ForgeWater/Flat.procedural", {}, 16384, 13}, error)) << error;
+  // A film too thin to be seen is not sent: here it dries up.
+  WaterSettings water;
+  water.filmSeconds = 1;
+  ASSERT_TRUE(sim.startWater(nullptr, water, error)) << error;
+  sim.dig({20, 0, 0}, 3);
+  sim.step();
+  Host::Options near;
+  near.waterReach = 55;  // and they stop a little off where they were
+  open(near);
+  Client& c = come({}, 23);
+  ASSERT_TRUE(all());
+  sim.pour({20, 0, 0}, 2.5f);
+  run(300);
+  look();
+  const double there = sim.water().stored;
+  EXPECT_NEAR(c.world->water().stored, there, 0.03 * there);
+  c.input.keys = kForward | kBoost, c.input.heading = {-1, 0, 0};
+  run(60 * 14);
+  look();
+  EXPECT_LT(c.world->water().stored, 0.01);
+  // Back by a metre at a time: at rest the water is not copied for each, and
+  // what comes near has to be told of all the same.
+  c.input.heading = {1, 0, 0};
+  EXPECT_LT(sim.player(c.me())->at.x, -40);
+  for (double x = -29; x < -22; x += 1) {
+    c.input.keys = kForward;
+    ASSERT_TRUE(until([&] { return sim.player(c.me())->at.x > x; }, 3000));
+    c.input.keys = 0;
+    run(36);
+    EXPECT_GT(c.world->water().stored, 5) << x << ": the pond's middle is less than 55 m off";
+  }
+  c.input.keys = kForward;
+  run(60 * 12);
+  c.input.keys = 0;
+  look();
+  EXPECT_NEAR(c.world->water().stored, sim.water().stored, 0.03 * there);
+}
+
+/// A tile dries between the update and removal radii. On return its last
+/// change still matters even though the water has stopped moving.
+TEST_F(Net, WaterDriesJustOutOfReach) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({kExamples / "ForgeWater/Flat.procedural", {}, 16384, 13}, error)) << error;
+  WaterSettings water;
+  water.filmSeconds = 1;
+  ASSERT_TRUE(sim.startWater(nullptr, water, error)) << error;
+  sim.step();
+  Host::Options near;
+  near.waterReach = 35;
+  near.spawn = {-9, 1, 8};
+  open(near);
+  Client& c = come();
+  ASSERT_TRUE(all());
+  sim.pour({24, 0.3, 8}, 0.8f);
+  run(21);
+  ASSERT_GT(c.world->water().stored, 1);
+
+  c.input.keys = kForward, c.input.heading = {-1, 0, 0};
+  ASSERT_TRUE(until([&] { return sim.player(c.me())->at.x < -13; }));
+  c.input.keys = 0;
+  run(660);
+  ASSERT_GT(sim.player(c.me())->at.x, -18) << "the tile is still within 42 m";
+  ASSERT_LT(sim.water().stored, 0.05);
+  ASSERT_GT(c.world->water().stored, 0.1);
+
+  // Lose the first dry update on the way back. The host must retry even
+  // though nothing else will change in that tile.
+  c.wire.loses() = [](int from, const Bytes&) { return from == 0; };
+  c.input.keys = kForward, c.input.heading = {1, 0, 0};
+  ASSERT_TRUE(until([&] { return sim.player(c.me())->at.x >= 0; }));
+  c.input.keys = 0;
+  run(30);
+  ASSERT_GT(c.world->water().stored, 0.1);
+  c.wire.loses() = nullptr;
+  look();
+  EXPECT_LT(c.world->water().stored, 0.05);
+}
+
+TEST_F(Net, TwoArriveForTheLastPlace) {
+  floor();
+  Host::Options one;
+  one.most = 1;
+  open(one);
+  Client& a = come();
+  Client& b = come();
+  run(30);
+  ASSERT_TRUE(a.me());
+  EXPECT_FALSE(b.me());
+  EXPECT_EQ(b.world->failure(), "The server is full.");
+  EXPECT_EQ(host->guests().size(), 1u);
+}
+
+TEST_F(Net, WhoIsNotLetIn) {
+  floor();
+  Host::Options one;
+  one.most = 1;
+  open(one);
+  Client& a = come();
+  ASSERT_TRUE(all());
+  Client& b = come();
+  run(10);
+  EXPECT_EQ(b.world->stage(), Remote::Stage::Over);
+  EXPECT_EQ(b.world->failure(), "The server is full.");
+  EXPECT_EQ(host->guests().size(), 1u);
+  Wire old;
+  host->welcome(old.end(0));
+  const auto end = old.end(1);
+  end->sure(written(ToServer(Hello{kVersion + 1, "x"})));
+  run(2);
+  const auto said = end->nextSure();
+  ASSERT_TRUE(said);
+  EXPECT_TRUE(std::holds_alternative<Refused>(net::read<ToClient>(*said).value()));
+  EXPECT_EQ(a.world->stage(), Remote::Stage::Playing);
+  // The host goes: they are told.
+  host.reset();
+  a.world->step({});
+  EXPECT_EQ(a.world->failure(), "The server is gone.");
+}
+
+/// A file with the right name and something else in it is another world.
+TEST_F(Net, AnotherWorldIsNotTakenForIt) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({kExamples / "ForgeWater/Flat.procedural", {}, 16384, 13}, error)) << error;
+  open();
+  Wire wire;
+  host->welcome(wire.end(0));
+  Remote r(wire.end(1), "x", {std::filesystem::temp_directory_path()});
+  for (int i = 0; i < 300 && r.stage() != Remote::Stage::Over; ++i) tick(), r.step({}), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  EXPECT_EQ(r.failure(), "The world is made of Flat.procedural, which is not here.");
+}
+
+/// Whatever is sent, nobody falls over, and the others play on.
+TEST_F(Net, NonsenseHurtsNobody) {
+  floor();
+  crate({0, 0.31, 3});
+  open();
+  Client& good = come();
+  ASSERT_TRUE(all());
+  std::mt19937 dice(4);
+  Input look;
+  Steps steps{.sequence = 9, .seen = {4, 3}, .got = 100, .newest = 40, .inputs = {look, look, look}};
+  Steps far = steps;
+  far.newest = 0x7ffffff0, far.got = ~uint64_t(0);
+  const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me"})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
+                                  written(steps), written(far)};
+  Welcome w;
+  w.ground = true, w.recipe = Content{"../../etc/passwd", 10, 1}, w.cuts = 100;
+  Added many{1, {{{5, 1}, MeshSpec{{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}, {0, 1, 2}, {}}, {}, {}, {}}, {{6, 1}, LooseSpec::box({1, 1, 1}, 1, {}), LooseState{}, {}, {}}}};
+  const std::vector<Bytes> downs = {written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
+                                    written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{}}})), written(ToClient(Removed{1, {{5, 1}}})),
+                                    written(Fresh{1, 5, 0, 0, Gait{}})};
+  const auto spoil = [&](Bytes b) {
+    for (int k = int(dice() % 4); k > 0 && !b.empty(); --k) b[dice() % b.size()] = uint8_t(dice());
+    if (dice() % 5 == 0) b.resize(dice() % (b.size() + 1));
+    if (dice() % 9 == 0) b.push_back(uint8_t(dice()));
+    return b;
+  };
+  for (int round = 0; round < 400; ++round) {
+    Wire up, down;
+    host->welcome(up.end(0));
+    const auto end = up.end(1);
+    end->sure(ups[0]);
+    Remote victim(down.end(1), "x", {});
+    const auto server = down.end(0);
+    if (dice() % 2) server->sure(downs[0]);
+    for (int i = 0; i < 12; ++i) {
+      const Bytes a = spoil(ups[dice() % ups.size()]), b = spoil(downs[dice() % downs.size()]);
+      dice() % 2 ? void(end->sure(a)) : end->fresh(a);
+      dice() % 2 ? void(server->sure(b)) : server->fresh(b);
+      if (i % 3 == 0) tick(), victim.step({});
+    }
+  }
+  run(5);
+  EXPECT_EQ(host->guests().size(), 1u);
+  EXPECT_EQ(good.world->stage(), Remote::Stage::Playing);
+  good.input.keys = kForward;
+  run(60);
+  EXPECT_GT(sim.player(good.me())->at.z, 1);
+}
+
+TEST(Seen, KnowsWhichCame) {
+  Seen s;
+  EXPECT_TRUE(s.take(1));
+  EXPECT_TRUE(s.take(4));
+  EXPECT_TRUE(s.take(2));
+  EXPECT_FALSE(s.take(2));
+  EXPECT_FALSE(s.take(4));
+  EXPECT_TRUE(s.has(1) && s.has(2) && !s.has(3) && s.has(4) && !s.has(5));
+  EXPECT_TRUE(s.take(36));
+  EXPECT_TRUE(s.has(4) && !s.has(2) && !s.has(35));
+  EXPECT_FALSE(s.take(3)) << "too old to say";
+  EXPECT_TRUE(s.take(200));
+  EXPECT_TRUE(!s.has(36) && s.has(200));
+}
+
+}  // namespace
+}  // namespace forge::net

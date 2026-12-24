@@ -131,6 +131,19 @@ WORLD_TOOLS: dict[str, dict] = {
     "follow": world_tool("Keep the camera behind a player.", ["player"], player=PLAYER, distance={"type": "number"}),
     "save_world": world_tool("Save the running world into a folder.", ["path"], path={"type": "string"}),
     "load_world": world_tool("Go on with a world that save_world wrote.", ["path"], path={"type": "string"}),
+    "connect": world_tool(
+        "Play in the world of a LavaForgeServer, by the invitation file it wrote. get_scene then tells which player "
+        "is this one, and how the connection does.",
+        ["path"],
+        path={"type": "string"},
+        name={"type": "string"},
+        content={
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Folders with the files of that world, if they are not in Examples",
+        },
+    ),
+    "close": world_tool("Leave the world, or the server."),
 }
 
 

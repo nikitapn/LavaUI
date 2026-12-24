@@ -6,6 +6,7 @@
 #include "lava_forge_cms.h"
 #include "voxel/cms/collision_mesh.hpp"
 #include "voxel/cms/compute_device.hpp"
+#include "voxel/cms/water_tiles.hpp"
 #include "voxel/cms/water_view.hpp"
 #include "voxel/cms/biome.hpp"
 #include "voxel/cms/brick_mesh.hpp"
@@ -1337,6 +1338,16 @@ struct LFCmsFlood {
   // A step's copy, until it is polled: all that ask between two polls get
   // the same water, however early the step is done.
   std::optional<std::shared_ptr<const cms::WaterView>> nextView;
+  // The same for others elsewhere (lf_cms_flood_share, _put).
+  std::vector<vec3> sharedRound; // engine thread only, copied into each job
+  float sharedReach = 0.0f;
+  cms::WaterShare share; // the worker's
+  std::vector<vec3> sharedLast;
+  std::vector<LFCmsWaterTile> sharedTiles; // into `sharedBytes`, polled
+  std::vector<std::vector<u8>> sharedBytes;
+  std::vector<std::pair<cms::LayeredFlow::TileKey, cms::TileWater>> puts;
+  cms::WaterShown shown;
+  bool showing = false, copied = false; // only ever shows what it is given
   int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
   // The lakes and sea standing over the volume (lf_cms_flood_set_water),
@@ -1850,6 +1861,36 @@ int32_t lf_cms_flood_watch(LFCmsFlood* flood, const float* points, uint32_t coun
   return resting && !reaches;
 }
 
+int32_t lf_cms_flood_share(LFCmsFlood* flood, const float* points, uint32_t count, float reach) {
+  if (!flood || !flood->hybrid) return 0;
+  const bool resting = !flood->job.valid() && !flood->busy() && !flood->cold && flood->wet;
+  flood->sharedRound.clear();
+  for (uint32_t i = 0; i < count; ++i) flood->sharedRound.push_back(vec3(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]));
+  flood->sharedReach = reach;
+  if (!resting) return 0;
+  return std::any_of(flood->sharedRound.begin(), flood->sharedRound.end(), [&](const vec3& p) {
+    return std::none_of(flood->sharedLast.begin(), flood->sharedLast.end(), [&](const vec3& q) { return float(hlslpp::length(p - q)) < 0.1f * reach; });
+  });
+}
+
+uint32_t lf_cms_flood_shared(const LFCmsFlood* flood, const LFCmsWaterTile** out) {
+  if (!flood) return 0;
+  if (out) *out = flood->sharedTiles.data();
+  return uint32_t(flood->sharedTiles.size());
+}
+
+int32_t lf_cms_flood_put(LFCmsFlood* flood, uint64_t name, const uint8_t* bytes, uint32_t size) {
+  if (!flood || !flood->hybrid) return 0;
+  const auto key = cms::tileOf(name, flood->hybrid->swe().settings());
+  auto water = size ? cms::TileWater::unpacked({bytes, size}) : cms::TileWater{};
+  if (!key || !water) return 0;
+  flood->copied = true;
+  flood->puts.emplace_back(*key, std::move(*water));
+  return 1;
+}
+
+int32_t lf_cms_flood_changing(const LFCmsFlood* flood) { return flood && (flood->showing || !flood->puts.empty()); }
+
 int32_t lf_cms_flood_water_at(LFCmsFlood* flood, const float pos[3], LFCmsWaterAt* out) {
   if (!flood) return -1;
   std::shared_ptr<const cms::WaterView> view;
@@ -1920,7 +1961,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
     hasPipes = flood->pipes && !flood->pipes->edges().empty();
   }
   if (!flood->wet && flood->pours.empty() && flood->activations.empty() && flood->springs.empty() && !flood->riverOrders &&
-      flood->riverSprings.empty() && !hasPipes)
+      flood->riverSprings.empty() && !hasPipes && flood->puts.empty())
     return 0;
 
   // The geometry the edits since the last step changed, read on this
@@ -1940,6 +1981,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->wet = true;
   auto pours = std::exchange(flood->pours, {});
   auto activations = std::exchange(flood->activations, {});
+  auto puts = std::exchange(flood->puts, {});
+  const bool touched = flood->copied && (!puts.empty() || flood->showing || !regions.empty());
   auto rivers = std::exchange(flood->riverOrders, std::nullopt);
   if (rivers) flood->riverSprings = rivers->springs;
   auto springs = flood->springs;
@@ -1953,7 +1996,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
                                                filmSeconds = flood->filmSeconds, gravity = flood->gravity,
                                                debugTiles = flood->debugTiles, solids = vol->solids, springs = std::move(springs),
                                                rivers = std::move(rivers), sceneSprings = flood->springs.size(),
-                                               activations = std::move(activations),
+                                               activations = std::move(activations), puts = std::move(puts), touched,
+                                               shareRound = flood->sharedRound, shareReach = flood->sharedReach,
                                                lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
     const auto start = std::chrono::steady_clock::now();
@@ -2056,8 +2100,14 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
             flood->pipes->step(hs.tick * double(ticks), hw, dens, hs.planet, hs.planetRadius);
           }
         }
+        for (const auto& [key, water] : puts) flood->shown.put(key, water);
+        if (touched) flood->showing = flood->shown.advance(hw.swe());
         hw.advance(ticks);
         flood->tick += ticks;
+        if (!shareRound.empty()) {
+          ZoneScopedN("CMS water shared");
+          flood->share.copy(hw.swe(), shareRound, shareReach);
+        }
         std::vector<vec3> watched;
         {
           std::lock_guard lock(flood->viewMutex);
@@ -2113,7 +2163,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         // outgrown this step) and needs every wet tile downloaded.
         flood->draw.reset();
         const auto& now = hw.stats();
-        const bool still = now.activeSweTiles == 0 && now.mpmParticles == 0 && flood->published &&
+        const bool still = !(touched && !ticks) && now.activeSweTiles == 0 && now.mpmParticles == 0 && flood->published &&
                            double(hlslpp::length(focus - flood->publishedFocus)) < 8.0;
         flood->republished = !still;
         if (!still && flood->drawn) {
@@ -2615,6 +2665,16 @@ int32_t lf_cms_flood_poll(LFCmsFlood* flood, char* error, size_t error_capacity)
     std::lock_guard lock(flood->viewMutex);
     if (flood->nextView) flood->view = std::move(*flood->nextView);
     flood->nextView.reset();
+  }
+  flood->sharedTiles.clear(), flood->sharedBytes.clear();
+  flood->sharedLast = flood->sharedRound;
+  if (!flood->sharedRound.empty()) {
+    for (const auto& [name, tile] : flood->share.tiles()) {
+      flood->sharedBytes.push_back(tile.bytes);
+      flood->sharedTiles.push_back({name, {float(tile.centre.x), float(tile.centre.y), float(tile.centre.z)}, tile.version, nullptr, 0, tile.said.there != 0});
+    }
+    for (size_t i = 0; i < flood->sharedTiles.size(); ++i)
+      flood->sharedTiles[i].bytes = flood->sharedBytes[i].data(), flood->sharedTiles[i].size = uint32_t(flood->sharedBytes[i].size());
   }
   if (!flood->failure.empty()) {
     writeError(error, error_capacity, flood->failure.c_str());

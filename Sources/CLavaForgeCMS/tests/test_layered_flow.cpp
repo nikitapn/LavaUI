@@ -5,6 +5,7 @@
 
 #include "voxel/cms/gpu_layered_flow.hpp"
 #include "voxel/cms/layered_flow.hpp"
+#include "voxel/cms/water_tiles.hpp"
 #include "voxel/cms/water_view.hpp"
 #include "voxel/sdf.hpp"
 
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <random>
 #include <vector>
 
 using namespace cms;
@@ -106,6 +108,98 @@ TEST_F(CmsLayeredFlow, ViewAnswersAfterTheFlowMovedOnCpuAndGpu) {
     EXPECT_EQ(near->at(wet)->surface, before);
     const auto all = WaterView::all(flow);
     EXPECT_NEAR(all->at(vec3(36.5f, 1, 8.5f))->surface, 3.2, 0.8) << "it spread";
+  }
+}
+
+// The same water elsewhere: a flood that only shows the tiles it is given.
+TEST_F(CmsLayeredFlow, TilesShowTheSameWaterElsewhereOnCpuAndGpu) {
+  for (const bool onGpu : {false, true}) {
+    LayeredFlow::Settings s;
+    s.scanMinY = -2.0;
+    s.scanMaxY = 30.0;
+    const auto ground = carveOpen({{vec3(-32, 0, -32), vec3(64, 20, 32)}});
+    std::unique_ptr<GpuLayeredFlow> other;
+    LayeredFlow flow(ground, s), copy(ground, s);
+    if (onGpu) flow.useGpu(&gpu()), other = std::make_unique<GpuLayeredFlow>(test::headless().ctx), copy.useGpu(other.get());
+    WaterShare share;
+    WaterShown shown;
+    HashMap<u64, u64> told;
+    const vec3 eye(8, 1, 8);
+    size_t sent = 0, most = 0;
+    const auto carry = [&] {
+      share.copy(flow, std::span(&eye, 1), 100);
+      size_t bytes = 0;
+      for (const auto& [name, tile] : share.tiles()) {
+        if (std::exchange(told[name], tile.version) == tile.version) continue;
+        const auto water = TileWater::unpacked(tile.bytes);
+        ASSERT_TRUE(water);
+        ASSERT_LE(tile.bytes.size(), TileWater::kMostBytes);
+        bytes += tile.bytes.size(), most = std::max(most, tile.bytes.size());
+        shown.put(*tileOf(name, s), *water);
+      }
+      sent = bytes;
+      for (int i = 0; i < 40 && shown.advance(copy); ++i) {}
+    };
+    const auto same = [&](float within) {
+      const auto a = WaterView::all(flow), b = WaterView::all(copy);
+      for (float z = -31.5f; z < 32; z += 1)
+        for (float x = -31.5f; x < 64; x += 1) {
+          const auto p = a->at(vec3(x, 0.02f, z)), q = b->at(vec3(x, 0.02f, z));
+          const float here = p ? p->surface - p->floor : 0, there = q ? q->surface - q->floor : 0;
+          ASSERT_NEAR(here, there, within) << onGpu << " " << x << " " << z;
+        }
+    };
+    flow.fillBox({0, 0, 0}, {16, 4, 16});
+    flow.advance(10);
+    carry();
+    EXPECT_GT(most, 200u);
+    same(0.05f);
+    const auto p = WaterView::all(flow)->at(vec3(17.5f, 0.1f, 8.5f)), q = WaterView::all(copy)->at(vec3(17.5f, 0.1f, 8.5f));
+    ASSERT_TRUE(p && q);
+    EXPECT_NEAR(float(p->velocity.x), float(q->velocity.x), 1.5f) << "and runs the same way";
+    flow.advance(4000);
+    carry();
+    same(0.02f);
+    // At rest there is nothing to say.
+    flow.advance(100);
+    carry();
+    EXPECT_LT(sent, 400u);
+    // It is let out, all of it, and that is said as well.
+    std::vector<vec3> everywhere;
+    for (float z = -31.5f; z < 32; z += 1)
+      for (float x = -31.5f; x < 64; x += 1) everywhere.push_back(vec3(x, 0.02f, z));
+    flow.drainAt(everywhere);
+    carry();
+    same(0.011f);
+    EXPECT_FALSE(copy.hasAnyWater());
+  }
+}
+
+TEST(CmsTileWater, AnythingFitsAndNonsenseIsRefused) {
+  std::mt19937 dice(3);
+  std::uniform_real_distribution<float> depth(0, 40);
+  TileWater rough;
+  rough.there = 15;
+  for (auto& sheet : rough.sheets) {
+    for (float& d : sheet.depth) d = depth(dice);
+    for (i8& v : sheet.vx) v = i8(dice());
+  }
+  const auto bytes = rough.packed();
+  EXPECT_LE(bytes.size(), TileWater::kMostBytes);
+  ASSERT_TRUE(TileWater::unpacked(bytes));
+  TileWater calm;
+  calm.there = 1;
+  calm.sheets[0].depth.fill(2.0f);
+  EXPECT_LT(calm.packed().size(), 45u);
+  EXPECT_EQ(TileWater::unpacked(calm.packed())->sheets[0].depth[77], 2.0f);
+  EXPECT_EQ(TileWater{}.packed().size(), 2u);
+  for (int i = 0; i < 20000; ++i) {
+    auto spoilt = i % 2 ? bytes : calm.packed();
+    for (u32 k = dice() % 4 + 1; k; --k) spoilt[dice() % spoilt.size()] = u8(dice());
+    if (i % 3 == 0) spoilt.resize(dice() % spoilt.size());
+    if (const auto w = TileWater::unpacked(spoilt))
+      for (const auto& sheet : w->sheets)
+        for (const float d : sheet.depth) ASSERT_TRUE(d >= 0 && d < 2e6f);
   }
 }
 

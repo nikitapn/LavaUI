@@ -120,7 +120,7 @@ final class WalkerTests: XCTestCase {
             for k in 0..<Int(seconds * 60) {
                 var input = LFWalkerInput(up: f(up), wish: f(wish), jump: jump && k == 0 ? 1 : 0,
                                           depth: Float((water ?? -1e6) - at.y), flow: f(along * current),
-                                          rise: rise ? 1 : 0, sink: sink ? 1 : 0, gravity: Float(gravity))
+                                          rise: rise ? 1 : 0, sink: sink ? 1 : 0, gravity: Float(gravity), ghost: 0)
                 lf_walker_step(physics, &walker, &input, 1 / 60)
                 if !loose.isEmpty { step() }
             }

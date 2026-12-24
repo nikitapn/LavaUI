@@ -1,0 +1,282 @@
+#pragma once
+// How things of a world are written down to be sent. One description of each,
+// `io`, both writes and reads it. What is read came from somebody else: it is
+// never more than there are bytes for, and `good` says whether it made sense.
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <string>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+#include "forge/simulation.hpp"
+
+namespace forge::net {
+
+static_assert(std::endian::native == std::endian::little);
+
+using Bytes = std::vector<uint8_t>;
+
+class Writer {
+ public:
+  static constexpr bool kReads = false;
+  Bytes bytes;
+
+  void raw(const void* from, size_t n) {
+    const auto* p = static_cast<const uint8_t*>(from);
+    bytes.insert(bytes.end(), p, p + n);
+  }
+  void whole(uint64_t v) {
+    for (; v >= 128; v >>= 7) bytes.push_back(uint8_t(v) | 128);
+    bytes.push_back(uint8_t(v));
+  }
+};
+
+class Reader {
+ public:
+  static constexpr bool kReads = true;
+  bool good = true;
+
+  explicit Reader(std::span<const uint8_t> from) : left_(from) {}
+  size_t left() const { return left_.size(); }
+  /// All of it was read, and it made sense.
+  bool done() const { return good && left_.empty(); }
+
+  void raw(void* to, size_t n) {
+    if (n > left_.size()) return fail(to, n);
+    if (n) std::memcpy(to, left_.data(), n);  // nothing may be nowhere
+    left_ = left_.subspan(n);
+  }
+  uint64_t whole() {
+    uint64_t v = 0;
+    for (int shift = 0; shift < 64; shift += 7) {
+      uint8_t b = 0;
+      raw(&b, 1);
+      v |= uint64_t(b & 127) << shift;
+      if (!(b & 128)) return v;
+    }
+    good = false;
+    return 0;
+  }
+  void fail(void* to = nullptr, size_t n = 0) {
+    good = false;
+    left_ = {};
+    if (n) std::memset(to, 0, n);
+  }
+
+ private:
+  std::span<const uint8_t> left_;
+};
+
+template <class A, class T>
+  requires(std::is_floating_point_v<T>)
+void io(A& a, T& v) {
+  a.raw(&v, sizeof v);
+  if constexpr (A::kReads)
+    if (!std::isfinite(v)) v = 0, a.good = false;
+}
+template <class A>
+void io(A& a, uint8_t& v) { a.raw(&v, 1); }
+template <class A>
+void io(A& a, bool& v) {
+  uint8_t b = v;
+  io(a, b);
+  v = b != 0;
+}
+/// Small ones are short.
+template <class A, class T>
+  requires(std::is_integral_v<T> && std::is_unsigned_v<T> && sizeof(T) > 1)
+void io(A& a, T& v) {
+  if constexpr (A::kReads) {
+    const uint64_t read = a.whole();
+    v = T(read);
+    if (v != read) a.good = false;
+  } else {
+    a.whole(v);
+  }
+}
+template <class A, class T>
+  requires(std::is_integral_v<T> && std::is_signed_v<T>)
+void io(A& a, T& v) {
+  uint64_t zigzag = (uint64_t(int64_t(v)) << 1) ^ uint64_t(int64_t(v) >> 63);
+  io(a, zigzag);
+  if constexpr (A::kReads) v = T(int64_t(zigzag >> 1) ^ -int64_t(zigzag & 1));
+}
+template <class A, class T>
+  requires(std::is_enum_v<T>)
+void io(A& a, T& v) {
+  auto n = std::underlying_type_t<T>(v);
+  io(a, n);
+  v = T(n);
+}
+
+template <class A>
+void io(A& a, Vec3& v) { io(a, v.x), io(a, v.y), io(a, v.z); }
+template <class A>
+void io(A& a, DVec3& v) { io(a, v.x), io(a, v.y), io(a, v.z); }
+template <class A>
+void io(A& a, Quat& q) { io(a, q.x), io(a, q.y), io(a, q.z), io(a, q.w); }
+template <class A>
+void io(A& a, Pose& p) { io(a, p.at), io(a, p.turn); }
+template <class A>
+void io(A& a, EntityId& id) { io(a, id.index), io(a, id.generation); }
+
+/// How many of something that takes a byte or more each.
+template <class A>
+size_t count(A& a, size_t n) {
+  uint64_t all = n;
+  io(a, all);
+  if constexpr (A::kReads)
+    if (all > a.left()) a.fail(), all = 0;
+  return size_t(all);
+}
+template <class A>
+void io(A& a, std::string& s) {
+  const size_t n = count(a, s.size());
+  if constexpr (A::kReads) s.resize(n);
+  a.raw(s.data(), n);
+}
+template <class A>
+void io(A& a, Bytes& b) {
+  const size_t n = count(a, b.size());
+  if constexpr (A::kReads) b.resize(n);
+  a.raw(b.data(), n);
+}
+template <class A, class T>
+void io(A& a, std::vector<T>& v) {
+  const size_t n = count(a, v.size());
+  if constexpr (A::kReads) {
+    v.clear();
+    for (size_t i = 0; i < n && a.good; ++i) io(a, v.emplace_back());
+  } else {
+    for (T& each : v) io(a, each);
+  }
+}
+template <class A, class T>
+void io(A& a, std::optional<T>& v) {
+  bool has = v.has_value();
+  io(a, has);
+  if constexpr (A::kReads) has ? void(v.emplace()) : v.reset();
+  if (v) io(a, *v);
+}
+template <class A, class... T>
+void io(A& a, std::variant<T...>& v) {
+  uint8_t kind = uint8_t(v.index());
+  io(a, kind);
+  if constexpr (A::kReads) {
+    size_t i = 0;
+    if (!((i++ == kind ? (v.template emplace<T>(), true) : false) || ...)) return a.fail();
+  }
+  std::visit([&](auto& of) { io(a, of); }, v);
+}
+
+// MARK: Rounded, for what is sent all the time
+
+/// To a millimetre.
+template <class A>
+void near(A& a, DVec3& v) {
+  const auto one = [&a](double& x) {
+    int64_t mm = std::isfinite(x) && std::abs(x) < 1e14 ? std::llround(x * 1000) : 0;
+    io(a, mm);
+    x = double(mm) / 1000;
+  };
+  one(v.x), one(v.y), one(v.z);
+}
+/// Each part to a 32767th of `most`, and no more than that.
+template <class A>
+void within(A& a, float& v, float most) {
+  int16_t n = int16_t(std::lround(std::clamp(std::isfinite(v) ? v / most : 0.0f, -1.0f, 1.0f) * 32767));
+  a.raw(&n, 2);
+  v = float(n) / 32767 * most;
+}
+template <class A>
+void within(A& a, Vec3& v, float most) { within(a, v.x, most), within(a, v.y, most), within(a, v.z, most); }
+/// Directions and turns have a length of one.
+template <class A>
+void unit(A& a, Vec3& v) {
+  within(a, v, 1);
+  const float n = length(v);
+  v = n > 0.1f ? v / n : Vec3{0, 0, 1};
+}
+template <class A>
+void unit(A& a, Quat& q) {
+  within(a, q.x, 1), within(a, q.y, 1), within(a, q.z, 1), within(a, q.w, 1);
+  const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  q = n > 0.1f ? Quat{q.x / n, q.y / n, q.z / n, q.w / n} : Quat{};
+}
+
+/// Faster than anything here goes, m/s, and spins, rad/s.
+constexpr float kFastest = 200, kSpins = 60;
+
+template <class A>
+void io(A& a, LooseState& s) {
+  io(a, s.asleep);
+  near(a, s.pose.at), unit(a, s.pose.turn);
+  if (s.asleep) s.velocity = s.spin = {};
+  else within(a, s.velocity, kFastest), within(a, s.spin, kSpins);
+}
+template <class A>
+void io(A& a, PlayerState& s) {
+  uint8_t flags = uint8_t(s.onGround | s.swimming << 1 | (s.holding ? 4 : 0) | (s.standing ? 8 : 0));
+  io(a, flags);
+  s.onGround = flags & 1, s.swimming = flags & 2;
+  near(a, s.at), within(a, s.velocity, kFastest), unit(a, s.up), unit(a, s.heading), within(a, s.pitch, 2);
+  flags & 4 ? io(a, s.holding) : void(s.holding = {});
+  flags & 8 ? io(a, s.standing) : void(s.standing = {});
+}
+template <class A>
+void io(A& a, MachineState& s) { io(a, s.on), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts); }
+
+/// As it is, to the last bit: whoever guesses ahead goes on from it.
+template <class A>
+void io(A& a, Gait& g) {
+  uint8_t flags = uint8_t(g.onGround | g.swimming << 1 | (g.standing ? 4 : 0) | g.wet << 3);
+  io(a, flags);
+  g.onGround = flags & 1, g.swimming = flags & 2, g.wet = flags & 8;
+  io(a, g.at), io(a, g.velocity), io(a, g.spring), io(a, g.climb);
+  if (flags & 4) io(a, g.standing), io(a, g.carried);
+  if (g.wet) io(a, g.over), io(a, g.flow);
+}
+/// Rounded: a client that guesses ahead has to guess with what was sent.
+template <class A>
+void io(A& a, Input& i) { io(a, i.keys), unit(a, i.heading), within(a, i.pitch, 2); }
+
+// MARK: What there is
+
+template <class A>
+void io(A& a, Cut& c) { io(a, c.at), io(a, c.radius), io(a, c.add); }
+template <class A>
+void io(A&, PersonSpec&) {}
+template <class A>
+void io(A& a, LooseSpec& s) { io(a, s.pose), io(a, s.hull), io(a, s.density), io(a, s.friction), io(a, s.awake); }
+template <class A>
+void io(A& a, MeshSpec& s) { io(a, s.vertices), io(a, s.indices), io(a, s.pose); }
+template <class A>
+void io(A& a, BlocksSpec::Block& b) { io(a, b.middle), io(a, b.half), io(a, b.stopsWater); }
+template <class A>
+void io(A& a, BlocksSpec& s) { io(a, s.pose), io(a, s.blocks), io(a, s.construct); }
+template <class A>
+void io(A& a, TurbineSpec& s) { io(a, s.pose), io(a, s.size), io(a, s.bore), io(a, s.height), io(a, s.volts), io(a, s.maxWatts), io(a, s.efficiency); }
+template <class A>
+void io(A& a, LampSpec& s) { io(a, s.at), io(a, s.volts), io(a, s.watts); }
+template <class A>
+void io(A& a, PoleSpec& s) { io(a, s.at); }
+template <class A>
+void io(A& a, TransformerSpec& s) { io(a, s.at), io(a, s.low), io(a, s.high), io(a, s.ohms), io(a, s.ironWatts); }
+template <class A>
+void io(A& a, CableSpec& s) { io(a, s.a), io(a, s.b), io(a, s.metres), io(a, s.aSide), io(a, s.bSide), io(a, s.from), io(a, s.to); }
+template <class A>
+void io(A& a, SpringSpec& s) { io(a, s.at), io(a, s.flow); }
+
+template <class A>
+void io(A& a, Lift& l) { io(a, l.thing); }
+template <class A>
+void io(A& a, LetGo& l) { io(a, l.throwing); }
+template <class A>
+void io(A& a, Switch& s) { io(a, s.machine), io(a, s.on); }
+
+}  // namespace forge::net

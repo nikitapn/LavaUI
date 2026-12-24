@@ -280,5 +280,107 @@ class OnFlatGround(unittest.TestCase):
         self.assertLess(e("get_scene")["tick"], 30)
 
 
+SERVER = pathlib.Path(ENGINE).with_name("LavaForgeServer")
+
+
+@unittest.skipUnless(SERVER.exists(), "there is no server")
+class InOneWorld(unittest.TestCase):
+    """Two engines and a server, as three machines would have it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        here = pathlib.Path(cls.folder.name)
+        maker = Engine()
+        try:
+            scene = here / "scene.json"
+            scene.write_text(json.dumps({"version": 1, "nodes": [{
+                "id": 1, "parent": -1, "name": "Ground",
+                "voxel": {"brickDepth": 13, "extent": 16384, "seed": 9,
+                          "procedural": str(ROOT / "Examples/ForgeWater/Flat.procedural")}}]}))
+            maker("load_scene", path=str(scene))
+            maker("dig", at=[6, 0, 6], radius=2)
+            # Beside where they come in, and seen from there.
+            maker("crate", at=[0, 1, 3])
+            time.sleep(1.5)
+            maker("save_world", path=str(here / "world"))
+        finally:
+            maker.stop()
+        with socket.socket(type=socket.SOCK_DGRAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        cls.invitation = here / "ours.invite"
+        cls.log = tempfile.TemporaryFile("w+")
+        cls.server = subprocess.Popen([SERVER, "--world", here / "world", "--port", str(port), "--keys", here / "keys",
+                                       "--invitation", cls.invitation], stderr=cls.log)
+        for _ in range(400):
+            if cls.invitation.exists():
+                break
+            if cls.server.poll() is not None:
+                cls.log.seek(0)
+                raise RuntimeError("the server did not start:\n" + cls.log.read())
+            time.sleep(0.05)
+        cls.a, cls.b = Engine(), Engine()
+
+    @classmethod
+    def tearDownClass(cls):
+        codes = [e.stop() for e in (cls.a, cls.b)]
+        if cls.server.poll() is None:
+            cls.server.terminate()
+        codes.append(cls.server.wait(20))
+        cls.folder.cleanup()
+        assert codes == [0, 0, 0], codes
+
+    def test_two_of_them(self):
+        a, b = self.a, self.b
+        # A failed load must return the reason intact and leave the engine
+        # able to join the same server with its usual content folders.
+        with self.assertRaisesRegex(RuntimeError, r"Flat\.procedural"):
+            a("connect", path=str(self.invitation), content=[])
+        for engine in (a, b):
+            engine("connect", path=str(self.invitation))
+        time.sleep(1)
+        me, other = a("get_scene"), b("get_scene")
+        self.assertNotEqual(me["player"], other["player"])
+        self.assertEqual({p["id"] for p in me["players"]}, {me["player"], other["player"]})
+        thing = a("things", kind="loose")["things"][0]
+        self.assertEqual(b("things", kind="loose")["things"][0]["id"], thing["id"])
+
+        # One of them steps aside and looks at the other, who takes the crate.
+        a("steer", player=me["player"], heading=[1, 0, 0], keys=["forward"])
+        time.sleep(2)
+        a("steer", player=me["player"], heading=[-1, 0, 0.3])
+        b("act", player=other["player"], action="lift", thing=thing["id"])
+        with self.assertRaisesRegex(RuntimeError, "act"):
+            a("act", player=me["player"], action="lift", thing=thing["id"])
+        time.sleep(1)
+        seen = {p["id"]: p for p in a("get_scene")["players"]}
+        self.assertEqual(seen[other["player"]]["holding"], thing["id"])
+        self.assertGreater(seen[me["player"]]["at"][0], 2)
+        for p in b("get_scene")["players"]:
+            self.assertLess(math.dist(p["at"], seen[p["id"]]["at"]), 0.02)
+        a("set_orbit_camera", look_from=[4, 2.2, -1], target=[0, 1, 0.5])
+        picture = a.picture()
+        self.assertGreater(count(picture, orange), 200)
+        # The world is not theirs.
+        for no in ({"cmd": "dig", "at": [0, 0, 0], "radius": 1}, {"cmd": "set_paused", "paused": True}, {"cmd": "crate", "at": [0, 3, 0]}):
+            self.assertFalse(a.lines(no)[0]["ok"], no)
+        self.assertLess(a("get_scene")["server"]["worst_correction"], 0.3)
+
+        # Who goes is seen to go, and drops what they had.
+        b("close")
+        time.sleep(1)
+        after = a("get_scene")
+        self.assertEqual([p["id"] for p in after["players"]], [me["player"]])
+        self.assertIsNone(b("ping").get("tick"))
+
+        # And the server goes.
+        self.server.terminate()
+        time.sleep(2)
+        self.assertIsNone(a("ping").get("tick"))
+        with self.assertRaisesRegex(RuntimeError, "invitation"):
+            a("connect", path=str(self.invitation))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

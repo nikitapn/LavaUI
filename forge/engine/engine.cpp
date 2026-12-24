@@ -59,6 +59,7 @@ std::optional<Camera> cameraOf(const std::filesystem::path& scene) {
 
 Engine::~Engine() {
   if (opening_.valid()) opening_.wait();
+  if (coming_.valid()) coming_.wait();
   if (view_) {
     std::string ignored;
     view_->show(nullptr, {}, ignored);
@@ -113,7 +114,7 @@ std::optional<uint32_t> Engine::freeSlot() const {
 
 void Engine::begin(std::function<Opened()> open, Done done) {
   if (!view_) throw std::runtime_error("The renderer has not started.");
-  if (opening_.valid()) throw std::runtime_error("Another world is being opened.");
+  if (opening()) throw std::runtime_error("Another world is being opened.");
   opening_ = std::async(std::launch::async, std::move(open));
   opened_ = std::move(done);
 }
@@ -141,13 +142,17 @@ void Engine::openSave(const std::filesystem::path& folder, Done done) {
 }
 
 void Engine::close() {
+  // Whoever was on the way elsewhere stays here.
+  if (coming_.valid()) coming_.wait(), coming_ = {};
+  joining_.reset();
+  if (opened_ && !opening_.valid()) std::exchange(opened_, {})("the world was closed");
   setAiming(false);
   me_ = followed_ = aimedThing_ = {};
   steered_.clear(), requests_.clear(), waiting_.clear();
   for (const Done& done : std::exchange(saved_, {})) done("the world was closed");
   std::string ignored;
   if (view_) view_->show(nullptr, {}, ignored);
-  world_.reset();
+  world_.reset(), remote_.reset();
   name_.clear(), path_.clear(), skipped_.clear();
   owed_ = 0;
 }
@@ -172,31 +177,81 @@ void Engine::adopt(Opened opened) {
 }
 
 void Engine::save(const std::filesystem::path& folder, Done done) {
-  if (!world_) throw std::runtime_error("There is no world to save.");
-  world_->save(folder);
+  own().save(folder);
   saved_.push_back(std::move(done));
+}
+
+// MARK: Others' worlds
+
+/// Of a world that runs elsewhere this decides nothing.
+Simulation& Engine::own() {
+  if (remote_) throw std::runtime_error("This world runs on a server, which decides about that.");
+  if (!world_) throw std::runtime_error("There is no world open.");
+  return *world_;
+}
+
+void Engine::connect(const std::filesystem::path& invitation, const std::string& name, std::vector<std::filesystem::path> content, Done done) {
+  if (!view_) throw std::runtime_error("The renderer has not started.");
+  if (!road_) throw std::runtime_error("This engine cannot go anywhere.");
+  if (opening()) throw std::runtime_error("Another world is being opened.");
+  there_ = invitation.stem().string(), as_ = name, content_ = std::move(content);
+  opened_ = std::move(done);
+  coming_ = std::async(std::launch::async, road_, invitation);
+}
+
+/// A step on the way into it.
+void Engine::goThere() {
+  // The reason can belong to the Remote we are about to destroy.
+  const auto fail = [this](std::string why) {
+    joining_.reset();
+    std::exchange(opened_, {})(why);
+  };
+  if (coming_.valid()) {
+    if (coming_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    try {
+      joining_ = std::make_unique<net::Remote>(coming_.get(), as_, std::move(content_), view_->compute());
+    } catch (const std::exception& wrong) {
+      return fail(wrong.what());
+    }
+  }
+  if (!joining_) return;
+  joining_->step({});
+  if (joining_->stage() == net::Remote::Stage::Over) return fail(joining_->failure());
+  const auto here = joining_->you() ? joining_->player(joining_->you()) : std::nullopt;
+  if (!here) return;
+  const Done done = std::exchange(opened_, {});
+  auto there = std::move(joining_);
+  close();
+  remote_ = std::move(there);
+  paused_ = false, name_ = there_;
+  me_ = followed_ = remote_->you(), distance_ = room_ = 4;
+  steered_[me_] = {.input = {.keys = keys_, .heading = here->heading, .pitch = -0.2f}};
+  camera_.follow(here->at + DVec3(here->up * kHead), here->heading, here->up, 4);
+  std::string error;
+  if (!view_->show(remote_.get(), camera_.eye(), error) && display_) display_->notice("The ground cannot be drawn: " + error);
+  if (display_) display_->sceneChanged();
+  done("");
 }
 
 // MARK: Players
 
 EntityId Engine::join(DVec3 at, Vec3 heading) {
-  if (!world_) throw std::runtime_error("There is no world to be in.");
-  const EntityId id = world_->join(at, heading);
+  const EntityId id = own().join(at, heading);
   steered_[id].input.heading = along(heading, upAt(at));
   return id;
 }
 
 EntityId Engine::crate(DVec3 at, float size, float density) {
-  if (!world_) throw std::runtime_error("There is no world to put it in.");
+  Simulation& world = own();
   if (!(size > 0.05f && size <= 10 && density > 0 && density < 20000)) throw std::runtime_error("There is no such crate.");
   LooseSpec spec = LooseSpec::box({size, size, size}, density, at);
   const Vec3 up = upAt(at), side = along({1, 0, 0}, up);
   spec.pose.turn = fromAxes(side, up, cross(side, up));
-  return world_->addLoose(spec);
+  return world.addLoose(spec);
 }
 
 void Engine::leave(EntityId player) {
-  if (!world_ || !world_->player(player)) throw std::runtime_error("There is no such player.");
+  if (!own().player(player)) throw std::runtime_error("There is no such player.");
   world_->remove(player);
   steered_.erase(player);
   if (followed_ == player) followed_ = {};
@@ -217,8 +272,9 @@ void Engine::steer(EntityId player, Input input) {
 void Engine::ask(EntityId player, const Action& action, std::function<void(const Result&)> then) {
   const auto it = steered_.find(player);
   if (it == steered_.end()) throw std::runtime_error("There is no such player.");
-  const uint32_t id = ++it->second.requests;
-  requests_.push_back({player, id, action});
+  uint32_t id;
+  if (remote_) id = remote_->ask(action);
+  else id = ++it->second.requests, requests_.push_back({player, id, action});
   if (then) waiting_[{player, id}] = std::move(then);
 }
 
@@ -226,6 +282,21 @@ void Engine::ask(EntityId player, const Action& action, std::function<void(const
 
 void Engine::step() {
   const auto began = std::chrono::steady_clock::now();
+  if (remote_) {
+    Input& input = steered_[remote_->you()].input;
+    if (const auto state = remote_->player(remote_->you())) input.heading = along(input.heading, state->up);
+    const Changes& changes = remote_->step(input);
+    if (remote_->stage() == net::Remote::Stage::Over) {
+      const std::string why = remote_->failure();
+      close();
+      if (display_) display_->notice("You are no longer in that world. " + why), display_->sceneChanged();
+      return;
+    }
+    view_->apply(changes);
+    answer(changes);
+    slowTick_ = std::max(slowTick_, since(began));
+    return;
+  }
   for (auto& [player, steered] : steered_) {
     const auto state = world_->player(player);
     if (!state) continue;
@@ -237,12 +308,7 @@ void Engine::step() {
   const std::vector<Request> requests = std::exchange(requests_, {});
   const Changes& changes = world_->step(requests);
   view_->apply(changes);
-  for (const Result& r : changes.results)
-    if (const auto it = waiting_.find({r.player, r.request}); it != waiting_.end()) {
-      const auto then = std::move(it->second);
-      waiting_.erase(it);
-      then(r);
-    }
+  answer(changes);
   for (const std::string& error : changes.saves)
     if (!saved_.empty()) {
       const Done done = std::move(saved_.front());
@@ -253,8 +319,17 @@ void Engine::step() {
   slowTick_ = std::max(slowTick_, since(began));
 }
 
+void Engine::answer(const Changes& changes) {
+  for (const Result& r : changes.results)
+    if (const auto it = waiting_.find({r.player, r.request}); it != waiting_.end()) {
+      const auto then = std::move(it->second);
+      waiting_.erase(it);
+      then(r);
+    }
+}
+
 void Engine::tick(uint32_t count) {
-  if (!world_) throw std::runtime_error("There is no world.");
+  own();
   if (!paused_) throw std::runtime_error("The world has to be paused to go on by single ticks.");
   for (uint32_t i = 0; i < count; ++i) {
     step();
@@ -263,6 +338,7 @@ void Engine::tick(uint32_t count) {
 }
 
 void Engine::setPaused(bool paused) {
+  if (paused && remote_) throw std::runtime_error("Others are in this world: it does not stop.");
   paused_ = paused, owed_ = 0;
   if (display_) display_->sceneChanged();
 }
@@ -270,11 +346,14 @@ void Engine::setPaused(bool paused) {
 void Engine::frame(double delta) {
   const auto began = std::chrono::steady_clock::now();
   if (opening_.valid() && opening_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) adopt(opening_.get());
-  if (world_ && !paused_) {
+  if (coming_.valid() || joining_) goThere();
+  if (shown() && !paused_) {
     // On a display of about that rate every frame has one tick, not now and
     // then none or two.
-    owed_ += std::abs(delta - kTick) < 0.15 * kTick ? kTick : std::min(delta, kMostTicks * kTick);
-    for (int i = 0; i < kMostTicks && owed_ > kTick - 1e-9; ++i) {
+    const double passed = std::abs(delta - kTick) < 0.15 * kTick ? kTick : std::min(delta, kMostTicks * kTick);
+    // In step with a server: a little faster or slower than time goes here.
+    owed_ += passed * (remote_ ? remote_->pace() : 1);
+    for (int i = 0; i < kMostTicks && owed_ > kTick - 1e-9 && shown(); ++i) {
       step();
       owed_ = std::max(0.0, owed_ - kTick);
     }
@@ -289,11 +368,20 @@ void Engine::frame(double delta) {
 // MARK: The camera
 
 Vec3 Engine::upAt(DVec3 at) const {
-  return world_ && world_->settings().planetRadius > 0 && length(at) > 1 ? Vec3(normalized(at)) : Vec3{0, 1, 0};
+  const Shown* world = remote_ ? static_cast<const Shown*>(remote_.get()) : world_.get();
+  return world && world->settings().planetRadius > 0 && length(at) > 1 ? Vec3(normalized(at)) : Vec3{0, 1, 0};
 }
 
 void Engine::setWalking(bool active) {
   if (active == walking()) return;
+  if (remote_) {
+    // One stays in it, and only looks round.
+    steered_[remote_->you()].input.keys = active ? keys_ : uint16_t(0);
+    me_ = followed_ = active ? remote_->you() : EntityId{};
+    if (!active) setAiming(false);
+    if (display_) display_->sceneChanged();
+    return;
+  }
   if (!active) return leave(me_);
   if (!world_) throw std::runtime_error("There is no world to walk in.");
   // On what the camera looks at: the ground, or what is built before it.
@@ -309,13 +397,13 @@ void Engine::setWalking(bool active) {
 }
 
 void Engine::follow(EntityId player, float distance) {
-  if (player && (!world_ || !world_->player(player))) throw std::runtime_error("There is no such player.");
+  if (player && (!shown() || !shown()->player(player))) throw std::runtime_error("There is no such player.");
   followed_ = player, distance_ = room_ = std::max(distance, 0.0f);
 }
 
 void Engine::turn(float dx, float dy) {
   Input& input = steered_[me_].input;
-  const auto state = world_->player(me_);
+  const auto state = shown()->player(me_);
   if (!state) return;
   // Slower than a drag, which has only the width of the picture.
   const float by = aiming_ ? 0.003f : 0.0055f;
@@ -347,7 +435,7 @@ void Engine::zoom(float notches) {
     distance_ = std::min(notches > 0 && next < 1 ? 0.05f : std::max(next, notches < 0 ? 1.0f : 0.05f), 20.0f);
     return;
   }
-  camera_.zoom(notches, world_ && world_->settings().planetRadius > 0 ? 131072.0f : 2500.0f);
+  camera_.zoom(notches, shown() && shown()->settings().planetRadius > 0 ? 131072.0f : 2500.0f);
 }
 void Engine::lookAt(DVec3 target, float distance) {
   if (me_) setWalking(false);
@@ -356,7 +444,8 @@ void Engine::lookAt(DVec3 target, float distance) {
 }
 
 void Engine::moveCamera(float seconds) {
-  const auto state = world_ && followed_ ? world_->player(followed_) : std::nullopt;
+  Shown* const world = shown();
+  const auto state = world && followed_ ? world->player(followed_) : std::nullopt;
   if (!state) {
     followed_ = {};
     if (!keys_ || me_) return;
@@ -367,15 +456,17 @@ void Engine::moveCamera(float seconds) {
     return;
   }
   // Where they look is not a tick behind the mouse.
-  const Input& input = steered_[followed_].input;
-  const Vec3 up = state->up, heading = along(input.heading, up);
-  const Vec3 way = normalized(heading * std::cos(input.pitch) + up * std::sin(input.pitch));
+  const auto steered = steered_.find(followed_);
+  const bool ours = steered != steered_.end();
+  const Vec3 up = state->up, heading = along(ours ? steered->second.input.heading : state->heading, up);
+  const float pitch = ours ? steered->second.input.pitch : state->pitch;
+  const Vec3 way = normalized(heading * std::cos(pitch) + up * std::sin(pitch));
   const DVec3 head = view_->feetOf(followed_, paused_ ? 1 : float(owed_ / kTick)) + DVec3(up * kHead);
   constexpr float kGap = 0.25f;
   const Vec3 right = normalized(cross(way, up));
   const float aside = 0.5f * std::min(room_ / 1.5f, 1.0f);
   const auto reach = [&](DVec3 from, Vec3 direction, float far) {
-    return std::max(0.0f, world_->cast(from, direction * (far + kGap)).far * (far + kGap) - kGap);
+    return std::max(0.0f, world->cast(from, direction * (far + kGap)).far * (far + kGap) - kGap);
   };
   const DVec3 past = aside > 0 ? head + DVec3(right * reach(head, right, aside)) : head;
   const float free = std::max(0.05f, reach(past, way * -1.0f, distance_));
@@ -394,7 +485,8 @@ void Engine::setAiming(bool aiming) {
 
 void Engine::aim() {
   if (!aiming_) return;
-  const auto state = world_->player(me_);
+  Shown* const world = shown();
+  const auto state = world->player(me_);
   uint8_t at = 0;
   aimedThing_ = {};
   if (state->holding) {
@@ -402,15 +494,15 @@ void Engine::aim() {
   } else {
     const DVec3 eye = camera_.eye(), head = state->at + DVec3(state->up * kHead);
     const Vec3 ray = camera_.forward() * (room_ + kArms);
-    const auto hit = world_->cast(eye, ray);
+    const auto hit = world->cast(eye, ray);
     const DVec3 point = eye + DVec3(ray * hit.far);
     if (hit.loose && length(point - head) < kArms) {
       at = 4, aimedThing_ = hit.loose;
     } else if (hit.far < 1) {
       // A machine by where it stands: what of it is solid does not say whose.
       double best = 3;
-      for (const EntityId id : world_->machines()) {
-        const auto thing = world_->thing(id);
+      for (const EntityId id : world->machines()) {
+        const auto thing = world->thing(id);
         if (!thing) continue;
         const auto* turbine = std::get_if<TurbineSpec>(&*thing);
         const auto* lamp = std::get_if<LampSpec>(&*thing);
@@ -428,7 +520,7 @@ void Engine::button(uint8_t which, bool pressed) {
   if (aimedAt_ == 3) return ask(me_, LetGo{which == 1});
   if (which != 0 || !aimedThing_) return;
   if (aimedAt_ == 4) return ask(me_, Lift{aimedThing_});
-  if (const auto machine = world_->machine(aimedThing_)) ask(me_, Switch{aimedThing_, !machine->on});
+  if (const auto machine = shown()->machine(aimedThing_)) ask(me_, Switch{aimedThing_, !machine->on});
 }
 
 // MARK: Pictures

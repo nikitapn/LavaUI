@@ -53,6 +53,7 @@ if vulkan_dep.found()
     'voxel/cms/gpu_volume_flow.cpp',
     'voxel/cms/solids.cpp',
     'voxel/cms/layered_flow.cpp',
+    'voxel/cms/water_tiles.cpp',
     'voxel/cms/water_view.cpp',
     'voxel/cms/gpu_layered_flow.cpp',
     'voxel/cms/gpu_mpm_splash.cpp',

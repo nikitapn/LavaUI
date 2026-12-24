@@ -122,6 +122,9 @@ typedef struct LFWalkerInput {
   float    flow[3];     ///< the water's velocity, m/s
   uint32_t rise, sink;  ///< held, for swimming up and down
   float    gravity;     ///< m/s2, against `up`
+  /// Guessed ahead or gone through again: it moves, and neither pushes
+  /// anything nor weighs on it.
+  uint32_t ghost;
 } LFWalkerInput;
 
 /// The tallest step it walks up, its height and half its width, m.

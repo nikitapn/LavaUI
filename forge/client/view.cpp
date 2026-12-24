@@ -71,7 +71,7 @@ void View::clear() {
   world_ = nullptr;
 }
 
-bool View::show(Simulation* world, DVec3 eye, std::string& error) {
+bool View::show(Shown* world, DVec3 eye, std::string& error) {
   clear();
   error.clear();
   if (!(world_ = world)) return true;

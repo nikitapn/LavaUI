@@ -63,6 +63,8 @@ struct Player {
   Walking walk;
   Input input;
   bool jump = false;
+  /// What they stood in at the last step.
+  std::optional<Wet> wet;
   PlayerState told;
   /// The last answers, by request id.
   std::array<Result, 64> answers{};
@@ -108,6 +110,8 @@ struct Simulation::World {
   std::unique_ptr<Ground> ground;
   std::unique_ptr<Water> water;
   bool waterStopped = false;
+  std::vector<DVec3> sharedRound;
+  float sharedReach = 0;
   std::vector<Cut> cuts;
   std::vector<std::pair<DVec3, float>> pours;
   /// Dug or built, and the lakes have not looked at it yet.

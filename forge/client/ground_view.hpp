@@ -18,7 +18,7 @@ class GroundView {
  public:
   /// Of the world as it is now. Null with a reason, or without one when it
   /// has no ground.
-  static std::unique_ptr<GroundView> make(LFRenderer* renderer, const Simulation& world, DVec3 eye, float focal, std::string& error);
+  static std::unique_ptr<GroundView> make(LFRenderer* renderer, const Shown& world, DVec3 eye, float focal, std::string& error);
   ~GroundView();
   GroundView(const GroundView&) = delete;
   GroundView& operator=(const GroundView&) = delete;

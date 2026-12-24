@@ -52,23 +52,6 @@ EntityId Simulation::World::solid(SolidMesh mesh, EntityId as) {
   return enrol(e, as);
 }
 
-namespace {
-/// Boxes as triangles, seen from outside.
-LFPhysicsMesh* meshOf(std::span<const Structure::Block> blocks) {
-  std::vector<Vec3> v;
-  std::vector<uint32_t> indices;
-  static constexpr uint32_t sides[] = {0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4,
-                                       2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6};
-  for (const auto& b : blocks) {
-    for (const uint32_t k : sides) indices.push_back(uint32_t(v.size()) + k);
-    for (int i = 0; i < 8; ++i)
-      v.push_back(b.middle + Vec3{i & 1 ? b.half.x : -b.half.x, i & 2 ? b.half.y : -b.half.y, i & 4 ? b.half.z : -b.half.z});
-  }
-  return v.empty() ? nullptr
-                   : lf_physics_mesh_create(&v[0].x, sizeof(Vec3), uint32_t(v.size()), indices.data(), uint32_t(indices.size()));
-}
-}  // namespace
-
 bool Simulation::World::wall(entt::entity e, const SolidBox& box) {
   const Structure::Block one{{}, Vec3(box.half), true};
   LFPhysicsMesh* mesh = meshOf({&one, 1});
@@ -364,6 +347,16 @@ std::optional<LooseState> Simulation::loose(EntityId id) const {
 std::optional<PlayerState> Simulation::player(EntityId id) const {
   return world_->find<Player>(id) ? std::optional(world_->playerState(world_->directory.find(id))) : std::nullopt;
 }
+std::optional<Gait> Simulation::gait(EntityId id) const {
+  const Player* p = world_->find<Player>(id);
+  if (!p) return std::nullopt;
+  const LFWalker& b = p->walk.body;
+  Gait g{.at = p->walk.at(), .velocity = p->walk.velocity(), .spring = b.spring, .climb = b.climb, .onGround = b.on_ground != 0,
+         .swimming = b.swimming != 0, .standing = {}, .carried = vec(b.carried), .wet = p->wet.has_value(), .over = 0, .flow = {}};
+  if (const uint64_t tag = lf_loose_tag(world_->physics, b.standing)) g.standing = world_->id(untag(tag));
+  if (p->wet) g.over = p->wet->over, g.flow = p->wet->flow;
+  return g;
+}
 std::optional<MachineState> Simulation::machine(EntityId id) const {
   const Machine* machine = world_->find<Machine>(id);
   return machine ? std::optional(machine->state) : std::nullopt;
@@ -443,7 +436,7 @@ void Simulation::lookFrom(DVec3 eye) {
   if (world_->water) world_->water->lookFrom(eye);
 }
 
-Simulation::Hit Simulation::cast(DVec3 origin, Vec3 ray) const {
+Shown::Hit Simulation::cast(DVec3 origin, Vec3 ray) const {
   double from[3];
   float along[3];
   put(from, origin), put(along, ray);
@@ -456,16 +449,23 @@ Simulation::Hit Simulation::cast(DVec3 origin, Vec3 ray) const {
 }
 
 std::optional<DVec3> Simulation::groundAlong(DVec3 origin, Vec3 direction) const {
-  if (!world_->ground) return std::nullopt;
-  float hit[3];
-  const float reach = float(std::max(2048.0, length(origin) + 2 * world_->ground->spec().extent));
-  if (!lf_cms_raycast(world_->ground->volume(), float(origin.x), float(origin.y), float(origin.z), direction.x, direction.y, direction.z,
-                      reach, hit)) return std::nullopt;
-  return DVec3{hit[0], hit[1], hit[2]};
+  return world_->ground ? world_->ground->along(origin, direction) : std::nullopt;
 }
 
 void Simulation::awaitWater() {
   if (world_->water) world_->water->await();
+}
+
+std::optional<WaterSettings> Simulation::waterSettings() const {
+  return world_->water ? std::optional(world_->water->settings()) : std::nullopt;
+}
+void Simulation::shareWater(std::vector<DVec3> points, float reach) { world_->sharedRound = std::move(points), world_->sharedReach = reach; }
+std::vector<WaterTile> Simulation::sharedWater(uint64_t& since) const {
+  std::vector<WaterTile> out;
+  if (!world_->water || std::exchange(since, world_->water->sharedAt()) == world_->water->sharedAt()) return out;
+  for (const LFCmsWaterTile& t : world_->water->shared())
+    out.push_back({t.name, {t.centre[0], t.centre[1], t.centre[2]}, t.version, {t.bytes, t.size}, t.wet != 0});
+  return out;
 }
 
 WaterReport Simulation::water() const { return world_->water ? world_->water->report() : WaterReport{}; }

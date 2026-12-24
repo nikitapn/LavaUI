@@ -29,6 +29,17 @@ later stage says so. Parts are plain boxes until stage 6, and the sun stands
 still until stage 5. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
+Several can be in it (stage 4): [net](../forge/net) and
+[LavaForgeServer](../forge/server/main.cpp). What happens once (a crate made,
+the ground dug, an answer) goes the ordered way. Where things are, and the
+water by tiles of 16 by 16 columns, goes as datagrams, and is owed to a player
+until a packet that held its newest state is acknowledged: so the last tile to
+dry up arrives too. A player's own walking is guessed at once and corrected.
+[Tests](../forge/tests/test_net.cpp) run it with latency, reordering and loss,
+and [over QUIC](../forge/tests/test_quic.cpp). Not sent yet: the levels of
+lakes and the course of rivers as they change (a player sees them as the world
+began), and flying drops. Rejoining makes a new player.
+
 This is the target architecture. The Swift engine remains the working
 implementation today. Other new target names, interfaces and library choices
 below are proposed.

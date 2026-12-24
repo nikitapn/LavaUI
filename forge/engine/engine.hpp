@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "forge/client/view.hpp"
+#include "forge/net/remote.hpp"
 
 namespace forge {
 
@@ -52,6 +53,13 @@ class Engine {
   /// goes on until then, and stays when that fails.
   void openScene(const std::filesystem::path& scene, Done done);
   void openSave(const std::filesystem::path& folder, Done done);
+  /// Into a world that others are in, by an invitation (forge/net/quic.hpp).
+  /// `content`: folders with the files that worlds are made of.
+  void connect(const std::filesystem::path& invitation, const std::string& name, std::vector<std::filesystem::path> content, Done done);
+  /// What goes there: connections are the program's business. It is asked on
+  /// a thread of its own, and throws.
+  using Road = std::function<std::unique_ptr<net::Link>(const std::filesystem::path& invitation)>;
+  void setRoad(Road road) { road_ = std::move(road); }
   void close();
   /// Done at the next tick where all of it agrees.
   void save(const std::filesystem::path& folder, Done done);
@@ -61,13 +69,17 @@ class Engine {
   /// So many at once, while it is paused, with the water on time.
   void tick(uint32_t count);
 
+  /// The world that is shown, here or elsewhere, or none.
+  Shown* shown() { return remote_ ? static_cast<Shown*>(remote_.get()) : world_.get(); }
+  /// The one that runs here. Of one that runs elsewhere others decide.
   Simulation* world() { return world_.get(); }
+  net::Remote* remote() { return remote_.get(); }
   View* view() { return view_.get(); }
   const std::string& name() const { return name_; }
   const std::filesystem::path& path() const { return path_; }
   /// What of the scene is not in the world.
   const std::vector<std::string>& skipped() const { return skipped_; }
-  bool opening() const { return opening_.valid(); }
+  bool opening() const { return opening_.valid() || joining_ || coming_.valid(); }
 
   /// Before the next tick. `then` hears how it went after it.
   void ask(EntityId player, const Action& action, std::function<void(const Result&)> then = {});
@@ -118,7 +130,10 @@ class Engine {
   };
   void begin(std::function<Opened()> open, Done done);
   void adopt(Opened opened);
+  void goThere();
   void step();
+  void answer(const Changes& changes);
+  Simulation& own();
   void moveCamera(float seconds);
   void turn(float dx, float dy);
   void aim();
@@ -132,11 +147,18 @@ class Engine {
   // In this order: what a world draws on outlives it.
   std::unique_ptr<View> view_;
   std::unique_ptr<Simulation> world_;
+  std::unique_ptr<net::Remote> remote_;
   std::string name_;
   std::filesystem::path path_;
   std::vector<std::string> skipped_;
   std::future<Opened> opening_;
   Done opened_;
+  Road road_;
+  std::future<std::unique_ptr<net::Link>> coming_;
+  /// It gets the world it is going to; the one there is goes on until then.
+  std::unique_ptr<net::Remote> joining_;
+  std::string there_, as_;
+  std::vector<std::filesystem::path> content_;
   std::deque<Done> saved_;
 
   bool paused_ = false;

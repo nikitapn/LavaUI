@@ -44,6 +44,8 @@ class Ground {
   /// Digs a ball out of it, or fills one in. Nobody may be reading the volume.
   Box cut(DVec3 at, float radius, bool add);
   bool solid(DVec3 at) const;
+  /// Where a ray from anywhere meets it.
+  std::optional<DVec3> along(DVec3 origin, Vec3 direction) const;
 
  private:
   struct Key {
@@ -69,5 +71,8 @@ class Ground {
   // In order, so that a world made again gives its bodies the same ids.
   std::map<Key, Block> blocks_;
 };
+
+/// Boxes as triangles, seen from outside.
+LFPhysicsMesh* meshOf(std::span<const BlocksSpec::Block> blocks);
 
 }  // namespace forge

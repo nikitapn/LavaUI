@@ -18,9 +18,9 @@ namespace forge {
 /// a slip of the pen is not passed over.
 struct AgentAsk {
   std::string cmd;
-  std::optional<std::string> path, player, thing, action, kind;
+  std::optional<std::string> path, player, thing, action, kind, name;
   std::optional<std::vector<double>> at, target, look_from, near, heading;
-  std::optional<std::vector<std::string>> keys;
+  std::optional<std::vector<std::string>> keys, content;
   std::optional<float> size, density, radius, distance, yaw, pitch, roll;
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit;
@@ -51,6 +51,13 @@ struct AgentWater {
   double added = 0, stored = 0, error = 0, exchanged = 0, in_lakes = 0, lakes_error = 0;
   uint64_t drawings = 0;
 };
+/// How it goes with a server.
+struct AgentServer {
+  double shown_behind_ms = 0;
+  uint32_t guessed_ahead = 0, waiting_there = 0, corrections = 0, packets = 0;
+  double last_correction = 0, worst_correction = 0;
+  uint64_t received = 0;
+};
 struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64;
@@ -61,6 +68,7 @@ struct AgentReply {
   std::optional<std::vector<AgentThing>> things;
   std::optional<uint32_t> count, width, height, frames, ground_chunks;
   std::optional<AgentWater> water;
+  std::optional<AgentServer> server;
   std::optional<double> gravity, planet_radius, slowest_tick_ms, slowest_frame_ms;
   std::optional<Point> target, eye;
   std::optional<float> distance;
@@ -137,13 +145,13 @@ std::string text(const AgentReply& reply) {
   return out;
 }
 
-AgentPlayer describe(const Simulation& world, EntityId id, const PlayerState& p) {
+AgentPlayer describe(const Simulation* here, EntityId id, const PlayerState& p) {
   return {name(id), point(p.at), triple(p.velocity), triple(p.heading), p.pitch, p.onGround, p.swimming, name(p.holding),
-          name(p.standing), world.waterOver(p.at)};
+          name(p.standing), here ? here->waterOver(p.at) : std::nullopt};
 }
 
 /// Nothing for what is nowhere in particular.
-std::optional<AgentThing> describe(const Simulation& world, EntityId id) {
+std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   const auto thing = world.thing(id);
   if (!thing) return std::nullopt;
   AgentThing out;
@@ -192,8 +200,13 @@ void Agent::handle(const std::string& line, Answer answer) {
     return fail(why);
   }
   const auto world = [this]() -> Simulation& {
+    if (engine_.remote()) throw std::runtime_error("this world runs on a server, which decides about that");
     if (!engine_.world()) throw std::runtime_error("there is no world open");
     return *engine_.world();
+  };
+  const auto shown = [this]() -> Shown& {
+    if (!engine_.shown()) throw std::runtime_error("there is no world open");
+    return *engine_.shown();
   };
   const auto later = [answer](const std::string& error) {
     AgentReply out;
@@ -206,12 +219,19 @@ void Agent::handle(const std::string& line, Answer answer) {
     if (cmd == "ping") {
       if (engine_.view()) reply.device = engine_.view()->device();
       reply.world = engine_.name(), reply.opening = engine_.opening(), reply.paused = engine_.paused();
-      if (engine_.world()) reply.tick = engine_.world()->tick();
+      if (engine_.shown()) reply.tick = engine_.shown()->tick();
 
     } else if (cmd == "load_scene") {
       return engine_.openScene(need(ask.path, "path"), later);
     } else if (cmd == "load_world") {
       return engine_.openSave(need(ask.path, "path"), later);
+    } else if (cmd == "connect") {
+      std::vector<std::filesystem::path> content;
+      if (ask.content) content.assign(ask.content->begin(), ask.content->end());
+      else content = content_;
+      return engine_.connect(need(ask.path, "path"), ask.name.value_or(""), std::move(content), later);
+    } else if (cmd == "close") {
+      engine_.close();
     } else if (cmd == "save_world") {
       engine_.save(need(ask.path, "path"), later);
       // A paused world does not come to a tick where it can be saved.
@@ -219,7 +239,7 @@ void Agent::handle(const std::string& line, Answer answer) {
       return;
 
     } else if (cmd == "get_scene") {
-      const Simulation& w = world();
+      const Shown& w = shown();
       reply.world = engine_.name(), reply.path = engine_.path().string(), reply.skipped = engine_.skipped();
       reply.tick = w.tick(), reply.paused = engine_.paused();
       reply.gravity = w.settings().gravity, reply.planet_radius = w.settings().planetRadius;
@@ -228,11 +248,16 @@ void Agent::handle(const std::string& line, Answer answer) {
       reply.count = uint32_t(w.everything().size());
       reply.players.emplace();
       for (const EntityId id : w.everything())
-        if (const auto p = w.player(id)) reply.players->push_back(describe(w, id, *p));
+        if (const auto p = w.player(id)) reply.players->push_back(describe(engine_.world(), id, *p));
+      if (const net::Remote* there = engine_.remote()) {
+        const auto s = there->report();
+        reply.player = name(there->you());
+        reply.server = AgentServer{(double(s.heard) - s.shown) * 1000 / kTickRate, s.ahead, s.waiting, s.corrections, s.packets, s.off, s.worst, s.received};
+      }
 
     } else if (cmd == "things") {
       // The nearest first: of a kind, round a place.
-      const Simulation& w = world();
+      const Shown& w = shown();
       const DVec3 round = ask.near ? place(*ask.near) : ask.player ? need(w.player(idOf(*ask.player)), "player").at : engine_.camera().eye();
       reply.things.emplace();
       for (const EntityId id : w.everything()) {
@@ -265,7 +290,7 @@ void Agent::handle(const std::string& line, Answer answer) {
       reply.thing = name(engine_.crate(place(need(ask.at, "at")), ask.size.value_or(0.6f), ask.density.value_or(250)));
     } else if (cmd == "steer") {
       const EntityId id = idOf(need(ask.player, "player"));
-      const auto state = world().player(id);
+      const auto state = shown().player(id);
       if (!state) throw std::runtime_error("there is no such player");
       Input input{.keys = keysOf(ask.keys.value_or(std::vector<std::string>{})), .heading = state->heading, .pitch = ask.pitch.value_or(state->pitch)};
       if (ask.heading) input.heading = Vec3(place(*ask.heading));
@@ -305,7 +330,7 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (ask.look_from) {
         // From here to there, with the horizon level.
         const DVec3 to = place(need(ask.target, "target")), from = place(*ask.look_from);
-        const double radius = world().settings().planetRadius;
+        const double radius = shown().settings().planetRadius;
         const float far = float(length(to - from));
         if (!(far > 0)) throw std::runtime_error("that is nowhere to look");
         c.follow(to, Vec3(to - from) * (1 / far), radius > 0 ? Vec3(normalized(from)) : Vec3{0, 1, 0}, far);

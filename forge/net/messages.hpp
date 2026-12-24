@@ -1,0 +1,199 @@
+#pragma once
+// What a client and a server say to each other. "Sure" messages all arrive, in
+// order. "Fresh" packets may be lost, late or in another order, and fit one
+// datagram: whatever is in them is sent again until somebody has seen it, or
+// something newer.
+#include "forge/net/wire.hpp"
+
+namespace forge::net {
+
+/// Another one is another protocol: nobody plays together across it.
+constexpr uint32_t kVersion = 1;
+/// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
+/// with what it adds itself.
+constexpr size_t kFreshBytes = 1100;
+/// Parts of something larger, on the sure way.
+constexpr size_t kPartBytes = 16 << 10;
+
+// MARK: Client, sure
+
+struct Hello {
+  uint32_t version = kVersion;
+  std::string name;
+};
+/// It has the world, and wants to be in it.
+struct Ready {};
+struct Ask {
+  uint32_t id = 0;
+  Action action;
+};
+
+// MARK: Server, sure
+
+struct Refused {
+  std::string why;
+};
+/// A file of the world both have to have.
+struct Content {
+  std::string name;
+  uint64_t bytes = 0, hash = 0;
+};
+struct Welcome {
+  Tick tick = 0;
+  float gravity = 9.81f;
+  double planetRadius = 0;
+  bool ground = false;
+  std::optional<Content> recipe, planet;
+  float extent = 0;
+  int depth = 0;
+  std::optional<uint32_t> seed;
+  std::optional<double> sea;
+  /// The columns of the flood, m, when there is one.
+  std::optional<double> spacing;
+  /// How many bytes of what was dug come next, in Parts.
+  uint64_t cuts = 0;
+};
+struct Part {
+  Bytes bytes;
+};
+struct Added {
+  Tick tick = 0;
+  struct One {
+    EntityId id;
+    Thing thing;
+    std::optional<LooseState> loose;
+    std::optional<PlayerState> player;
+    std::optional<MachineState> machine;
+  };
+  std::vector<One> things;
+};
+/// All that was there when they came has been said.
+struct Whole {};
+struct Removed {
+  Tick tick = 0;
+  std::vector<EntityId> ids;
+};
+struct Cuts {
+  std::vector<Cut> cuts;
+};
+/// Who they are.
+struct You {
+  EntityId player;
+};
+struct Answer {
+  uint32_t id = 0;
+  Outcome outcome = Outcome::Done;
+  Tick tick = 0;
+};
+
+using ToServer = std::variant<Hello, Ready, Ask>;
+using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer>;
+
+template <class A>
+void io(A& a, Hello& m) { io(a, m.version), io(a, m.name); }
+template <class A>
+void io(A&, Ready&) {}
+template <class A>
+void io(A& a, Ask& m) { io(a, m.id), io(a, m.action); }
+template <class A>
+void io(A& a, Refused& m) { io(a, m.why); }
+template <class A>
+void io(A& a, Content& m) { io(a, m.name), io(a, m.bytes), io(a, m.hash); }
+template <class A>
+void io(A& a, Welcome& m) {
+  io(a, m.tick), io(a, m.gravity), io(a, m.planetRadius), io(a, m.ground), io(a, m.recipe), io(a, m.planet), io(a, m.extent);
+  io(a, m.depth), io(a, m.seed), io(a, m.sea), io(a, m.spacing), io(a, m.cuts);
+}
+template <class A>
+void io(A& a, Part& m) { io(a, m.bytes); }
+template <class A>
+void io(A& a, Added::One& m) { io(a, m.id), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine); }
+template <class A>
+void io(A& a, Added& m) { io(a, m.tick), io(a, m.things); }
+template <class A>
+void io(A&, Whole&) {}
+template <class A>
+void io(A& a, Removed& m) { io(a, m.tick), io(a, m.ids); }
+template <class A>
+void io(A& a, Cuts& m) { io(a, m.cuts); }
+template <class A>
+void io(A& a, You& m) { io(a, m.player); }
+template <class A>
+void io(A& a, Answer& m) { io(a, m.id), io(a, m.outcome), io(a, m.tick); }
+
+template <class M>
+Bytes written(M message) {
+  Writer w;
+  io(w, message);
+  return std::move(w.bytes);
+}
+template <class M>
+std::optional<M> read(std::span<const uint8_t> bytes) {
+  Reader r(bytes);
+  M message;
+  io(r, message);
+  return r.done() ? std::optional(std::move(message)) : std::nullopt;
+}
+
+// MARK: Fresh
+
+/// Which of the other side's packets came: the last, and the 32 before it.
+struct Seen {
+  uint32_t last = 0, before = 0;
+
+  /// False when it came before, or is too old to say.
+  bool take(uint32_t sequence) {
+    const int32_t ahead = int32_t(sequence - last);
+    if (ahead > 0) {
+      before = ahead < 32 ? before << ahead : 0;
+      if (last && ahead <= 32) before |= 1u << (ahead - 1);
+      last = sequence;
+      return true;
+    }
+    if (ahead == 0 || ahead < -32) return false;
+    const uint32_t bit = 1u << (-ahead - 1), had = before;
+    before |= bit;
+    return !(had & bit);
+  }
+  bool has(uint32_t sequence) const {
+    const int32_t behind = int32_t(last - sequence);
+    return last && (behind == 0 || (behind > 0 && behind <= 32 && (before >> (behind - 1) & 1)));
+  }
+};
+template <class A>
+void io(A& a, Seen& s) { io(a, s.last), a.raw(&s.before, 4); }
+
+/// What somebody held down, one a tick, the last of them again and again so
+/// that a lost packet loses none.
+struct Steps {
+  uint32_t sequence = 0;
+  Seen seen;
+  /// How much of the sure way was read, bytes in all.
+  uint64_t got = 0;
+  /// The last of them has the number `newest`.
+  uint32_t newest = 0;
+  std::vector<Input> inputs;
+};
+constexpr size_t kStepsAgain = 12;
+template <class A>
+void io(A& a, Steps& m) { io(a, m.sequence), io(a, m.seen), io(a, m.got), io(a, m.newest), io(a, m.inputs); }
+
+/// What begins each fresh packet of a server. Records follow until it ends:
+/// a kind, an id, and how that is at this tick.
+struct Fresh {
+  uint32_t sequence = 0;
+  Tick tick = 0;
+  /// Their own: up to which input that is, how many more wait, and where it
+  /// got them.
+  uint32_t input = 0;
+  uint8_t waiting = 0;
+  std::optional<Gait> gait;
+};
+template <class A>
+void io(A& a, Fresh& m) { io(a, m.sequence), io(a, m.tick), io(a, m.input), io(a, m.waiting), io(a, m.gait); }
+
+/// Water: a tile's name for an id, and its bytes. None: it is dry, or too far
+/// off to be told of any more, and not to be shown.
+enum class Kind : uint8_t { Loose, Player, Machine, Water };
+
+}  // namespace forge::net

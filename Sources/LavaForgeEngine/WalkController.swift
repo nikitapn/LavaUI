@@ -259,7 +259,7 @@ extension Engine {
         let start = walk.position, surface = walk.depth, flow = walk.flow
         var input = LFWalkerInput(up: (up.x, up.y, up.z), wish: (wish.x, wish.y, wish.z), jump: walk.jump ? 1 : 0,
                                   depth: max(surface, 0), flow: (flow.x, flow.y, flow.z),
-                                  rise: keys.contains(.up) ? 1 : 0, sink: keys.contains(.down) ? 1 : 0, gravity: gravity)
+                                  rise: keys.contains(.up) ? 1 : 0, sink: keys.contains(.down) ? 1 : 0, gravity: gravity, ghost: 0)
         lf_walker_step(walk.solid.physics, &walk.walker, &input, Float(span))
         walk.jump = false
         if surface > 0 { walk.depth = surface - Vec3(walk.position - start).dot(up) }

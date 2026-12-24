@@ -85,6 +85,15 @@ forge_simulation_lib = static_library(
 )
 forge_simulation_dep = declare_dependency(link_with: forge_simulation_lib, dependencies: forge_model_dep)
 
+# Playing in a world from somewhere else, over whatever carries it.
+forge_net_lib = static_library(
+  'forge_net', 'net/host.cpp', 'net/link.cpp', 'net/remote.cpp',
+  include_directories: [include_directories('..'), forge_physics_inc],
+  dependencies: [forge_simulation_dep, cms_dep, xxhash_dep],
+  override_options: ['warning_level=3'],
+)
+forge_net_dep = declare_dependency(link_with: forge_net_lib, include_directories: include_directories('..'), dependencies: forge_simulation_dep)
+
 # What is seen of a world. The renderer is the one the Swift engine has
 # (CLavaForgeRender in Package.swift), without the canvas for panels: that
 # comes with the game's own interface.
@@ -130,22 +139,51 @@ if libdrm_dep.found() and nprpc_peers
     'forge_engine', 'engine/agent.cpp', 'engine/editor.cpp', 'engine/engine.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include'],
     link_with: forge_peers_lib,
-    dependencies: [forge_client_dep, nprpc_dep],
+    dependencies: [forge_client_dep, forge_net_dep, nprpc_dep],
     override_options: ['warning_level=3'],
   )
   forge_parts_args = ['-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"']
+  forge_quic_lib = static_library(
+    'forge_quic', 'net/quic.cpp', 'net/gen/forge_game.cpp',
+    include_directories: include_directories('..'),
+    cpp_args: ['-DNPRPC_ENABLE_QUIC'],
+    dependencies: [forge_net_dep, nprpc_dep],
+  )
+  forge_quic_dep = declare_dependency(link_with: forge_quic_lib, dependencies: [forge_net_dep, nprpc_dep])
   forge_engine_exe = executable(
     'LavaForgeEngine', 'engine/main.cpp',
-    cpp_args: forge_parts_args,
+    cpp_args: forge_parts_args + ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'],
     link_with: forge_engine_lib,
-    dependencies: [forge_client_dep, nprpc_dep, libdrm_dep],
+    dependencies: [forge_client_dep, forge_quic_dep, nprpc_dep, libdrm_dep],
     override_options: ['warning_level=3'],
   )
+  # A world for others to play in, and nothing to see of it here.
+  forge_server_exe = executable(
+    'LavaForgeServer', 'server/main.cpp',
+    cpp_args: forge_parts_args,
+    dependencies: forge_quic_dep,
+    override_options: ['warning_level=3'],
+  )
+  if forge_gtest_dep.found()
+    test('forge_quic_tests', executable(
+      'forge_quic_tests', 'tests/test_quic.cpp',
+      cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'],
+      dependencies: [forge_quic_dep, forge_gtest_dep],
+      override_options: ['warning_level=3'],
+    ), args: [forge_server_exe], timeout: 120)
+  endif
   # By its agent, as anybody would. It needs a GPU, and none that is looked at.
   test('forge_engine_tests', find_program('tests/test_engine.py'), args: [forge_engine_exe], timeout: 300)
 endif
 
 if forge_gtest_dep.found()
+  test('forge_net_tests', executable(
+    'forge_net_tests', 'tests/test_net.cpp',
+    cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'],
+    include_directories: [forge_physics_inc, cms_inc],
+    dependencies: [forge_net_dep, forge_gtest_dep],
+    override_options: ['warning_level=3'],
+  ), timeout: 300)
   test('forge_simulation_tests', executable(
     'forge_simulation_tests', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp',
     'tests/test_scene.cpp', 'tests/test_world.cpp',

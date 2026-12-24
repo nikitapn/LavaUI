@@ -11,6 +11,8 @@
 
 #include "agent.hpp"
 #include "editor.hpp"
+#include "forge/net/quic.hpp"
+#include <nprpc/nprpc.hpp>
 
 namespace {
 
@@ -107,6 +109,20 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (paused) engine.setPaused(true);
+  // The app's runtime, or one of its own as soon as it is asked for: there
+  // can be only one.
+  nprpc::Rpc* rpc = editor ? &editor->rpc() : nullptr;
+  engine.setRoad([&rpc](const std::filesystem::path& invitation) {
+    if (!rpc) rpc = nprpc::RpcBuilder().set_log_level(nprpc::LogLevel::error).build(), rpc->start_thread_pool(2);
+    return net::join(*rpc, invitation);
+  });
+  if (agent) {
+    std::vector<std::filesystem::path> content;
+    std::error_code none;
+    for (const auto& entry : std::filesystem::directory_iterator(FORGE_EXAMPLES, none))
+      if (entry.is_directory()) content.push_back(entry.path());
+    agent->setContent(std::move(content));
+  }
 
   using Clock = std::chrono::steady_clock;
   constexpr auto kFrame = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / 60));
@@ -127,6 +143,9 @@ int main(int argc, char** argv) {
     // After a stall it starts anew, rather than make up for all of it.
     if (next < now) next = now + kFrame;
   }
+  // Said to a server while there is a way to say it.
+  engine.close();
+  if (!editor && rpc) rpc->destroy();
   editor.reset();
   return 0;
 }

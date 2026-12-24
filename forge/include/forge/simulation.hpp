@@ -20,6 +20,18 @@ namespace forge {
 
 struct WaterLook;  // forge/water_look.hpp
 
+/// The flood's own water in 16 by 16 columns, packed for whoever shows it
+/// elsewhere, over the same ground.
+struct WaterTile {
+  uint64_t name;
+  DVec3 middle;
+  /// Goes up when the bytes change.
+  uint64_t version;
+  std::span<const uint8_t> bytes;
+  /// Or it was, and fell dry.
+  bool wet;
+};
+
 struct WorldSettings {
   float gravity = 9.81f;
   /// Down is towards the origin when there is a radius, else along -Y. A
@@ -189,10 +201,61 @@ struct WaterReport {
   float took = 0;
 };
 
-class Simulation {
+/// All there is to how somebody on foot moves, to go on from it elsewhere.
+struct Gait {
+  DVec3 at;
+  Vec3 velocity;
+  float spring = 0, climb = 0;
+  bool onGround = false, swimming = false;
+  EntityId standing;
+  Vec3 carried;
+  /// The water they stood in, over their feet.
+  bool wet = false;
+  float over = 0;
+  Vec3 flow;
+};
+
+/// A world to look at and to be asked about: the one that is right, or a copy
+/// of one that runs elsewhere.
+class Shown {
+ public:
+  /// How far along `ray`, a fraction of it and 1 at most, the first solid
+  /// thing is, and which when it is loose. What is carried is looked through.
+  /// Of the ground it knows what is near players and loose things that move.
+  struct Hit {
+    float far;
+    EntityId loose;
+  };
+  virtual ~Shown() = default;
+  virtual Tick tick() const = 0;
+  virtual const WorldSettings& settings() const = 0;
+  virtual std::vector<EntityId> everything() const = 0;
+  virtual std::vector<EntityId> machines() const = 0;
+  virtual std::optional<Thing> thing(EntityId id) const = 0;
+  virtual std::optional<LooseState> loose(EntityId id) const = 0;
+  virtual std::optional<PlayerState> player(EntityId id) const = 0;
+  virtual std::optional<MachineState> machine(EntityId id) const = 0;
+  /// What the ground is made from, the planet of it, and what was dug so far,
+  /// in a file: false when nothing was, or with a reason in `error`.
+  virtual std::optional<GroundSpec> groundSpec() const = 0;
+  virtual std::shared_ptr<const LFCmsPlanet> planet() const = 0;
+  virtual bool writeCuts(const std::filesystem::path& file, std::string& error) const = 0;
+  /// How high the sea stands, m over the datum.
+  virtual std::optional<double> sea() const = 0;
+  /// Nothing unless its compute is a renderer's.
+  virtual WaterLook waterLook() = 0;
+  /// Where it is looked at from: the water is finer there.
+  virtual void lookFrom(DVec3 eye) = 0;
+  virtual WaterReport water() const = 0;
+  virtual Hit cast(DVec3 origin, Vec3 ray) const = 0;
+  /// Where a ray from anywhere meets the ground itself.
+  virtual std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const = 0;
+};
+
+class Simulation : public Shown {
  public:
   explicit Simulation(const WorldSettings& settings = {});
-  ~Simulation();
+  ~Simulation() override;
   Simulation(const Simulation&) = delete;
   Simulation& operator=(const Simulation&) = delete;
 
@@ -244,44 +307,39 @@ class Simulation {
   static std::unique_ptr<Simulation> open(const SceneSpec& spec, std::shared_ptr<Compute> compute,
                                           std::vector<std::string>& skipped, std::string& error);
 
-  Tick tick() const;
+  Tick tick() const override;
   /// A machine by the name the scene had for it.
   EntityId part(PartRef part) const;
-  std::optional<LooseState> loose(EntityId id) const;
-  std::optional<PlayerState> player(EntityId id) const;
-  std::optional<MachineState> machine(EntityId id) const;
+  std::optional<LooseState> loose(EntityId id) const override;
+  std::optional<PlayerState> player(EntityId id) const override;
+  std::optional<Gait> gait(EntityId player) const;
+  std::optional<MachineState> machine(EntityId id) const override;
   /// How high the terrain is under or over `at`, along up: m from it.
   std::optional<double> ground(DVec3 at) const;
   /// How high the water stands over `at`, whoever's it is; none in the dry.
   std::optional<double> waterOver(DVec3 at) const;
-  WaterReport water() const;
+  WaterReport water() const override;
 
-  // For who shows it or keeps a copy.
-  const WorldSettings& settings() const;
-  std::vector<EntityId> everything() const;
-  std::vector<EntityId> machines() const;
-  std::optional<Thing> thing(EntityId id) const;
-  /// What the ground is made from, the planet of it, and what was dug so far,
-  /// in a file: false when nothing was, or with a reason in `error`.
-  std::optional<GroundSpec> groundSpec() const;
-  std::shared_ptr<const LFCmsPlanet> planet() const;
-  bool writeCuts(const std::filesystem::path& file, std::string& error) const;
-  /// How high the sea stands, m over the datum.
-  std::optional<double> sea() const;
-  /// Nothing unless its compute is a renderer's.
-  WaterLook waterLook();
-  /// Where it is looked at from: the water is finer there.
-  void lookFrom(DVec3 eye);
-  /// How far along `ray`, a fraction of it and 1 at most, the first solid
-  /// thing is, and which when it is loose. What is carried is looked through.
-  /// Of the ground it knows what is near players and loose things that move.
-  struct Hit {
-    float far;
-    EntityId loose;
-  };
-  Hit cast(DVec3 origin, Vec3 ray) const;
-  /// Where a ray from anywhere meets the ground itself.
-  std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const;
+  const WorldSettings& settings() const override;
+  std::vector<EntityId> everything() const override;
+  std::vector<EntityId> machines() const override;
+  std::optional<Thing> thing(EntityId id) const override;
+  std::optional<GroundSpec> groundSpec() const override;
+  std::shared_ptr<const LFCmsPlanet> planet() const override;
+  bool writeCuts(const std::filesystem::path& file, std::string& error) const override;
+  std::optional<double> sea() const override;
+  WaterLook waterLook() override;
+  /// What it was started with, when there is any.
+  std::optional<WaterSettings> waterSettings() const;
+  /// For others to see it: from its next step on, its tiles within `reach` of
+  /// these points are kept packed.
+  void shareWater(std::vector<DVec3> points, float reach);
+  /// Of its last step that counts, until the next tick. Empty when `since` is
+  /// of that step already; it is then of this one.
+  std::vector<WaterTile> sharedWater(uint64_t& since) const;
+  void lookFrom(DVec3 eye) override;
+  Hit cast(DVec3 origin, Vec3 ray) const override;
+  std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const override;
   /// With LateWater::Lag, for whoever ticks faster than time goes by: waits
   /// until the water's step is done, so that it is not late for the next tick.
   void awaitWater();

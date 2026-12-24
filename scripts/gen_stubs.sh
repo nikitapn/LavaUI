@@ -45,6 +45,9 @@ echo "npidl --swift  →  Sources/LavaForgeAPI/Generated (forge)"
 mkdir -p "$ROOT/forge/engine/gen"
 echo "npidl --cpp    →  forge/engine/gen"
 "$NPIDL" --cpp --output-dir "$ROOT/forge/engine/gen" "$ROOT/idl/forge.npidl"
+mkdir -p "$ROOT/forge/net/gen"
+echo "npidl --cpp    →  forge/net/gen"
+"$NPIDL" --cpp --output-dir "$ROOT/forge/net/gen" "$ROOT/idl/forge_game.npidl"
 
 # The compositor is C++ and serves the same interface the Swift clients call.
 # One IDL, two languages, generated from one command so they cannot drift.

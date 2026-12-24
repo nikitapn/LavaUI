@@ -23,6 +23,7 @@
 namespace cms {
 
 class GpuLayeredFlow;
+struct TileWater;
 
 class LayeredFlow {
 public:
@@ -235,6 +236,12 @@ public:
 
   // Add volume directly to a specific tile/column/layer (flat or planet); counts toward added().
   double addVolume(const TileKey& key, i32 lx, i32 lz, u32 layerIdx, double cubicMetres);
+
+  // Makes a tile hold what another flood of the same ground held there
+  // (WaterShown, water_tiles.hpp), in a flood that is only looked at.
+  void showWater(const TileKey& key, const TileWater& water);
+  // After some of those: nothing runs, and the device has what is new.
+  void showTiles();
 
   // Deposit water transferred from Tier 3 (MLS-MPM) into the matching 2.5D layer without
   // counting as a new source (keeps global hybrid ledger exact). Injects optional momentum.

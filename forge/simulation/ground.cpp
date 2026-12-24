@@ -142,4 +142,27 @@ bool Ground::solid(DVec3 at) const {
   return lf_cms_solid_at(volume_, p) != 0;
 }
 
+std::optional<DVec3> Ground::along(DVec3 origin, Vec3 direction) const {
+  float hit[3];
+  const float reach = float(std::max(2048.0, length(origin) + 2 * spec_.extent));
+  if (!lf_cms_raycast(volume_, float(origin.x), float(origin.y), float(origin.z), direction.x, direction.y, direction.z, reach, hit))
+    return std::nullopt;
+  return DVec3{hit[0], hit[1], hit[2]};
+}
+
+/// Boxes as triangles, seen from outside.
+LFPhysicsMesh* meshOf(std::span<const BlocksSpec::Block> blocks) {
+  std::vector<Vec3> v;
+  std::vector<uint32_t> indices;
+  static constexpr uint32_t sides[] = {0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4,
+                                       2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6};
+  for (const auto& b : blocks) {
+    for (const uint32_t k : sides) indices.push_back(uint32_t(v.size()) + k);
+    for (int i = 0; i < 8; ++i)
+      v.push_back(b.middle + Vec3{i & 1 ? b.half.x : -b.half.x, i & 2 ? b.half.y : -b.half.y, i & 4 ? b.half.z : -b.half.z});
+  }
+  return v.empty() ? nullptr
+                   : lf_physics_mesh_create(&v[0].x, sizeof(Vec3), uint32_t(v.size()), indices.data(), uint32_t(indices.size()));
+}
+
 }  // namespace forge

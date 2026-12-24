@@ -165,7 +165,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     lf_renderer_stats(engine.view()->renderer(), &r);
     s.vramUsedMb = r.vram_used_mb, s.vramBudgetMb = r.vram_budget_mb, s.triangles = r.triangles, s.drawCalls = r.draw_calls;
     s.viewportW = r.width, s.viewportH = r.height, s.rayTracing = r.ray_tracing;
-    if (const Simulation* w = engine.world()) {
+    if (Shown* w = engine.shown()) {
       const WaterReport water = w->water();
       s.waterActive = water.bricks > 0, s.waterSleeping = water.resting, s.waterTickMs = water.took * 1000, s.waterBudgetMs = 50;
       s.waterBricks = water.bricks, s.waterWetCells = water.wetCells, s.waterStoredM3 = float(water.stored), s.waterMaxSpeed = water.fastest;
@@ -175,7 +175,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         if (std::get_if<TurbineSpec>(&*thing)) s.powerActive = true, s.powerMadeKw += state->watts / 1000, s.turbineFlow += state->flow;
         else if (std::get_if<LampSpec>(&*thing)) s.powerUsedKw += state->watts / 1000;
       }
-      s.looseCount = w->work().loose, s.looseAwake = w->work().awake;
+      if (const Simulation* here = engine.world()) s.looseCount = here->work().loose, s.looseAwake = here->work().awake;
     }
     outbox->send("PerfStats", [s](idl::ForgeViewport& to) { to.PerfStats(s); });
     slowest = passed = 0, frames = 0;
@@ -191,8 +191,8 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
     s.studioLight = true, s.rayTracing = rayTracing, s.waterAging = true;
     s.paused = engine.paused(), s.walking = engine.walking();
-    if (engine.world()) {
-      const WorldSettings& w = engine.world()->settings();
+    if (engine.shown()) {
+      const WorldSettings& w = engine.shown()->settings();
       s.voxelGravity = w.gravity;
       // The one thing there is to select, until scenes are edited here.
       idl::ForgeNode node;
@@ -240,7 +240,9 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
       notice(wrong.what());
     }
   }
-  void SetPaused(nprpc::flat::Boolean paused) override { engine.setPaused(yes(paused)); }
+  void SetPaused(nprpc::flat::Boolean paused) override {
+    tried([&] { engine.setPaused(yes(paused)); });
+  }
 
   void Orbit(float dx, float dy) override { engine.orbit(dx, dy); }
   void Pan(float dx, float dy) override { engine.pan(dx, dy); }
@@ -254,7 +256,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetWalkPointer(nprpc::flat::Boolean held) override { engine.setAiming(yes(held)); }
   void WalkButton(uint8_t button, nprpc::flat::Boolean pressed) override { engine.button(button, yes(pressed)); }
   void FrameSelected() override {
-    const double radius = engine.world() ? engine.world()->settings().planetRadius : 0;
+    const double radius = engine.shown() ? engine.shown()->settings().planetRadius : 0;
     engine.lookAt({}, radius > 0 ? float(3.4 * radius) : 12);
   }
   void FocusPoint(float x, float y, float z, float radius) override { engine.lookAt({x, y, z}, std::max(4.0f, 2.5f * radius)); }
@@ -331,6 +333,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
 // MARK: Coming and going
 
 Editor::Editor(std::unique_ptr<Line> line) : line_(std::move(line)) {}
+nprpc::Rpc& Editor::rpc() { return *line_->rpc; }
 Editor::~Editor() {
   line_->engine.setDisplay(nullptr);
   line_->outbox.reset();

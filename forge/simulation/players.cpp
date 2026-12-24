@@ -80,27 +80,9 @@ void Simulation::World::answer(const Request& request) {
 
 void Simulation::World::walk(entt::entity e) {
   Player& p = registry.get<Player>(e);
-  Walking& w = p.walk;
-  w.up = up(w.at());
-  w.heading = across(p.input.heading, w.up);
-  w.pitch = std::clamp(p.input.pitch, -1.4f, 1.3f);
-  LFWalkerInput in{};
-  put(in.up, w.up);
-  put(in.wish, wish(w, p.input.keys));
-  in.jump = std::exchange(p.jump, false);
-  in.rise = (p.input.keys & kUp) != 0;
-  in.sink = (p.input.keys & kDown) != 0;
-  in.gravity = settings.gravity;
-  if (const auto wet = water ? water->at(w.at()) : std::nullopt) {
-    in.depth = float(wet->over);
-    put(in.flow, wet->flow);
-    // Swimming, they go where they look.
-    if (w.body.swimming) {
-      const float ahead = float((p.input.keys & kForward) != 0) - float((p.input.keys & kBackward) != 0);
-      put(in.wish, wish(w, p.input.keys) + w.up * (ahead * std::sin(w.pitch) * kWalkSpeed));
-    }
-  }
-  lf_walker_step(physics, &w.body, &in, kTickSeconds);
+  const auto found = water ? water->at(p.walk.at()) : std::nullopt;
+  p.wet = found ? std::optional(Wet{float(found->over), found->flow}) : std::nullopt;
+  stepWalker(physics, p.walk, up(p.walk.at()), p.input, std::exchange(p.jump, false), settings.gravity, p.wet, false);
 }
 
 /// What is caught on something slips out of the hands.

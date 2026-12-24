@@ -7,6 +7,10 @@
 #include "engine.hpp"
 #include "loop.hpp"
 
+namespace nprpc {
+class Rpc;
+}
+
 namespace forge {
 
 class Editor {
@@ -14,6 +18,7 @@ class Editor {
   /// Says hello. Null with a reason when the app cannot be reached.
   static std::unique_ptr<Editor> connect(Loop& loop, Engine& engine, const std::string& viewport, std::string& error);
   ~Editor();
+  nprpc::Rpc& rpc();
 
  private:
   struct Line;

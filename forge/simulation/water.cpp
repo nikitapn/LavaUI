@@ -50,6 +50,42 @@ std::unique_ptr<Water> Water::make(Ground& ground, std::shared_ptr<Compute> comp
   return water;
 }
 
+std::unique_ptr<Water> Water::copy(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings, std::string& error) {
+  // Without somebody to draw on it a GPU has nothing to do here.
+  if (compute && !compute->drawn()) compute.reset();
+  std::unique_ptr<Water> water(new Water(ground, std::move(compute), settings));
+  water->copy_ = true;
+  char why[256]{};
+  const bool gpu = water->compute_ != nullptr;
+  if (gpu) lf_cms_use_device(ground.volume(), water->compute_->handle());
+  water->report_.onGpu = gpu;
+  water->flood_ = lf_cms_flood_create_hybrid(ground.volume(), settings.spacing, gpu, why, sizeof why);
+  if (!water->flood_) {
+    error = why;
+    return nullptr;
+  }
+  lf_cms_flood_set_drawn(water->flood_, 1);
+  if (gpu) lf_cms_flood_bind_graphics(water->flood_, water->compute_->graphicsFamily());
+  if (settings.sea && ground.planet()) {
+    water->lakes_ = Lakes::make(ground, *settings.sea, true, error);
+    if (!water->lakes_) return nullptr;
+    lf_cms_flood_set_water(water->flood_, water->lakes_->levels());
+  }
+  return water;
+}
+
+void Water::share(std::span<const DVec3> points, float reach) {
+  std::vector<float> xyz;
+  for (const DVec3& p : points) xyz.insert(xyz.end(), {float(p.x), float(p.y), float(p.z)});
+  unseen_ |= lf_cms_flood_share(flood_, xyz.data(), uint32_t(points.size()), reach) != 0;
+}
+
+bool Water::put(uint64_t name, std::span<const uint8_t> bytes) {
+  return lf_cms_flood_put(flood_, name, bytes.data(), uint32_t(bytes.size())) != 0;
+}
+
+bool Water::stale() const { return lf_cms_flood_changing(flood_) || length(eye_ - seenFrom_) > kSeenFrom; }
+
 void Water::show() {
   if (!lf_cms_flood_republished(flood_)) return;
   auto look = std::make_unique<FloodLook>();
@@ -116,6 +152,9 @@ Water::Turn Water::collect(std::string& failure) {
     return Turn::Failed;
   }
   if (!still_) ++report_.steps;
+  const LFCmsWaterTile* tiles = nullptr;
+  const uint32_t count = lf_cms_flood_shared(flood_, &tiles);
+  shared_ = {tiles, count}, ++sharedAt_;
   read();
   if (drawn()) show();
   return Turn::Taken;

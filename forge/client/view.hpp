@@ -29,7 +29,7 @@ class View {
 
   /// Another world, as it is now, or none. False with a reason when its
   /// ground cannot be drawn; the rest of it is.
-  bool show(Simulation* world, DVec3 eye, std::string& error);
+  bool show(Shown* world, DVec3 eye, std::string& error);
   /// After each of its ticks.
   void apply(const Changes& changes);
 
@@ -84,7 +84,7 @@ class View {
   std::shared_ptr<Compute> compute_;
   uint32_t cube_ = 0;
 
-  Simulation* world_ = nullptr;
+  Shown* world_ = nullptr;
   std::unique_ptr<GroundView> ground_;
   std::unique_ptr<WaterView> water_;
   Tick tick_ = 0;

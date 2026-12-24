@@ -24,6 +24,9 @@ class Water {
  public:
   static std::unique_ptr<Water> make(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings,
                                      float gravity, std::string& error);
+  /// Of the same ground somewhere else: it is never stepped, and shows what it
+  /// is given. The lakes and rivers are as they were when the world began.
+  static std::unique_ptr<Water> copy(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings, std::string& error);
   ~Water();
   Water(const Water&) = delete;
   Water& operator=(const Water&) = delete;
@@ -53,6 +56,17 @@ class Water {
   /// Where somebody or something wants to know of the water from the next
   /// step on.
   void watch(std::span<const DVec3> points);
+  /// Its tiles round these points are to be had after each step from the next.
+  void share(std::span<const DVec3> points, float reach);
+  /// Of the last step that counts. Borrowed until the next one does.
+  std::span<const LFCmsWaterTile> shared() const { return shared_; }
+  /// Goes up with every new one of those.
+  uint64_t sharedAt() const { return sharedAt_; }
+  /// Of a copy: what a tile holds from the next look on.
+  bool put(uint64_t name, std::span<const uint8_t> bytes);
+  /// Of a copy: it does not look yet as it should.
+  bool stale() const;
+
   /// Works out the next 50 ms, or with `still` only what it looks like.
   void launch(bool still = false);
 
@@ -97,13 +111,16 @@ class Water {
   void read();
   /// What it looks like has to be fetched before the next step.
   void show();
-  bool drawn() const { return compute_ && compute_->drawn(); }
+  bool drawn() const { return copy_ || (compute_ && compute_->drawn()); }
 
   Ground& ground_;
   std::shared_ptr<Compute> compute_;
   WaterSettings settings_;
   std::unique_ptr<Lakes> lakes_;
   LFCmsFlood* flood_ = nullptr;
+  bool copy_ = false;
+  std::span<const LFCmsWaterTile> shared_;
+  uint64_t sharedAt_ = 0;
   bool out_ = false, still_ = false, failed_ = false;
   std::chrono::steady_clock::time_point since_;
   // Nothing moves and nothing was asked for: no step is worth making.

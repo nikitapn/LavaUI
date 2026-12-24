@@ -16,7 +16,7 @@ constexpr float kPixelError = 32, kFinest = 28;
 constexpr size_t kFrameBytes = 4 << 20;
 }  // namespace
 
-std::unique_ptr<GroundView> GroundView::make(LFRenderer* renderer, const Simulation& world, DVec3 eye, float focal, std::string& error) {
+std::unique_ptr<GroundView> GroundView::make(LFRenderer* renderer, const Shown& world, DVec3 eye, float focal, std::string& error) {
   const auto spec = world.groundSpec();
   if (!spec) return nullptr;
   std::unique_ptr<GroundView> view(new GroundView(renderer));

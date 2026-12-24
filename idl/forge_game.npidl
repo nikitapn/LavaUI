@@ -1,0 +1,14 @@
+/// Playing in one world from several machines (forge/net).
+///
+/// What the two sides say is packed by forge/net/messages.hpp; this is only
+/// the way there. A client picks a number that is hard to guess and opens
+/// both streams with it, over the same connection.
+module lava.forge.game;
+
+[trusted=false]
+interface GameServer {
+  /// Everything arrives, in the order it was sent in.
+  bidi_stream<vector<u8>, vector<u8>> Play(ticket: in u64);
+  /// The newest state, as datagrams: they may be lost, or be late.
+  [unreliable] bidi_stream<vector<u8>, vector<u8>> Fresh(ticket: in u64);
+}
