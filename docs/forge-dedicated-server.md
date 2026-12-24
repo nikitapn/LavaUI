@@ -94,7 +94,9 @@ readbacks used by simulation, observers and saves separate.
 
 ## 3. Commit water at predictable boundaries
 
-Start with 60 physics ticks per second, a 50 ms water interval and
+The engine has this clock (`SimClock`) for physics, power and PLC scans.
+Water takes its intervals from it, but still commits whenever its worker
+finishes. Start with 60 physics ticks per second, a 50 ms water interval and
 100 ms power and PLC scans. Advance every active surface against the
 same integer clock. Treat the water worker as one interval ahead of
 the last committed water state.
@@ -139,8 +141,10 @@ launching unnecessary GPU work.
 
 The current [SolidWorld](../Sources/LavaForgeEngine/SolidWorld.swift)
 already groups a physics world, terrain blocks and loose bodies.
-Keep one per active [surface frame](forge-orbits.md). Move the final
-`lf_physics_step` out of the [walker's loop](../Sources/LavaForgeEngine/WalkController.swift).
+Keep one per active [surface frame](forge-orbits.md).
+[`stepPhysics`](../Sources/LavaForgeEngine/LooseController.swift) already
+runs ships, the walker and one `lf_physics_step` per tick of
+[`SimClock`](../Sources/LavaForgeCore/SimClock.swift).
 Apply all player inputs and resulting impulses in stable order, then
 step each active world once. Run it even with zero players when loose
 objects still move. Give each player separate input, aim and grab state.

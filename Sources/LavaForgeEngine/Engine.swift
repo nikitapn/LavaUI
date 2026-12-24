@@ -649,7 +649,7 @@ final class Engine: @unchecked Sendable {
                 }
                 if !flood.sleeping && !flood.failed && !flood.waitingForLakes {
                     flood.owed = min(flood.owed + delta, 2 * Self.floodTick)
-                    var ticks = UInt32(flood.owed / Self.floodTick)
+                    var ticks = UInt32(flood.owed / Self.floodTick + 1e-6)
                     if Double(flood.lastStepSeconds) > Self.floodTick {
                         ticks = min(ticks, 1)
                     }
@@ -1047,6 +1047,8 @@ final class Engine: @unchecked Sendable {
     /// Somebody on foot (WalkController), and what they look like.
     var walk: Walk?
     var walkFigure: WalkFigure?
+    /// What moves by itself goes by its ticks.
+    var clock = SimClock()
     /// Counts edits of any terrain, for what is made from it.
     var terrainEdits = 0
     /// While somebody walks, or something is loose.
@@ -1059,7 +1061,8 @@ final class Engine: @unchecked Sendable {
     /// The electricity (PowerController), and the turbines' rotors: how far
     /// round each is, and how fast it turns, in radians.
     var power = PowerState()
-    var powerWait = 0.0
+    /// It has to be worked out anew at once, not at its next tick.
+    var powerDue = true
     let plc = PLCManager()
     let hmi = HMIManager()
     var turbines: [PartRef: (flow: Double, head: Double, gravity: Double)] = [:]
@@ -3645,20 +3648,22 @@ final class Engine: @unchecked Sendable {
             camera.fly(keys: flyKeys, speed: flySpeed, delta: Float(delta))
             dirty = true
         }
+        // The world goes by whole ticks; what is only seen, by the frame.
+        let ticks = clock.advance(by: delta), passed = Double(ticks.count) * SimClock.step
         syncSprings()
-        moveGates(paused ? 0 : delta)
-        advancePhysics(delta)
+        moveGates(paused ? 0 : passed)
+        advancePhysics(ticks, frame: delta)
         followStructures()
         followRivers()
-        if !paused { advanceRivers(delta) }
+        if !paused { advanceRivers(passed) }
         if !floods.isEmpty {
-            stepFloods(delta: paused ? 0 : delta)
+            stepFloods(delta: paused ? 0 : passed)
             if floods.values.contains(where: { !$0.sleeping }) { dirty = true }
         }
-        if !paused { advancePower(delta) }
-        if !paused { advanceSky(delta) }
+        if !paused { advancePower(ticks) }
+        if !paused { advanceSky(passed) }
         followCamera()
-        if !paused { plc.advance(engine: self, delta: delta) }
+        if !paused { plc.advance(engine: self, ticks) }
         hmi.advance(engine: self, delta: paused ? 0 : delta)
         if !paused {
             time += delta

@@ -130,7 +130,8 @@ extension Engine {
             return
         }
         let forward = thing.turn.turn(Vec3(0, 0, -1)), up = thing.turn.turn(Vec3(0, 1, 0))
-        walk.position = thing.shown + SIMD3<Double>(thing.turn.turn(ShipModel.helm))
+        let helm = SIMD3<Double>(thing.turn.turn(ShipModel.helm))
+        (walk.position, walk.shown) = (thing.at + helm, thing.shown + helm)
         (walk.up, walk.heading, walk.facing) = (up, forward, forward)
         walk.walker.velocity = (ship.velocity.x, ship.velocity.y, ship.velocity.z)
         (walk.stride, walk.swim, walk.lean, walk.depth, walk.holding) = (0, 0, 0, 0, 0.7)
@@ -182,11 +183,11 @@ extension Engine {
         return most
     }
 
-    /// Works out what each ship is to do this frame, and takes one to another
+    /// Works out what each ship is to do this tick, and takes one to another
     /// planet's space that has come nearer to it.
-    func flyShips(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ delta: Double) {
+    func flyShips(_ solid: SolidWorld, _ volumes: [VolumeFrame]) {
         for id in ships.keys where !isShip(id) || solid.loose[id] == nil { ground(id, solid) }
-        let span = Float(min(delta, 0.1))
+        let span = Float(SimClock.step)
         for (id, thing) in solid.loose where thing.body != 0 && !thing.lost && isShip(id) {
             let piloted = walk?.helm == id
             let own = self.volumes(of: id, volumes), (up, _) = pull(at: thing.middle, own)
@@ -334,16 +335,26 @@ extension Engine {
 
     /// Takes the cargo along.
     func followCargo(_ solid: SolidWorld) {
-        guard ships.values.contains(where: { !$0.cargo.isEmpty }) else { return }
-        for (id, ship) in ships {
+        for (id, ship) in ships where !ship.cargo.isEmpty {
+            guard let thing = solid.loose[id] else { continue }
+            for item in ship.cargo {
+                guard var crate = solid.loose[item.node], crate.aboard == id else { continue }
+                let middle = crate.turn.conjugate.turn(Vec3(crate.middle - crate.at))
+                crate.at = thing.at + SIMD3<Double>(thing.turn.turn(item.at))
+                crate.turn = (thing.turn * item.turn).normalized
+                crate.middle = crate.at + SIMD3<Double>(crate.turn.turn(middle))
+                solid.loose[item.node] = crate
+            }
+        }
+    }
+
+    /// Its nodes, where the ship is drawn.
+    func showCargo(_ solid: SolidWorld) {
+        for (id, ship) in ships where !ship.cargo.isEmpty {
             guard let thing = solid.loose[id] else { continue }
             for item in ship.cargo {
                 guard var crate = solid.loose[item.node], crate.aboard == id, let i = scene.index(of: item.node) else { continue }
-                let middle = crate.turn.conjugate.turn(Vec3(crate.middle - crate.at))
-                crate.at = thing.at + SIMD3<Double>(thing.turn.turn(item.at))
-                crate.shown = thing.shown + SIMD3<Double>(thing.turn.turn(item.at))
-                crate.turn = (thing.turn * item.turn).normalized
-                crate.middle = crate.at + SIMD3<Double>(crate.turn.turn(middle))
+                crate.shown = crate.at + (thing.shown - thing.at)
                 var next = scene.nodes[i].transform
                 (next.position, next.rotation) = (Vec3(crate.shown), crate.turn)
                 scene.update(at: i) { $0.transform = next }

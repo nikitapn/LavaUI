@@ -33,6 +33,9 @@ struct Loose {
     var lost = false
     /// The ship that flies with it (ShipController).
     var aboard: Int32?
+    var velocity = Vec3(0, 0, 0)
+    /// It did in the last ticks, and its node has not followed yet.
+    var moved = false
     /// Where it is drawn, by the time a frame is about.
     var shown = SIMD3<Double>.zero
     var middle: SIMD3<Double>
@@ -56,9 +59,10 @@ extension Engine {
         return made
     }
 
-    /// One frame of everything that moves by itself: the walker, and what is
-    /// loose.
-    func advancePhysics(_ delta: Double) {
+    /// Everything that moves by itself: the walker, and what is loose. What is
+    /// solid round them is seen to once a frame, and what they do at each of
+    /// its `ticks`; then the scene and the camera follow.
+    func advancePhysics(_ ticks: Range<Int>, frame: Double) {
         let any = scene.nodes.contains { $0.loose != nil }
         guard walk != nil || any else {
             if solid != nil {
@@ -68,33 +72,24 @@ extension Engine {
             return
         }
         let solid = solidWorld()
-        solid.frame += 1
         let volumes = volumeFrames(), worlds = scene.worldMatrices()
         let falling = syncLoose(solid, worlds)
         let anchors = surround(solid, volumes, worlds, falling: falling, waiting: false)
         watchWater(solid, volumes)
-        if !paused { flyShips(solid, volumes, delta) }
-        let pulls = paused ? [] : looseStep(solid, volumes, ready: anchors.ready)
-        advanceWalk(delta, volumes, ready: anchors.walker)
-        if let pulls { stepLoose(solid, pulls, delta) }
-        if !paused, pulls != nil { followLoose(solid, volumes, worlds) }
-        if let walk, walk.helm != nil {
-            followHelm(walk)
-            reportShip(walk)
-        }
+        for tick in ticks { stepPhysics(solid, volumes, tick, ready: anchors.ready, walkerReady: anchors.walker) }
+        if !paused { showLoose(solid, worlds) }
+        if let walk { showWalk(walk, Float(frame)) }
     }
 
-    /// Steps the physics by the same time always: a pile whose steps grow and
-    /// shrink with the frames creeps and never sleeps.
-    private func stepLoose(_ solid: SolidWorld, _ pulls: [LFPull], _ delta: Double) {
-        let step = 1.0 / 60
-        // A display of about that rate has one step a frame, not now and
-        // then none or two.
-        solid.owed += abs(delta - step) < 0.15 * step ? step : min(delta, 0.1)
-        while solid.owed > step - 1e-9 {
-            solid.owed = max(0, solid.owed - step)
-            lf_physics_step(solid.physics, pulls, UInt32(pulls.count), Float(step))
-        }
+    /// One tick. Paused, only the walker goes on.
+    private func stepPhysics(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ tick: Int, ready: Bool, walkerReady: Bool) {
+        if !paused { flyShips(solid, volumes) }
+        let pulls = paused ? nil : looseStep(solid, volumes, tick, ready: ready)
+        if let walk { stepWalk(walk, volumes, ready: walkerReady) }
+        guard let pulls else { return }
+        lf_physics_step(solid.physics, pulls, UInt32(pulls.count), Float(SimClock.step))
+        settleLoose(solid, volumes)
+        followCargo(solid)
     }
 
     /// Makes what the walker and the loose things could touch solid. Whether
@@ -235,6 +230,7 @@ extension Engine {
                 if moved { (known.at, known.turn, known.written) = (worlds[i].position, worlds[i].turn, node.transform) }
                 known.middle += known.at - (solid.loose[id]!.at)
                 known.shown = known.at
+                known.velocity = .zero
                 known.awake = true
                 known.lost = false
                 known.dragged = dragged
@@ -281,9 +277,9 @@ extension Engine {
         if thing.body != 0 { lf_loose_wake(solid.physics, thing.body) }
     }
 
-    /// What acts on each thing that is awake. Nil to wait a frame for the
+    /// What acts on each thing that is awake. Nil to wait a tick for the
     /// ground under one of them.
-    private func looseStep(_ solid: SolidWorld, _ volumes: [VolumeFrame], ready: Bool) -> [LFPull]? {
+    private func looseStep(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ tick: Int, ready: Bool) -> [LFPull]? {
         // Those without a body do not feel their ground go: after an edit
         // they are woken in turn, and lie down again if nothing is amiss.
         if solid.suspectsFor?.edits != terrainEdits || solid.suspectsFor?.gates != gatesAt || solid.suspectsFor?.constructs != scene.constructs {
@@ -303,10 +299,12 @@ extension Engine {
             return nil
         }
         solid.held = 0
+        // Held still it would fall asleep, and stay behind.
+        if let held = walk?.hold?.node { rouse(held, solid) }
         var pulls: [LFPull] = []
         for (id, thing) in solid.loose where thing.body != 0 && !thing.dragged {
             // A sleeper is asked now and then whether the water has come.
-            guard thing.awake || (Int(id) + solid.frame) % 16 == 0 else { continue }
+            guard thing.awake || (Int(id) + tick) % 16 == 0 else { continue }
             let volumes = ships[id] == nil ? volumes : self.volumes(of: id, volumes)
             let (up, gravity) = pull(at: thing.middle, volumes)
             // From its lowest: over the surface there is no water to be found.
@@ -350,13 +348,11 @@ extension Engine {
         return pulls
     }
 
-    /// The scene's nodes go where their bodies went.
-    private func followLoose(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ worlds: [Mat4]) {
-        var index: [Int32: Int] = [:]
-        for (i, node) in scene.nodes.enumerated() where node.loose != nil { index[node.id] = i }
+    /// Where their bodies are after a tick.
+    private func settleLoose(_ solid: SolidWorld, _ volumes: [VolumeFrame]) {
         for (id, was) in solid.loose where was.body != 0 && !was.dragged {
             var state = LFLoose()
-            guard let i = index[id], lf_loose_get(solid.physics, was.body, &state) != 0 else { continue }
+            guard lf_loose_get(solid.physics, was.body, &state) != 0 else { continue }
             // One that was asleep may have been run into.
             guard was.awake || state.awake != 0 else { continue }
             var thing = was
@@ -364,11 +360,28 @@ extension Engine {
             thing.at = SIMD3(state.position.0, state.position.1, state.position.2)
             thing.turn = Quat(x: state.rotation.0, y: state.rotation.1, z: state.rotation.2, w: state.rotation.3)
             thing.middle = SIMD3(state.middle.0, state.middle.1, state.middle.2)
+            thing.velocity = thing.awake ? Vec3(state.velocity.0, state.velocity.1, state.velocity.2) : .zero
+            thing.moved = true
+            if fellOut(thing.middle, self.volumes(of: id, volumes)) {
+                thing.lost = true
+                thing.awake = false
+                thing.body = 0
+                lf_physics_remove(solid.physics, was.body)
+            }
+            solid.loose[id] = thing
+        }
+    }
+
+    /// The scene's nodes go where their bodies went.
+    private func showLoose(_ solid: SolidWorld, _ worlds: [Mat4]) {
+        for (i, node) in scene.nodes.enumerated() where node.loose != nil {
+            guard var thing = solid.loose[node.id], !thing.dragged, thing.moved || (thing.awake && thing.body != 0) else { continue }
+            thing.moved = false
             // Where it will be by the time this frame is about.
-            let shown = thing.at + (thing.awake ? SIMD3<Double>(Vec3(state.velocity.0, state.velocity.1, state.velocity.2)) * solid.owed : .zero)
+            let shown = thing.at + SIMD3<Double>(thing.velocity) * clock.owed
             thing.shown = shown
-            var next = scene.nodes[i].transform
-            let parent = scene.nodes[i].parent
+            var next = node.transform
+            let parent = node.parent
             if parent >= 0, let world = worldMatrix(of: parent), let inverse = world.inverse {
                 next.position = Vec3(inverse.transform(shown))
                 next.rotation = (world.turn.conjugate * thing.turn).normalized
@@ -378,16 +391,10 @@ extension Engine {
             }
             scene.update(at: i) { $0.transform = next }
             thing.written = next
-            if fellOut(thing.middle, self.volumes(of: id, volumes)) {
-                thing.lost = true
-                thing.awake = false
-                thing.body = 0
-                lf_physics_remove(solid.physics, was.body)
-            }
-            solid.loose[id] = thing
+            solid.loose[node.id] = thing
             dirty = true
         }
-        followCargo(solid)
+        showCargo(solid)
     }
 
     private func fellOut(_ p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> Bool {
@@ -518,13 +525,13 @@ extension Engine {
     }
 
     /// Whatever is caught on something slips out of the hands.
-    func checkHold(_ walk: Walk, _ delta: Double) {
+    func checkHold(_ walk: Walk) {
         guard let hold = walk.hold else { return }
         guard let thing = solid?.loose[hold.node], !thing.lost, !thing.dragged else {
             walk.hold = nil
             return
         }
-        walk.hold!.strained = Vec3(hands(walk, thing) - thing.middle).length > 1.2 ? hold.strained + delta : 0
+        walk.hold!.strained = Vec3(hands(walk, thing) - thing.middle).length > 1.2 ? hold.strained + SimClock.step : 0
         if walk.hold!.strained > 0.6 { letGo(walk, throwing: false) }
     }
 }

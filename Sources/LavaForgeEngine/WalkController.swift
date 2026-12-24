@@ -19,6 +19,8 @@ final class Walk {
     var up = Vec3(0, 1, 0)
     /// How hard the ground pulls where they are, m/s².
     var gravity = VoxelConfig.earthGravity
+    /// Where they are drawn, by the time a frame is about.
+    var shown = SIMD3<Double>.zero
     /// Where the camera looks: along the ground, and up from it, radians.
     var heading: Vec3
     var pitch: Float = -0.2
@@ -82,6 +84,7 @@ final class Walk {
     /// clear of the water.
     var headHeight: Float { 1.62 + 0.55 * swim }
     var head: SIMD3<Double> { position + SIMD3<Double>(up * headHeight) }
+    var shownHead: SIMD3<Double> { shown + SIMD3<Double>(up * headHeight) }
     var swimming: Bool { walker.swimming != 0 }
     var forward: Vec3 { (heading * cosf(pitch) + up * sinf(pitch)).normalized }
 
@@ -164,16 +167,29 @@ extension Engine {
         }
         next.position = above - SIMD3<Double>(up * (fall * Float(Walk.reach)))
         next.lastGround = next.position
+        next.shown = next.position
         walk = next
         moveWalkCamera(next, 0)
     }
 
-    // MARK: A frame
+    // MARK: A tick and a frame
 
-    /// `ready`: the ground they stand on is there.
-    func advanceWalk(_ delta: Double, _ volumes: [VolumeFrame], ready: Bool) {
-        guard let walk else { return }
-        defer { aimWalk(walk) }
+    /// The camera, and what it is on, where the last tick left them.
+    func showWalk(_ walk: Walk, _ frame: Float) {
+        if walk.helm != nil {
+            followHelm(walk)
+            reportShip(walk)
+        }
+        if walk.helm == nil {
+            walk.shown = walk.position + SIMD3<Double>(walk.velocity) * clock.owed
+            moveWalkCamera(walk, frame)
+        }
+        aimWalk(walk)
+        dirty = true
+    }
+
+    /// One tick of theirs. `ready`: the ground they stand on is there.
+    func stepWalk(_ walk: Walk, _ volumes: [VolumeFrame], ready: Bool) {
         guard walk.helm == nil else {
             walk.jump = false
             return
@@ -186,21 +202,18 @@ extension Engine {
         walk.heading = Walk.across(walk.heading, up)
         walk.facing = Walk.across(walk.facing, up)
         // Held still rather than dropped through terrain not made yet.
-        guard ready else {
-            moveWalkCamera(walk, Float(delta))
-            return
-        }
+        guard ready else { return }
         // Whoever ground is heaped on comes out on top of it.
         let lift = buried(at: walk.position + SIMD3<Double>(up) * 0.9, up: up, volumes)
         if lift > 0 {
             walk.position += SIMD3<Double>(up) * lift
             walk.walker.velocity = (0, 0, 0)
         }
-        checkHold(walk, delta)
+        checkHold(walk)
         let right = walk.heading.cross(up)
         let along: Float = (flyKeys.contains(.forward) ? 1 : 0) - (flyKeys.contains(.backward) ? 1 : 0)
         let aside: Float = (flyKeys.contains(.right) ? 1 : 0) - (flyKeys.contains(.left) ? 1 : 0)
-        let span = min(delta, 0.1), steps = max(1, Int((span * 60).rounded(.up)))
+        let span = SimClock.step
         let water = water(at: walk.position, volumes)
         let depth = water?.depth ?? 0
         // The solver's surface moves twenty times a second, in steps.
@@ -223,14 +236,11 @@ extension Engine {
         }
 
         let start = walk.position, surface = walk.depth, flow = walk.flow
-        for _ in 0..<steps {
-            let risen = Vec3(walk.position - start).dot(up)
-            var input = LFWalkerInput(up: (up.x, up.y, up.z), wish: (wish.x, wish.y, wish.z), jump: walk.jump ? 1 : 0,
-                                      depth: surface > 0 ? surface - risen : 0, flow: (flow.x, flow.y, flow.z),
-                                      rise: flyKeys.contains(.up) ? 1 : 0, sink: flyKeys.contains(.down) ? 1 : 0, gravity: gravity)
-            lf_walker_step(walk.solid.physics, &walk.walker, &input, Float(span) / Float(steps))
-            walk.jump = false
-        }
+        var input = LFWalkerInput(up: (up.x, up.y, up.z), wish: (wish.x, wish.y, wish.z), jump: walk.jump ? 1 : 0,
+                                  depth: max(surface, 0), flow: (flow.x, flow.y, flow.z),
+                                  rise: flyKeys.contains(.up) ? 1 : 0, sink: flyKeys.contains(.down) ? 1 : 0, gravity: gravity)
+        lf_walker_step(walk.solid.physics, &walk.walker, &input, Float(span))
+        walk.jump = false
         if surface > 0 { walk.depth = surface - Vec3(walk.position - start).dot(up) }
         if walk.walker.on_ground != 0 || walk.swimming {
             walk.lastGround = walk.position
@@ -268,8 +278,6 @@ extension Engine {
         walk.stroke += ((strokes ? 1 : 0) - walk.stroke) * ease
         let lean = strokes ? acosf(min(max(through.normalized.dot(up), -1), 1)) * 0.93 : walk.swimming ? 0.15 : 0
         walk.lean += (lean - walk.lean) * ease
-        moveWalkCamera(walk, Float(delta))
-        dirty = true
     }
 
     func turnWalk(dx: Float, dy: Float) {
@@ -306,8 +314,8 @@ extension Engine {
         // whatever the middle of the view is on. From the eyes there is none.
         let right = forward.cross(walk.up).normalized
         let aside = 0.5 * min(walk.room / 1.5, 1)
-        let clear = max(0, walk.cast(walk.head, right * (aside + gap)) * (aside + gap) - gap)
-        let past = walk.head + SIMD3<Double>(right * clear)
+        let clear = max(0, walk.cast(walk.shownHead, right * (aside + gap)) * (aside + gap) - gap)
+        let past = walk.shownHead + SIMD3<Double>(right * clear)
         let free = walk.cast(past, forward * -(walk.distance + gap)) * (walk.distance + gap) - gap
         var most = walk.distance
         // It stays on the side of the surface that the head is on.
@@ -343,7 +351,7 @@ extension Engine {
         // From inside the head there is only its back to see.
         guard let walk, walk.room > 0.6 else { return }
         let up = walk.up, z = walk.facing, x = up.cross(z).normalized
-        let at = Vec3(walk.position - eye)
+        let at = Vec3(walk.shown - eye)
         let swing = min(walk.stride, 1.8), run = max(0, swing - 1), phase = walk.phase
         // Hips drop as the legs part.
         let bob = -0.03 * swing * abs(sinf(phase))

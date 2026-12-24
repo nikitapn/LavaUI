@@ -8,7 +8,7 @@ import LavaForgeCore
 /// per-scan instruction budget (`50_000` steps) and retained globals. Programs are compiled
 /// out-of-process by the statically-linked `stc` helper binary (target-free LLVM `-O2`).
 final class PLCManager {
-    static let scanInterval: Double = 0.1      // 10 Hz deterministic scan rate
+    static let scanTicks = 6                   // 10 Hz deterministic scan rate
     static let stepLimit: UInt64 = 50_000      // per-scan instruction budget
     static let maxConsoleLines = 64
 
@@ -126,7 +126,6 @@ final class PLCManager {
     }
 
     private var instances: [String: Instance] = [:]
-    private var scanAccum: Double = 0
     private var syncedPartIds: Set<String> = []
 
     init() {
@@ -285,11 +284,9 @@ final class PLCManager {
     }
 
     /// Ticks all running & powered PLC controllers at 10 Hz.
-    func advance(engine: Engine, delta: Double) {
+    func advance(engine: Engine, _ ticks: Range<Int>) {
         syncControllers(engine: engine)
-        scanAccum += delta
-        guard scanAccum >= Self.scanInterval else { return }
-        scanAccum = min(scanAccum - Self.scanInterval, Self.scanInterval)
+        guard SimClock.due(every: Self.scanTicks, in: ticks) else { return }
 
         for inst in instances.values where inst.running && inst.powered && inst.hasLoadedModule {
             runOneScan(engine: engine, instance: inst)
@@ -617,7 +614,7 @@ final class PLCManager {
                     c.parts[k].state = st
                 }
                 engine.scene.constructs = engine.authored.constructs
-                engine.powerWait = 0
+                engine.powerDue = true
                 engine.dirty = true
             }
             return 0

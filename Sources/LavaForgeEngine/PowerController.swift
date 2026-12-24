@@ -46,10 +46,11 @@ extension Engine {
 
     /// What the water does at the turbines, the rotors with it, and ten
     /// times a second the electricity.
-    func advancePower(_ delta: Double) {
-        powerWait -= delta
-        if powerWait <= 0 {
-            powerWait = 0.1
+    func advancePower(_ ticks: Range<Int>) {
+        let delta = Double(ticks.count) * SimClock.step
+        // Just before the controllers, which scan at the same ticks.
+        if powerDue || SimClock.due(every: 6, in: ticks) {
+            powerDue = false
             readTurbines()
             let before = power
             if turbines.isEmpty && scene.cables.isEmpty {
@@ -136,7 +137,7 @@ extension Engine {
         scene.cables = authored.cables
         history.record(before: before, after: Authoring(scene: authored, selected: selected), label: label,
                        now: ProcessInfo.processInfo.systemUptime)
-        powerWait = 0
+        powerDue = true
         dirty = true
     }
 

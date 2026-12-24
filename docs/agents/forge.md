@@ -138,9 +138,14 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   size with that define. Walking is in `WalkController.swift`, what is solid in
   `SolidWorld.swift`, what falls and floats in `LooseController.swift` and
   ships in `ShipController.swift`
-  ([Walking](../forge-build-system.md#9-walking)). Step the world only by
-  1/60 s (`stepLoose`): piles never sleep with steps that vary. The engine's agent command
-  `walk` starts it, holds keys and says where the walker is.
+  ([Walking](../forge-build-system.md#9-walking)). Everything that
+  moves by itself goes by the whole 1/60 s ticks of `Engine.clock`
+  (`SimClock`), never by the frame's time: walking, ships and the physics in
+  `stepPhysics`, power and PLC scans every sixth tick. What is only seen
+  (the camera, `shown`) goes by the frame, in `showLoose` and `showWalk`.
+  `LAVA_FORGE_FPS=30` or `144` on the app runs the engine at that rate: what
+  things do must not change. The engine's agent command `walk` starts it,
+  holds keys and says where the walker is, and at which tick.
 - The [orbits and local physics proposal](../forge-orbits.md) covers moving
   planets, moons and asteroids, surface-local collision worlds, sleep,
   and transfers between frames.

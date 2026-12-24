@@ -54,11 +54,8 @@ final class SolidWorld {
     /// Those that may have lost what they lie on, to be looked at a few at a time.
     var suspects: [Int32] = []
     var suspectsFor: (edits: Int, constructs: [Construct], gates: Engine.GateOpenings)?
-    /// Frames waited for terrain under something that moves.
+    /// Ticks waited for terrain under something that moves.
     var held = 0
-    /// Time passed that has not been stepped yet, seconds.
-    var owed = 0.0
-    var frame = 0
 
     deinit {
         // The meshes must outlive the bodies made of them.

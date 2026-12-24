@@ -341,7 +341,8 @@ let outbox = Outbox(viewport: viewport)
 engine.outbox = outbox
 outbox.send("Hello") { try await $0.hello(engine: ownReference) }
 
-let frameInterval = 1.0 / 60
+// LAVA_FORGE_FPS draws at another rate, to see that nothing goes by it.
+let frameInterval = 1.0 / min(max(ProcessInfo.processInfo.environment["LAVA_FORGE_FPS"].flatMap(Double.init) ?? 60, 5), 500)
 var last = Date().timeIntervalSince1970
 var nextFrame = last + frameInterval
 

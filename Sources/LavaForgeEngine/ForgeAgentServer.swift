@@ -509,9 +509,9 @@ extension Engine {
                 walkButton(UInt8(clamping: button), pressed: true)
                 walkButton(UInt8(clamping: button), pressed: false)
             }
-            guard let walk else { return ["ok": true, "walking": false] }
+            guard let walk else { return ["ok": true, "walking": false, "tick": clock.tick] }
             let p = walk.position, v = walk.velocity
-            return ["ok": true, "walking": true, "position": [p.x, p.y, p.z], "speed": Double(v.length),
+            return ["ok": true, "walking": true, "tick": clock.tick, "position": [p.x, p.y, p.z], "speed": Double(v.length),
                     "up": [Double(walk.up.x), Double(walk.up.y), Double(walk.up.z)],
                     "heading": [Double(walk.heading.x), Double(walk.heading.y), Double(walk.heading.z)],
                     "on_ground": walk.walker.on_ground != 0, "swimming": walk.swimming, "depth": Double(walk.depth),
