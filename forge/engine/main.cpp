@@ -11,6 +11,7 @@
 
 #include "agent.hpp"
 #include "editor.hpp"
+#include "forge/net/key.hpp"
 #include "forge/net/quic.hpp"
 #include <nprpc/nprpc.hpp>
 
@@ -112,9 +113,12 @@ int main(int argc, char** argv) {
   // The app's runtime, or one of its own as soon as it is asked for: there
   // can be only one.
   nprpc::Rpc* rpc = editor ? &editor->rpc() : nullptr;
-  engine.setRoad([&rpc](const std::filesystem::path& invitation) {
+  engine.setRoad([&rpc](const std::filesystem::path& invitation) -> Engine::Way {
     if (!rpc) rpc = nprpc::RpcBuilder().set_log_level(nprpc::LogLevel::error).build(), rpc->start_thread_pool(2);
-    return net::join(*rpc, invitation);
+    std::string error;
+    net::Bytes key = net::playerKey(net::stateFolder() / "players", invitation, error);
+    if (key.empty()) throw std::runtime_error(error);
+    return {net::join(*rpc, invitation), std::move(key)};
   });
   if (agent) {
     std::vector<std::filesystem::path> content;

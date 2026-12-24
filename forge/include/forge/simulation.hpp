@@ -337,6 +337,11 @@ class Simulation : public Shown {
   /// Of its last step that counts, until the next tick. Empty when `since` is
   /// of that step already; it is then of this one.
   std::vector<WaterTile> sharedWater(uint64_t& since) const;
+  /// How high all lakes stand, packed: `Changes::levels` go on from there.
+  std::vector<uint8_t> sharedLevels() const;
+  /// How the rivers differ from when they rest, packed. Nothing when `since` is
+  /// of that already; it is then of this.
+  std::optional<std::vector<uint8_t>> sharedRivers(uint64_t& since) const;
   void lookFrom(DVec3 eye) override;
   Hit cast(DVec3 origin, Vec3 ray) const override;
   std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const override;

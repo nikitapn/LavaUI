@@ -36,9 +36,11 @@ water by tiles of 16 by 16 columns, goes as datagrams, and is owed to a player
 until a packet that held its newest state is acknowledged: so the last tile to
 dry up arrives too. A player's own walking is guessed at once and corrected.
 [Tests](../forge/tests/test_net.cpp) run it with latency, reordering and loss,
-and [over QUIC](../forge/tests/test_quic.cpp). Not sent yet: the levels of
-lakes and the course of rivers as they change (a player sees them as the world
-began), and flying drops. Rejoining makes a new player.
+and [over QUIC](../forge/tests/test_quic.cpp). The levels of the lakes and what
+is missing in the rivers go the ordered way: all of it to who comes, and then
+what changes. Who comes back is where they went from, known by a key that only
+they and the server have, also once the server went on from a save. Not sent
+yet: flying drops.
 
 This is the target architecture. The Swift engine remains the working
 implementation today. Other new target names, interfaces and library choices

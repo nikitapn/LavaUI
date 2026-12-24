@@ -124,11 +124,12 @@ bool Remote::Track<S>::show(double tick, S& out) {
 
 // MARK: Coming in
 
-Remote::Remote(std::unique_ptr<Link> link, std::string name, std::vector<std::filesystem::path> content, std::shared_ptr<Compute> compute)
+Remote::Remote(std::unique_ptr<Link> link, std::string name, std::vector<std::filesystem::path> content, std::shared_ptr<Compute> compute,
+               Bytes key)
     : link_(std::move(link)), content_(std::move(content)), compute_(std::move(compute)), copy_(std::make_unique<Copy>()) {
   static std::atomic<int> count = 0;
   scratch_ = std::filesystem::temp_directory_path() / ("forge-joined-" + std::to_string(getpid()) + "-" + std::to_string(++count) + ".cms");
-  link_->sure(written(ToServer(Hello{kVersion, std::move(name)})));
+  link_->sure(written(ToServer(Hello{kVersion, std::move(name), std::move(key)})));
 }
 
 Remote::~Remote() {
@@ -151,7 +152,7 @@ void Remote::begin(const Welcome& w) {
   sea_ = w.sea;
   now_ = double(w.tick);
   stage_ = Stage::Loading;
-  if (!w.cuts) load();
+  if (!w.cuts && !w.levels) load();
 }
 
 void Remote::load() {
@@ -159,7 +160,9 @@ void Remote::load() {
     loading_ = std::async(std::launch::deferred, [] { return std::string(); });
     return;
   }
-  loading_ = std::async(std::launch::async, [this, w = welcome_, cuts = std::move(cuts_)]() -> std::string {
+  loading_ = std::async(std::launch::async, [this, w = welcome_, cuts = std::move(parts_)]() mutable -> std::string {
+    const Bytes levels(cuts.begin() + ptrdiff_t(w.cuts), cuts.end());
+    cuts.resize(w.cuts);
     // Whatever path it is called by over there, only its name counts here.
     const auto find = [&](const Content& c) -> std::filesystem::path {
       const auto name = std::filesystem::path(c.name).filename();
@@ -183,7 +186,7 @@ void Remote::load() {
     copy_->ground = Ground::make(spec, cuts.empty() ? std::string() : scratch_.string(), copy_->physics, error);
     WaterSettings water;
     water.spacing = w.spacing.value_or(1), water.sea = w.sea, water.late = lateWater, water.giveUpSeconds = 30;
-    if (copy_->ground && w.spacing) copy_->water = Water::copy(*copy_->ground, compute_, water, error);
+    if (copy_->ground && w.spacing) copy_->water = Water::copy(*copy_->ground, compute_, water, levels, error);
     return error;
   });
 }
@@ -302,9 +305,10 @@ void Remote::sure(const Bytes& bytes) {
   if (stage_ == Stage::Greeting) return fail("The server did not say what world it is.");
   if (const auto* m = std::get_if<Part>(&*message)) {
     if (loading_.valid() || stage_ != Stage::Loading) return fail("The server sent more than it said.");
-    cuts_.insert(cuts_.end(), m->bytes.begin(), m->bytes.end());
-    if (cuts_.size() > welcome_.cuts) return fail("The server sent more than it said.");
-    if (cuts_.size() == welcome_.cuts) load();
+    parts_.insert(parts_.end(), m->bytes.begin(), m->bytes.end());
+    const uint64_t said = welcome_.cuts + welcome_.levels;
+    if (said < welcome_.cuts || parts_.size() > said) return fail("The server sent more than it said.");
+    if (parts_.size() == said) load();
   } else if (const auto* m = std::get_if<Added>(&*message)) {
     add(*m);
   } else if (std::get_if<Whole>(&*message)) {
@@ -313,6 +317,10 @@ void Remote::sure(const Bytes& bytes) {
     for (const EntityId id : m->ids) take(id);
   } else if (const auto* m = std::get_if<Cuts>(&*message)) {
     digs_.insert(digs_.end(), m->cuts.begin(), m->cuts.end());
+  } else if (auto* change = std::get_if<Levels>(&*message)) {
+    levels_.push_back(std::move(change->change));
+  } else if (auto* rivers = std::get_if<Rivers>(&*message)) {
+    rivers_ = std::move(rivers->changes);
   } else if (const auto* m = std::get_if<You>(&*message)) {
     you_ = m->player;
     me_ = std::make_unique<Me>();
@@ -481,11 +489,19 @@ const Changes& Remote::step(const Input& input) {
 /// Digs while nothing reads the ground, and then has the water drawn again.
 void Remote::flow() {
   if (stage_ != Stage::Playing || !copy_->ground) return;
+  if (copy_->water && rivers_) {
+    if (!copy_->water->showRivers(*std::exchange(rivers_, {}))) return fail("What the server said of the rivers makes no sense.");
+  }
   if (copy_->water) {
     std::string failure;
     const Water::Turn turn = copy_->water->collect(failure);
     if (turn == Water::Turn::Late) return;
     if (turn == Water::Turn::Failed) copy_->water.reset();  // the rest goes on
+  }
+  // As in the world itself: not dug again before the lakes know of the last.
+  if (copy_->water && unfollowed_) {
+    if (!copy_->water->follow()) return;
+    unfollowed_ = false;
   }
   for (const Cut& c : digs_) {
     copy_->ground->cut(c.at, c.radius, c.add);
@@ -494,6 +510,7 @@ void Remote::flow() {
   const bool dug = !std::exchange(digs_, {}).empty();
   if (!copy_->water) return;
   const bool walls = std::exchange(copy_->wallsChanged, false);
+  unfollowed_ |= dug || walls, look_ |= dug || walls;
   if (walls) {
     std::vector<LFCmsSolid> solids;
     const auto add = [&](const Pose& pose, const BlocksSpec::Block& b) {
@@ -513,7 +530,13 @@ void Remote::flow() {
     }
     copy_->water->setSolids(solids);
   }
-  if ((ticks_ % kWaterEvery == 0 && copy_->water->stale()) || dug || walls) copy_->water->launch(true);
+  if (unfollowed_) {
+    if (!copy_->water->follow()) return;
+    unfollowed_ = false;
+  }
+  for (Bytes& change : std::exchange(levels_, {})) copy_->water->tellLevels(std::move(change));
+  if (std::string failure; !copy_->water->refresh(failure)) return fail(failure);
+  if ((ticks_ % kWaterEvery == 0 && copy_->water->stale()) || std::exchange(look_, false)) copy_->water->launch(true);
 }
 
 void Remote::show() {

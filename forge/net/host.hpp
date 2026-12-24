@@ -31,8 +31,18 @@ class Host {
     /// How far off they are told of water that runs, m.
     float waterReach = 160;
   };
+  /// Somebody who was here, by the key they came with. It is a secret between
+  /// the two of them.
+  struct Person {
+    Bytes key;
+    std::string name;
+    DVec3 at;
+    Vec3 heading{0, 0, 1};
+    float pitch = 0;
+  };
   /// Reads the files the world is made of once, to say which they are.
-  Host(Simulation& world, Options options);
+  /// `known`: from `people` of an earlier one with this world.
+  Host(Simulation& world, Options options, std::vector<Person> known = {});
   /// Everybody leaves.
   ~Host();
   Host(const Host&) = delete;
@@ -44,6 +54,9 @@ class Host {
   void before(std::vector<Request>& requests);
   /// After it. Changes of the world made between ticks are in there too.
   void after(const Changes& changes);
+
+  /// Everybody who was here and can come back, and where they are or were.
+  std::vector<Person> people() const;
 
   struct Guest {
     std::string name;
@@ -75,10 +88,14 @@ class Host {
   struct Observer {
     std::unique_ptr<Link> link;
     std::string name;
+    Bytes key;
     bool greeted = false, gone = false;
     /// When they were last heard of.
     Tick heardAt = 0;
     EntityId player;
+    /// The last request of somebody they took over from, whose numbers theirs
+    /// go on from.
+    uint32_t askedBefore = 0, asked = 0;
 
     // The sure way: what waits, and how much was handed over and read.
     std::deque<Bytes> queue;
@@ -102,6 +119,12 @@ class Host {
     uint64_t sent = 0;
   };
   void listen(Observer& o, std::vector<Request>& requests);
+  /// While they are in the world.
+  std::optional<Person> person(const Observer& o) const;
+  void leave(Observer& o);
+  /// Whether somebody can stand there now.
+  bool room(DVec3 at) const;
+  void enter(Observer& o);
   void greet(Observer& o, const Hello& hello);
   void heed(Observer& o, const Steps& steps);
   void feed(Observer& o);
@@ -129,9 +152,15 @@ class Host {
   /// The water round them, as of its last step.
   std::map<uint64_t, Tile> water_;
   uint64_t waterAt_ = 0;
+  uint64_t riversAt_ = 0;
+  std::map<Bytes, Person> people_;
   /// Players as others see them: which input that is counts for nobody else.
   std::map<EntityId, PlayerState> seen_;
 };
+
+/// Those of a world, in a file beside its save that is only for its owner.
+bool writePeople(const std::filesystem::path& file, std::vector<Host::Person> people);
+std::vector<Host::Person> readPeople(const std::filesystem::path& file, std::string& error);
 
 /// The size and the hash of a file, to know it again.
 std::optional<Content> contentOf(const std::filesystem::path& file);

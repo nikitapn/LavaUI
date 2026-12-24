@@ -1,10 +1,12 @@
 #include "forge/net/host.hpp"
 
+#include <fcntl.h>
 #include <unistd.h>
 #include <xxhash.h>
 
 #include <algorithm>
 #include <fstream>
+#include <functional>
 
 namespace forge::net {
 
@@ -17,6 +19,14 @@ constexpr size_t kMostWaiting = 10;
 constexpr int kStarved = 15;
 /// And so long without a word, and they are gone.
 constexpr Tick kSilence = 10 * kTickRate;
+/// How often they hear of a river that changes, ticks.
+constexpr Tick kRivers = 30;
+/// A key is random and this long at least, and nobody is kept for a longer one.
+constexpr size_t kKeyLeast = 16, kKeyMost = 64;
+/// So many are remembered: anybody with the invitation can make up more.
+constexpr size_t kMostPeople = 10000;
+/// How tall somebody is, m.
+constexpr double kTall = 1.7;
 
 uint64_t nameOf(EntityId id) { return uint64_t(id.index) << 32 | id.generation; }
 EntityId idOf(uint64_t name) { return {uint32_t(name >> 32), uint32_t(name)}; }
@@ -38,7 +48,8 @@ std::optional<Content> contentOf(const std::filesystem::path& file) {
   return c;
 }
 
-Host::Host(Simulation& world, Options options) : world_(world), options_(options) {
+Host::Host(Simulation& world, Options options, std::vector<Person> known) : world_(world), options_(options) {
+  for (Person& p : known) people_[p.key] = std::move(p);
   if (const auto ground = world.groundSpec()) {
     if (!ground->recipe.empty()) recipe_ = contentOf(ground->recipe);
     if (!ground->planet.empty()) planet_ = contentOf(ground->planet);
@@ -46,8 +57,7 @@ Host::Host(Simulation& world, Options options) : world_(world), options_(options
 }
 
 Host::~Host() {
-  for (const auto& o : observers_)
-    if (o->player) world_.remove(o->player);
+  for (const auto& o : observers_) leave(*o);
   world_.shareWater({}, 0);
 }
 
@@ -59,6 +69,77 @@ void Host::welcome(std::unique_ptr<Link> link) {
 void Host::say(Observer& o, const Bytes& message) {
   o.queue.push_back(message);
   o.queued += message.size();
+}
+
+std::optional<Host::Person> Host::person(const Observer& o) const {
+  const auto now = o.player && !o.key.empty() ? world_.player(o.player) : std::nullopt;
+  if (!now) return std::nullopt;
+  return Person{o.key, o.name, now->at, now->heading, now->pitch};
+}
+
+std::vector<Host::Person> Host::people() const {
+  auto all = people_;
+  for (const auto& o : observers_)
+    if (auto p = person(*o)) all[o->key] = std::move(*p);
+  std::vector<Person> out;
+  for (auto& [key, p] : all) out.push_back(std::move(p));
+  return out;
+}
+
+/// What they carry stays where they go from.
+void Host::leave(Observer& o) {
+  if (!o.player) return;
+  if (auto p = person(o); p && (people_.size() < kMostPeople || people_.contains(o.key))) people_[o.key] = std::move(*p);
+  world_.remove(std::exchange(o.player, {}));
+}
+
+bool Host::room(DVec3 at) const {
+  const DVec3 up = world_.settings().planetRadius > 0 ? normalized(at) : DVec3{0, 1, 0};
+  const DVec3 head = at + up * kTall;
+  // A crate can be pushed aside.
+  const auto free = [&](DVec3 from, DVec3 to) {
+    const auto hit = world_.cast(from, Vec3(to - from));
+    return hit.far >= 1 || hit.loose ? 1.0 : double(hit.far);
+  };
+  const auto ground = [&](DVec3 from, DVec3 to) {
+    const double far = length(to - from);
+    const auto hit = world_.groundAlong(from, Vec3((to - from) * (1 / far)));
+    return hit ? std::min(length(*hit - from) / far, 1.0) : 1.0;
+  };
+  // Surfaces are only met from outside. So what is met on the way back from
+  // where one can see to is something that one is in.
+  constexpr double kFar = 200;
+  const DVec3 low = at + up * 0.3;
+  for (const auto& way : {std::function<double(DVec3, DVec3)>(free), std::function<double(DVec3, DVec3)>(ground)}) {
+    if (way(head, low) < 1) return false;
+    const DVec3 end = head + up * (kFar * way(head, head + up * kFar) - 0.05);
+    if (dot(end - head, up) > 0 && way(end, head) < 1) return false;
+  }
+  return true;
+}
+
+/// Where they were, or as somebody new.
+void Host::enter(Observer& o) {
+  // Their last connection may not have noticed yet that it is one: they are
+  // still there, with what they hold.
+  for (const auto& other : observers_)
+    if (other.get() != &o && other->player && !o.key.empty() && other->key == o.key) {
+      o.player = std::exchange(other->player, {});
+      o.askedBefore = o.asked = other->asked;
+      other->gone = true;
+      if (const auto now = world_.player(o.player)) world_.input(o.player, {++inputs_, 0, now->heading, now->pitch});
+      return;
+    }
+  if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) {
+    const Person& p = it->second;
+    // Something may be there by now, or it was filled in.
+    if (room(p.at)) {
+      o.player = world_.join(p.at, p.heading);
+      world_.input(o.player, {++inputs_, 0, p.heading, p.pitch});
+      return;
+    }
+  }
+  o.player = world_.join(options_.spawn, options_.heading);
 }
 
 Added::One Host::described(EntityId id) const {
@@ -73,14 +154,19 @@ void Host::greet(Observer& o, const Hello& hello) {
   };
   if (hello.version != kVersion)
     return refuse("The server speaks version " + std::to_string(kVersion) + " and you speak " + std::to_string(hello.version) + ".");
+  if (!hello.key.empty() && (hello.key.size() < kKeyLeast || hello.key.size() > kKeyMost)) return refuse("The key is none.");
+  o.key = hello.key;
+  // Somebody who comes again has their place already; not one who is loading.
+  for (const auto& other : observers_)
+    if (other.get() != &o && !other->player && !o.key.empty() && other->key == o.key) other->gone = true;
   // Reserve a place through loading. Other pending hellos still have to ask.
-  const auto admitted = std::ranges::count_if(observers_, [](const auto& guest) { return guest->greeted && !guest->gone; });
+  const auto admitted = std::ranges::count_if(observers_, [&o](const auto& guest) { return guest->greeted && !guest->gone && (o.key.empty() || guest->key != o.key); });
   if (size_t(admitted) >= options_.most) return refuse("The server is full.");
   o.name = hello.name.substr(0, 64);
   o.greeted = true;
 
   Welcome w{.tick = world_.tick(), .gravity = world_.settings().gravity, .planetRadius = world_.settings().planetRadius, .ground = false,
-            .recipe = recipe_, .planet = planet_, .extent = 0, .depth = 0, .seed = {}, .sea = world_.sea(), .spacing = {}, .cuts = 0};
+            .recipe = recipe_, .planet = planet_, .extent = 0, .depth = 0, .seed = {}, .sea = world_.sea(), .spacing = {}, .cuts = 0, .levels = 0};
   if (const auto water = world_.waterSettings()) w.spacing = water->spacing;
   Bytes cuts;
   if (const auto ground = world_.groundSpec()) {
@@ -96,9 +182,15 @@ void Host::greet(Observer& o, const Hello& hello) {
     if (!error.empty()) return refuse("What was dug could not be read: " + error);
   }
   w.cuts = cuts.size();
+  const Bytes levels = world_.sharedLevels();
+  w.levels = levels.size();
+  cuts.insert(cuts.end(), levels.begin(), levels.end());
   say(o, written(ToClient(w)));
   for (size_t at = 0; at < cuts.size(); at += kPartBytes)
     say(o, written(ToClient(Part{{cuts.begin() + ptrdiff_t(at), cuts.begin() + ptrdiff_t(std::min(cuts.size(), at + kPartBytes))}})));
+
+  uint64_t any = 0;
+  if (auto rivers = world_.sharedRivers(any); rivers && !rivers->empty()) say(o, written(ToClient(Rivers{std::move(*rivers)})));
 
   // Some at a time: the ones that things are tied to come before the ties.
   auto all = world_.everything();
@@ -163,11 +255,15 @@ void Host::listen(Observer& o, std::vector<Request>& requests) {
     }
     if (const auto* hello = std::get_if<Hello>(&*said); hello && !o.greeted) greet(o, *hello);
     if (std::get_if<Ready>(&*said) && o.greeted && !o.player) {
-      o.player = world_.join(options_.spawn, options_.heading);
+      enter(o);
       say(o, written(ToClient(You{o.player})));
     }
     // Who it is from is not theirs to say.
-    if (const auto* ask = std::get_if<Ask>(&*said); ask && o.player) requests.push_back({o.player, ask->id, ask->action});
+    if (const auto* ask = std::get_if<Ask>(&*said); ask && o.player) {
+      const uint32_t id = o.askedBefore + ask->id;
+      o.asked = std::max(o.asked, id);
+      requests.push_back({o.player, id, ask->action});
+    }
   }
   while (const auto packet = o.link->nextFresh())
     if (const auto steps = net::read<Steps>(*packet)) heed(o, *steps), o.heardAt = world_.tick();
@@ -200,7 +296,7 @@ void Host::before(std::vector<Request>& requests) {
     if (!o->gone) feed(*o);
     if (o->gone && o->player) {
       std::erase_if(requests, [&](const Request& r) { return r.player == o->player; });
-      world_.remove(std::exchange(o->player, {}));
+      leave(*o);
     }
   }
   std::erase_if(observers_, [](const auto& o) { return o->gone; });
@@ -274,6 +370,9 @@ void Host::after(const Changes& changes) {
   std::vector<Bytes> all;
   if (!changes.removed.empty()) all.push_back(written(ToClient(Removed{changes.tick, changes.removed})));
   if (!changes.cuts.empty()) all.push_back(written(ToClient(Cuts{changes.cuts})));
+  for (const Bytes& change : changes.levels) all.push_back(written(ToClient(Levels{change})));
+  if (changes.tick % kRivers == 0)
+    if (auto rivers = world_.sharedRivers(riversAt_)) all.push_back(written(ToClient(Rivers{std::move(*rivers)})));
   std::vector<std::pair<EntityId, Bytes>> added;
   for (const EntityId id : changes.added) {
     Added one{changes.tick, {}};
@@ -300,7 +399,7 @@ void Host::after(const Changes& changes) {
     for (const EntityId id : moved) owe(o, {Kind::Player, id}, changes.tick);
     for (const auto& of : changes.machines) owe(o, {Kind::Machine, of.id}, changes.tick);
     for (const Result& r : changes.results)
-      if (r.player == o.player) say(o, written(ToClient(Answer{r.request, r.outcome, r.tick})));
+      if (r.player == o.player && r.request > o.askedBefore) say(o, written(ToClient(Answer{r.request - o.askedBefore, r.outcome, r.tick})));
     if (waterAt_ != water || changes.tick % 15 == 0) tellWater(o);
     tell(o);
   }
@@ -389,6 +488,49 @@ std::vector<Host::Guest> Host::guests() const {
   for (const auto& o : observers_)
     out.push_back({o->name, o->player, o->queued - o->got, o->owed.size(), o->roundTrip, uint32_t(o->inputs.size()), o->sent});
   return out;
+}
+
+// MARK: Kept
+
+template <class A>
+void io(A& a, Host::Person& p) { io(a, p.key), io(a, p.name), io(a, p.at), io(a, p.heading), io(a, p.pitch); }
+
+namespace {
+struct Kept {
+  uint32_t version = 1;
+  std::vector<Host::Person> people;
+};
+template <class A>
+void io(A& a, Kept& k) { io(a, k.version), io(a, k.people); }
+}  // namespace
+
+bool writePeople(const std::filesystem::path& file, std::vector<Host::Person> people) {
+  const auto fresh = file.string() + ".new";
+  const Bytes bytes = written(Kept{.people = std::move(people)});
+  const int out = open(fresh.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (out < 0) return false;
+  size_t done = 0;
+  while (done < bytes.size()) {
+    const ssize_t n = ::write(out, bytes.data() + done, bytes.size() - done);
+    if (n <= 0) break;
+    done += size_t(n);
+  }
+  const bool good = close(out) == 0 && done == bytes.size();
+  std::error_code wrong;
+  if (good) std::filesystem::rename(fresh, file, wrong);
+  return good && !wrong;
+}
+
+std::vector<Host::Person> readPeople(const std::filesystem::path& file, std::string& error) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return {};  // nobody was ever here
+  const Bytes bytes(std::istreambuf_iterator<char>(in), {});
+  auto kept = net::read<Kept>(bytes);
+  if (!kept || kept->version != 1) {
+    error = file.string() + " makes no sense";
+    return {};
+  }
+  return std::move(kept->people);
 }
 
 }  // namespace forge::net

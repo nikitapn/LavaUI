@@ -209,7 +209,8 @@ void Engine::goThere() {
   if (coming_.valid()) {
     if (coming_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     try {
-      joining_ = std::make_unique<net::Remote>(coming_.get(), as_, std::move(content_), view_->compute());
+      Way way = coming_.get();
+      joining_ = std::make_unique<net::Remote>(std::move(way.link), as_, std::move(content_), view_->compute(), std::move(way.key));
     } catch (const std::exception& wrong) {
       return fail(wrong.what());
     }

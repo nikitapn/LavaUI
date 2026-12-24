@@ -50,7 +50,8 @@ std::unique_ptr<Water> Water::make(Ground& ground, std::shared_ptr<Compute> comp
   return water;
 }
 
-std::unique_ptr<Water> Water::copy(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings, std::string& error) {
+std::unique_ptr<Water> Water::copy(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings,
+                                   std::span<const uint8_t> levels, std::string& error) {
   // Without somebody to draw on it a GPU has nothing to do here.
   if (compute && !compute->drawn()) compute.reset();
   std::unique_ptr<Water> water(new Water(ground, std::move(compute), settings));
@@ -67,7 +68,7 @@ std::unique_ptr<Water> Water::copy(Ground& ground, std::shared_ptr<Compute> comp
   lf_cms_flood_set_drawn(water->flood_, 1);
   if (gpu) lf_cms_flood_bind_graphics(water->flood_, water->compute_->graphicsFamily());
   if (settings.sea && ground.planet()) {
-    water->lakes_ = Lakes::make(ground, *settings.sea, true, error);
+    water->lakes_ = Lakes::copy(ground, *settings.sea, levels, error);
     if (!water->lakes_) return nullptr;
     lf_cms_flood_set_water(water->flood_, water->lakes_->levels());
   }
@@ -84,7 +85,36 @@ bool Water::put(uint64_t name, std::span<const uint8_t> bytes) {
   return lf_cms_flood_put(flood_, name, bytes.data(), uint32_t(bytes.size())) != 0;
 }
 
-bool Water::stale() const { return lf_cms_flood_changing(flood_) || length(eye_ - seenFrom_) > kSeenFrom; }
+std::vector<uint8_t> Water::packedRivers() const {
+  std::vector<uint8_t> out(lakes_ ? lf_cms_rivers_changes(lakes_->rivers(), nullptr, 0) : 0);
+  if (!out.empty()) lf_cms_rivers_changes(lakes_->rivers(), out.data(), uint32_t(out.size()));
+  return out;
+}
+
+bool Water::showRivers(std::span<const uint8_t> bytes) {
+  if (!lakes_) return bytes.empty();
+  const int32_t now = lf_cms_rivers_show(lakes_->rivers(), bytes.data(), uint32_t(bytes.size()));
+  if (now < 0) return false;
+  riversAt_ += (now & LF_CMS_RIVERS_REDRAW) != 0;
+  wavesAt_ += (now & LF_CMS_RIVERS_WAVES) != 0;
+  return true;
+}
+
+bool Water::refresh(std::string& failure) {
+  if (!lakes_) return true;
+  switch (lakes_->refresh(settings_.late == LateWater::Wait, failure)) {
+    case Lakes::Turn::New:
+      lf_cms_flood_set_water(flood_, lakes_->levels());
+      ++lakesAt_, newLakes_ = true;
+      return true;
+    case Lakes::Turn::Failed: return false;
+    case Lakes::Turn::Nothing:
+    case Lakes::Turn::Late: return true;
+  }
+  return true;
+}
+
+bool Water::stale() const { return newLakes_ || lf_cms_flood_changing(flood_) || length(eye_ - seenFrom_) > kSeenFrom; }
 
 void Water::show() {
   if (!lf_cms_flood_republished(flood_)) return;
@@ -239,6 +269,7 @@ void Water::launch(bool still) {
       case Lakes::Turn::New:
         lf_cms_flood_set_water(flood_, lakes_->levels());
         ++lakesAt_;
+        if (!lakes_->packedChange().empty() || lakes_->groundChanged()) levelsChanged_ = lakes_->packedChange();
         // From its own trades alone, a flood at rest has nothing to do.
         if (lakes_->groundChanged()) disturbed();
         break;
@@ -265,7 +296,7 @@ void Water::launch(bool still) {
     return;
   }
   const int32_t sent = lf_cms_flood_step(flood_, still_ ? 0 : 1, float(eye_.x), float(eye_.y), float(eye_.z));
-  if (sent >= 0) seenFrom_ = eye_;
+  if (sent >= 0) seenFrom_ = eye_, newLakes_ = false;
   out_ = sent == 1;
   if (sent == 0) resting_ = true;  // it was never wet
   if (!still && (still_ || sent == 0)) ++report_.steps;

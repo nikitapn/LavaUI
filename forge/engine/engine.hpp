@@ -58,7 +58,12 @@ class Engine {
   void connect(const std::filesystem::path& invitation, const std::string& name, std::vector<std::filesystem::path> content, Done done);
   /// What goes there: connections are the program's business. It is asked on
   /// a thread of its own, and throws.
-  using Road = std::function<std::unique_ptr<net::Link>(const std::filesystem::path& invitation)>;
+  struct Way {
+    std::unique_ptr<net::Link> link;
+    /// What the server knows one by.
+    net::Bytes key;
+  };
+  using Road = std::function<Way(const std::filesystem::path& invitation)>;
   void setRoad(Road road) { road_ = std::move(road); }
   void close();
   /// Done at the next tick where all of it agrees.
@@ -154,7 +159,7 @@ class Engine {
   std::future<Opened> opening_;
   Done opened_;
   Road road_;
-  std::future<std::unique_ptr<net::Link>> coming_;
+  std::future<Way> coming_;
   /// It gets the world it is going to; the one there is goes on until then.
   std::unique_ptr<net::Remote> joining_;
   std::string there_, as_;

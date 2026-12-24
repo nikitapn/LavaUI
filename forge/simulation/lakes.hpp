@@ -21,6 +21,9 @@ class Lakes {
   /// `drawn`: somebody looks at them, and frees what is for that
   /// (lf_cms_water_trim).
   static std::unique_ptr<Lakes> make(Ground& ground, double sea, bool drawn, std::string& error);
+  /// Of a world somewhere else, which says how high they stand (`levels`, from
+  /// `packed`): nothing is worked out here.
+  static std::unique_ptr<Lakes> copy(Ground& ground, double sea, std::span<const uint8_t> levels, std::string& error);
   ~Lakes();
   Lakes(const Lakes&) = delete;
   Lakes& operator=(const Lakes&) = delete;
@@ -58,6 +61,15 @@ class Lakes {
   /// The levels that just came are on another ground than those before.
   bool groundChanged() const { return solvedGround_; }
 
+  /// For a copy: all the levels, and after a turn that brought new ones how
+  /// they differ from those before.
+  std::vector<uint8_t> packed() const;
+  const std::vector<uint8_t>& packedChange() const { return packedChange_; }
+  /// To a copy: such a change. After that call `refresh`, once the ground has
+  /// been followed and before the next cut: New when they are to be seen.
+  void tell(std::vector<uint8_t> change) { news_.push_back(std::move(change)); }
+  Turn refresh(bool wait, std::string& failure);
+
   /// m3 in the lakes, what was handed to the flood in all, what the balance is
   /// off by, and what was traded where no water could be.
   double stored() const;
@@ -79,6 +91,7 @@ class Lakes {
     LFCmsWater* water;
     std::string error;
     std::vector<Ground::Box> moved;
+    std::vector<uint8_t> change;
   };
   /// Nobody else may touch `told_` until it is done.
   std::future<Solved> solve(const LFCmsWater* previous);
@@ -105,6 +118,11 @@ class Lakes {
   /// The levels that `moved` went by, and where they are others since.
   std::vector<float> told_;
   std::vector<Ground::Box> moved_;
+  std::vector<uint8_t> packedChange_;
+  /// Of a copy: its levels, which a job may be reading, and what came since.
+  bool copy_ = false;
+  std::vector<float> levels_;
+  std::vector<std::vector<uint8_t>> news_;
 };
 
 }  // namespace forge

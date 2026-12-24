@@ -5,13 +5,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <fstream>
 #include <random>
 #include <thread>
 
 #include "forge/net/host.hpp"
 #include "forge/net/remote.hpp"
 #include "forge/water_look.hpp"
+#include "../simulation/levels.hpp"
 #include "lava_forge_physics.h"
+#include "planets.hpp"
 
 namespace forge::net {
 namespace {
@@ -30,9 +34,9 @@ struct Client {
   std::vector<Result> answers;
   std::vector<Cut> cuts;
 
-  explicit Client(Host& host, Wire::Weather weather = {}, uint32_t seed = 1) : wire(weather, seed) {
+  explicit Client(Host& host, Wire::Weather weather = {}, uint32_t seed = 1, Bytes key = {}) : wire(weather, seed) {
     host.welcome(wire.end(0));
-    world = std::make_unique<Remote>(wire.end(1), "somebody", std::vector{kExamples / "ForgeWater"});
+    world = std::make_unique<Remote>(wire.end(1), "somebody", std::vector{kExamples / "ForgeWater", files().path}, nullptr, std::move(key));
     world->lateWater = LateWater::Wait;
   }
   void step() {
@@ -53,7 +57,9 @@ struct Net : testing::Test {
 
   void open(Host::Options options = {}) { host = std::make_unique<Host>(sim, options); }
   void floor() { ASSERT_TRUE(sim.addSolidBox({200, 0.5, 200}, {{0, -0.5, 0}, {}})); }
-  Client& come(Wire::Weather weather = {}, uint32_t seed = 1) { return *clients.emplace_back(std::make_unique<Client>(*host, weather, seed)); }
+  Client& come(Wire::Weather weather = {}, uint32_t seed = 1, Bytes key = {}) {
+    return *clients.emplace_back(std::make_unique<Client>(*host, weather, seed, std::move(key)));
+  }
   void tick() {
     for (auto& c : clients) c->wire.advance(kStep);
     std::vector<Request> requests;
@@ -496,6 +502,281 @@ TEST_F(Net, WaterDriesJustOutOfReach) {
   EXPECT_LT(c.world->water().stored, 0.05);
 }
 
+/// A lake that runs out into a cave stands as high for everybody, also for who
+/// comes later, and to the last bit.
+TEST_F(Net, TheLakesSinkForAll) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({{}, LakePlanet::file(), 2048, 10}, error)) << error;
+  WaterSettings water;
+  water.sea = 0;
+  ASSERT_TRUE(sim.startWater(nullptr, water, error)) << error;
+  sim.dig(LakePlanet::at(74), 8);
+  for (int i = 0; i < 30; ++i) sim.step();
+  Host::Options near;
+  near.spawn = LakePlanet::at(100.5, 60);
+  open(near);
+  Client& c = come(kRough, 31);
+  ASSERT_TRUE(all()) << c.world->failure();
+  const auto same = [&](Remote& r) {
+    uint32_t count = 0;
+    const float* here = lf_cms_water_levels(r.waterLook().lakes, &count);
+    std::vector<float> there(count);
+    return count && unpackLevels(sim.sharedLevels(), there, true) && std::memcmp(here, there.data(), count * sizeof(float)) == 0;
+  };
+  const auto level = [&](Remote& r) {
+    const DVec3 p = LakePlanet::at(91, 10);
+    const float at[3] = {float(p.x), float(p.y), float(p.z)};
+    LFCmsWaterAt found{};
+    return lf_cms_water_at(r.waterLook().lakes, at, &found) ? found.surface : -1000;
+  };
+  EXPECT_TRUE(same(*c.world));
+  const float before = level(*c.world);
+  EXPECT_NEAR(before, 100, 0.2);
+  const uint64_t sent = host->guests()[0].sent;
+  EXPECT_LT(sent, 100000u) << "to say how they all stand";
+
+  // Dug while they are there: the beds change with it.
+  for (double h = 81; h <= 91; h += 1.5) sim.dig(LakePlanet::at(h), 1.6f);
+  run(1200);
+  Client& late = come(kRough, 32);
+  ASSERT_TRUE(all()) << late.world->failure();
+  run(60);
+  EXPECT_LT(level(*c.world), before - 0.1) << "it sank";
+  EXPECT_TRUE(same(*c.world));
+  EXPECT_TRUE(same(*late.world));
+  EXPECT_EQ(level(*c.world), level(*late.world));
+}
+
+/// So does a river that a pit swallows, and its bed below is dry for all.
+TEST_F(Net, TheRiverIsGoneForAll) {
+  std::string error;
+  const auto gpu = Compute::open("", error);
+  if (!gpu) GTEST_SKIP() << "no GPU";
+  static const RiverPlanet w;
+  ASSERT_GT(length(w.at), 0);
+  ASSERT_TRUE(sim.setGround({{}, w.path, 4096, 11}, error)) << error;
+  WaterSettings water;
+  water.sea = 0;
+  ASSERT_TRUE(sim.startWater(gpu, water, error)) << error;
+  sim.step();
+  Host::Options near;
+  near.spawn = w.at + normalized(w.at) * 1.0;
+  open(near);
+  Client& c = come(kRough, 41);
+  ASSERT_TRUE(all()) << c.world->failure();
+  const auto changes = [](Remote& r) {
+    LFCmsRivers* rivers = r.waterLook().rivers;
+    Bytes out(lf_cms_rivers_changes(rivers, nullptr, 0));
+    lf_cms_rivers_changes(rivers, out.data(), uint32_t(out.size()));
+    return out;
+  };
+  const auto over = [](Remote& r, DVec3 p, double down = 0.1) {
+    const double radius = length(p);
+    p = p - normalized(p) * down;
+    const float at[3] = {float(p.x), float(p.y), float(p.z)};
+    LFCmsWaterAt found{};
+    if (!lf_cms_rivers_water_at(r.waterLook().rivers, at, &found)) return 0.0;
+    return found.surface - (radius - down - RiverPlanet::kRadius);
+  };
+  EXPECT_TRUE(changes(*c.world).empty());
+  EXPECT_GT(over(*c.world, w.at), 0.05);
+  const double before = *sim.waterOver(w.far - normalized(w.far) * 0.3);
+  EXPECT_NEAR(over(*c.world, w.far, 0.3), before, 1e-3);
+  const uint64_t redrawn = c.world->waterLook().riversAt;
+
+  sim.dig(w.at - normalized(w.at) * 6.0, 15);
+  run(90 * kTickRate);
+  Client& late = come(kRough, 42);
+  ASSERT_TRUE(all()) << late.world->failure();
+  sim.fill(w.at + normalized(w.at) * 200.0, 1);  // nothing that matters: it goes on
+  run(120);
+  uint64_t any = 0;
+  const Bytes there = *sim.sharedRivers(any);
+  ASSERT_FALSE(there.empty());
+  std::printf("[net] a river that is gone takes %zu bytes\n", there.size());
+  EXPECT_LT(there.size(), 4000u);
+  EXPECT_GT(c.world->waterLook().riversAt, redrawn);
+  const double now = sim.waterOver(w.far - normalized(w.far) * 0.3).value_or(0);
+  EXPECT_LT(now, before - 0.02) << "less of it comes";
+  for (Client* each : {&c, &late}) {
+    EXPECT_EQ(over(*each->world, w.at), 0) << "that is the flood's now";
+    EXPECT_NEAR(over(*each->world, w.far, 0.3), now, 0.01);
+  }
+  const Bytes a = changes(*c.world), b = changes(*late.world);
+  EXPECT_FALSE(a.empty());
+  EXPECT_FALSE(b.empty());
+
+  // Whatever is said of them, nothing falls over.
+  std::mt19937 dice(5);
+  LFCmsRivers* rivers = late.world->waterLook().rivers;
+  int refused = 0;
+  for (int i = 0; i < 3000; ++i) {
+    Bytes bad = there;
+    for (int k = 0; k < 3; ++k) bad[dice() % std::min<size_t>(bad.size(), 40)] = uint8_t(dice());
+    if (dice() % 4 == 0) bad.resize(dice() % bad.size());
+    refused += lf_cms_rivers_show(rivers, bad.data(), uint32_t(bad.size())) < 0;
+    over(*late.world, w.far);
+  }
+  EXPECT_GT(refused, 1000);
+}
+
+TEST(Levels, AreAsTheyWere) {
+  std::mt19937 dice(3);
+  const float dry = -std::numeric_limits<float>::infinity();
+  constexpr int n = 32;
+  std::vector<float> before(6 * n * n, dry);
+  const auto lake = [&](std::vector<float>& to, float level) {
+    const int face = int(dice() % 6), x = int(dice() % n), y = int(dice() % n), r = 1 + int(dice() % 9);
+    for (int j = 0; j < n; ++j)
+      for (int i = 0; i < n; ++i)
+        if ((i - x) * (i - x) + (j - y) * (j - y) < r * r) to[size_t((face * n + j) * n + i)] = level;
+  };
+  for (int i = 0; i < 12; ++i) lake(before, float(i) * 1.7f);
+  auto now = before;
+  for (int i = 0; i < 5; ++i) lake(now, i ? float(i) : dry);
+  EXPECT_TRUE(packLevels(now, now).empty());
+  auto here = before;
+  const auto change = packLevels(now, before);
+  EXPECT_TRUE(unpackLevels(change, here, false));
+  EXPECT_EQ(here, now);
+  std::vector<float> all(now.size());
+  const auto whole = packLevels(now, {});
+  EXPECT_TRUE(unpackLevels(whole, all, true));
+  EXPECT_EQ(all, now);
+  EXPECT_TRUE(unpackLevels(packLevels(std::vector<float>(now.size(), dry), {}), all, true));
+  EXPECT_EQ(all, std::vector<float>(now.size(), dry));
+  for (int i = 0; i < 20000; ++i) {
+    Bytes bad = dice() % 2 ? whole : change;
+    for (int k = 0; k < 2; ++k) bad[dice() % bad.size()] = uint8_t(dice());
+    if (dice() % 4 == 0) bad.resize(dice() % bad.size());
+    if (unpackLevels(bad, all, dice() % 2))
+      for (const float v : all) ASSERT_FALSE(std::isnan(v));
+    else std::ranges::fill(all, dry);
+  }
+}
+
+/// Whoever comes back is where they went from, and somebody else is not.
+TEST_F(Net, OneComesBackAsOneself) {
+  floor();
+  const EntityId thing = crate({0, 0.31, 1});
+  open();
+  const Bytes mine(32, 7), other(32, 8);
+  Client* c = &come({}, 51, mine);
+  ASSERT_TRUE(all());
+  c->input.keys = kForward, c->input.heading = {1, 0, 0}, c->input.pitch = 0.25f;
+  run(150);
+  c->input.keys = 0;
+  run(60);
+  const PlayerState was = *sim.player(c->me());
+  const EntityId id = c->me();
+  ASSERT_GT(was.at.x, 4);
+  clients.clear();
+  run(5);
+  EXPECT_FALSE(sim.player(id)) << "gone meanwhile";
+  EXPECT_EQ(host->guests().size(), 0u);
+
+  c = &come({}, 52, mine);
+  Client& stranger = come({}, 53, other);
+  Client& nameless = come({}, 54);
+  ASSERT_TRUE(all());
+  c->input.heading = {1, 0, 0};
+  EXPECT_LT(length(sim.player(c->me())->at - was.at), 0.05);
+  EXPECT_GT(dot(sim.player(c->me())->heading, was.heading), 0.99f);
+  EXPECT_LT(length(sim.player(stranger.me())->at), 0.5);
+  EXPECT_LT(length(sim.player(nameless.me())->at), 0.5);
+
+  // The server ends, and another one goes on with who was there.
+  const auto file = files().path / "people";
+  ASSERT_TRUE(writePeople(file, host->people()));
+  EXPECT_EQ(std::filesystem::status(file).permissions() & std::filesystem::perms(077), std::filesystem::perms::none) << "keys are in there";
+  clients.clear();
+  host.reset();
+  std::string error;
+  auto people = readPeople(file, error);
+  EXPECT_EQ(error, "");
+  EXPECT_EQ(people.size(), 2u) << "not the one without a key";
+  host = std::make_unique<Host>(sim, Host::Options{}, people);
+  c = &come({}, 55, mine);
+  ASSERT_TRUE(all());
+  EXPECT_LT(length(sim.player(c->me())->at - was.at), 0.05);
+
+  // A wall where they stood: they come in at the door.
+  clients.clear();
+  run(5);
+  ASSERT_TRUE(sim.addSolidBox({1, 2, 1}, {was.at, {}}));
+  c = &come({}, 56, mine);
+  ASSERT_TRUE(all());
+  EXPECT_LT(length(sim.player(c->me())->at), 0.5);
+  std::ofstream(file, std::ios::trunc) << "hello";
+  EXPECT_TRUE(readPeople(file, error).empty());
+  EXPECT_NE(error, "");
+  EXPECT_TRUE(sim.loose(thing));
+}
+
+/// Neither under ground that was heaped up meanwhile, but in a cave.
+TEST_F(Net, WhereOneWasMayBeFull) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({kExamples / "ForgeWater/Flat.procedural", {}, 16384, 13}, error)) << error;
+  sim.dig({30, -12, 0}, 4);
+  sim.step();
+  const Bytes mine(32, 7), deep(32, 9);
+  const DVec3 hall{30, -14, 0}, field{12, 0.05, 0};
+  Host::Options door;
+  door.spawn = {0, 0.2, 0};
+  host = std::make_unique<Host>(sim, door, std::vector<Host::Person>{{mine, "a", field, {1, 0, 0}, 0}, {deep, "b", hall, {1, 0, 0}, 0}});
+  Client* c = &come({}, 71, mine);
+  Client& below = come({}, 72, deep);
+  ASSERT_TRUE(all());
+  EXPECT_LT(length(sim.player(c->me())->at - field), 0.5);
+  EXPECT_LT(length(sim.player(below.me())->at - hall), 2.5) << "a roof is no reason";
+  clients.clear();
+  run(5);
+  sim.fill(field, 5);
+  run(5);
+  c = &come({}, 73, mine);
+  ASSERT_TRUE(all());
+  EXPECT_LT(length(sim.player(c->me())->at - door.spawn), 0.5);
+}
+
+/// The line went dead and nobody over there knows yet: whoever comes again
+/// takes over, with what they hold, and there are not two of them.
+TEST_F(Net, OneTakesOverFromOneself) {
+  floor();
+  const EntityId thing = crate({0, 0.31, 1});
+  Host::Options one;
+  one.most = 1;
+  open(one);
+  const Bytes mine(32, 7);
+  Client& c = come({}, 61, mine);
+  ASSERT_TRUE(all());
+  run(30);
+  c.world->ask(Lift{thing});
+  run(20);
+  c.world->ask(Lift{thing});
+  run(20);
+  const EntityId me = c.me();
+  ASSERT_EQ(sim.player(me)->holding, thing);
+  c.input.keys = kForward;
+  run(5);
+  c.wire.loses() = [](int, const Bytes&) { return true; };
+
+  Client& again = come({}, 62, mine);
+  ASSERT_TRUE(until([&] { return bool(again.me()); }));
+  EXPECT_EQ(again.me(), me);
+  run(60);
+  EXPECT_EQ(host->guests().size(), 1u);
+  EXPECT_EQ(sim.everything().size(), 3u);
+  EXPECT_EQ(again.world->player(me)->holding, thing);
+  EXPECT_LT(length(sim.player(me)->velocity), 0.01) << "it does not walk on by itself";
+  // What they asked for before is not the answer now.
+  const uint32_t id = again.world->ask(LetGo{false});
+  run(30);
+  ASSERT_EQ(again.answers.size(), 1u);
+  EXPECT_EQ(again.answers[0].request, id);
+  EXPECT_EQ(again.answers[0].outcome, Outcome::Done);
+  EXPECT_FALSE(sim.player(me)->holding);
+}
+
 TEST_F(Net, TwoArriveForTheLastPlace) {
   floor();
   Host::Options one;
@@ -525,7 +806,7 @@ TEST_F(Net, WhoIsNotLetIn) {
   Wire old;
   host->welcome(old.end(0));
   const auto end = old.end(1);
-  end->sure(written(ToServer(Hello{kVersion + 1, "x"})));
+  end->sure(written(ToServer(Hello{kVersion + 1, "x", {}})));
   run(2);
   const auto said = end->nextSure();
   ASSERT_TRUE(said);
@@ -561,14 +842,14 @@ TEST_F(Net, NonsenseHurtsNobody) {
   Steps steps{.sequence = 9, .seen = {4, 3}, .got = 100, .newest = 40, .inputs = {look, look, look}};
   Steps far = steps;
   far.newest = 0x7ffffff0, far.got = ~uint64_t(0);
-  const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me"})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
+  const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me", {}})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
                                   written(steps), written(far)};
   Welcome w;
   w.ground = true, w.recipe = Content{"../../etc/passwd", 10, 1}, w.cuts = 100;
   Added many{1, {{{5, 1}, MeshSpec{{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}, {0, 1, 2}, {}}, {}, {}, {}}, {{6, 1}, LooseSpec::box({1, 1, 1}, 1, {}), LooseState{}, {}, {}}}};
   const std::vector<Bytes> downs = {written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
                                     written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{}}})), written(ToClient(Removed{1, {{5, 1}}})),
-                                    written(Fresh{1, 5, 0, 0, Gait{}})};
+                                    written(Fresh{1, 5, 0, 0, Gait{}}), written(ToClient(Levels{Bytes(9)})), written(ToClient(Rivers{Bytes(9)}))};
   const auto spoil = [&](Bytes b) {
     for (int k = int(dice() % 4); k > 0 && !b.empty(); --k) b[dice() % b.size()] = uint8_t(dice());
     if (dice() % 5 == 0) b.resize(dice() % (b.size() + 1));

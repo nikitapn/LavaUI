@@ -159,6 +159,8 @@ typedef struct LFCmsGround LFCmsGround;
 LFCmsGround *lf_cms_planet_ground(const LFCmsPlanet *planet, uint32_t level,
                                   char *error, size_t error_capacity);
 LFCmsGround *lf_cms_ground_copy(const LFCmsGround *ground);
+/// How many cells a face of its map has along an edge.
+uint32_t lf_cms_ground_cells(const LFCmsGround *ground);
 void lf_cms_ground_destroy(LFCmsGround *ground);
 /// Brings the ground up to date with the volume's edits: every edit a newly
 /// generated or loaded volume holds, then each edit and undo since. Call
@@ -209,6 +211,15 @@ typedef struct LFCmsWaterStats {
   double volumetric;
 } LFCmsWaterStats;
 LFCmsWaterStats lf_cms_water_stats(const LFCmsWater *water);
+/// The level each cell of the map settles at, laid out as `cells` of
+/// lf_cms_flood_exchange: what the lakes are elsewhere, once they are handed
+/// to lf_cms_ground_water_at. Borrowed until the water is destroyed.
+const float *lf_cms_water_levels(const LFCmsWater *water, uint32_t *out_count);
+/// The lakes of the same ground as somebody else worked them out: to look at
+/// and to ask lf_cms_water_at. It has no volumes, and is nobody's `previous`
+/// but for this call, which goes on from what that shows once settled.
+LFCmsWater *lf_cms_ground_water_at(const LFCmsGround *ground, double sea_level, const LFCmsWater *previous,
+                                   const float *levels, uint32_t count, char *error, size_t error_capacity);
 /// How long the change takes, for the caller to ease `progress` over (see
 /// LFOcean::water_progress); 0 when nothing changed or without `previous`.
 float lf_cms_water_seconds(const LFCmsWater *water);
@@ -294,6 +305,12 @@ int32_t lf_cms_rivers_load(LFCmsRivers* rivers, const LFCmsFlood* flood, const u
 /// time to the sea. Call every tick, also while the flood rests or is gone.
 /// LF_CMS_RIVERS_REDRAW or _WAVES, and _WAKE.
 uint32_t lf_cms_rivers_advance(LFCmsRivers *rivers, double seconds);
+/// How the rivers differ from their resting selves, for others to show them so:
+/// how many bytes that takes, and up to `capacity` of them.
+uint32_t lf_cms_rivers_changes(LFCmsRivers *rivers, uint8_t *out, uint32_t capacity);
+/// The other end, on rivers of the same planet that nothing runs. What is to
+/// be drawn again, as lf_cms_rivers_advance says it; -1 when it makes no sense.
+int32_t lf_cms_rivers_show(LFCmsRivers *rivers, const uint8_t *bytes, uint32_t count);
 /// Something else disturbed the flood: it is not steady any more.
 void lf_cms_rivers_wake(LFCmsRivers *rivers);
 

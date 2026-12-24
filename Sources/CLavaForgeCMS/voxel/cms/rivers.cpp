@@ -3,6 +3,7 @@
 #include "voxel/cms/parallel.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numbers>
 #include <queue>
@@ -491,6 +492,96 @@ RiverMesh RiverNetwork::mesh(const vec3& eye, double reach, const RiverChanges& 
       open = !ends;
     }
   }
+  return out;
+}
+
+std::vector<u8> RiverNetwork::pack(const RiverChanges& changes) const {
+  std::vector<u8> out;
+  if (changes.hidden.empty() && changes.losses.empty()) return out;
+  const auto put = [&](u32 v) {
+    for (; v > 127; v >>= 7) out.push_back(u8(v | 128));
+    out.push_back(u8(v));
+  };
+  put(u32(changes.hidden.size()));
+  for (const auto& h : changes.hidden) put(h.reach), put(h.first), put(h.last - h.first);
+  put(u32(changes.losses.size()));
+  for (const auto& l : changes.losses) {
+    put(l.reach);
+    const Section* at = &sections_[reaches_[l.reach].first];
+    const u32 n = u32(l.lost.size());
+    u32 first = 0;
+    while (first < n && !(l.lost[first] > 0)) ++first;
+    const float unit = first < n ? float(flow(at[first].area)) / 256 : 0;
+    const u32 bits = std::bit_cast<u32>(unit);
+    for (u32 b = 0; b < 32; b += 8) out.push_back(u8(bits >> b));
+    if (!(unit > 0)) continue; // a river that is full again, drawn a last time
+    // Runs of one loss: how many sections, and how much more than before.
+    i64 was = 0;
+    for (u32 i = 0; i < n;) {
+      const auto units = [&](u32 k) { return i64(std::ceil(double(std::max(l.lost[k], 0.0f)) / unit - 1e-3)); }; // which may come from here
+      const i64 now = units(i);
+      const u32 from = i;
+      while (i < n && units(i) == now) ++i;
+      put(i - from);
+      const i64 more = now - was;
+      put(u32(more < 0 ? -2 * more - 1 : 2 * more));
+      was = now;
+    }
+  }
+  return out;
+}
+
+std::optional<RiverChanges> RiverNetwork::unpack(std::span<const u8> bytes) const {
+  RiverChanges out;
+  if (bytes.empty()) return out;
+  bool good = true;
+  const auto get = [&]() -> u32 {
+    u32 v = 0;
+    for (u32 shift = 0; shift < 35 && !bytes.empty(); shift += 7) {
+      const u8 b = bytes[0];
+      bytes = bytes.subspan(1);
+      v |= u32(b & 127) << shift;
+      if (!(b & 128)) return v;
+    }
+    good = false;
+    return 0;
+  };
+  const u32 hidden = get();
+  for (u32 k = 0; good && k < hidden; ++k) {
+    RiverChanges::Hidden h{};
+    h.reach = get(), h.first = get();
+    const u32 more = get();
+    // The last may be one past the end (LiveRivers::changes).
+    if (!good || h.reach >= reaches_.size() || h.first > reaches_[h.reach].count || more > reaches_[h.reach].count - h.first)
+      return std::nullopt;
+    h.last = h.first + more;
+    out.hidden.push_back(h);
+  }
+  const u32 losses = get();
+  std::vector<bool> known(reaches_.size());
+  for (u32 k = 0; good && k < losses; ++k) {
+    RiverChanges::Loss l{get(), {}};
+    if (!good || l.reach >= reaches_.size() || known[l.reach] || bytes.size() < 4) return std::nullopt;
+    known[l.reach] = true;
+    const Reach& reach = reaches_[l.reach];
+    u32 bits = 0;
+    for (u32 b = 0; b < 4; ++b) bits |= u32(bytes[b]) << (8 * b);
+    bytes = bytes.subspan(4);
+    const float unit = std::bit_cast<float>(bits);
+    if (!std::isfinite(unit) || unit < 0) return std::nullopt;
+    l.lost.resize(reach.count);
+    i64 units = 0;
+    for (u32 i = 0; unit > 0 && i < reach.count;) {
+      const u32 run = get(), more = get();
+      if (!good || !run || run > reach.count - i) return std::nullopt;
+      units += more & 1 ? -i64(more >> 1) - 1 : i64(more >> 1);
+      if (units < 0) return std::nullopt;
+      for (u32 end = i + run; i < end; ++i)
+        l.lost[i] = float(std::min(flow(sections_[reach.first + i].area), double(units) * unit));
+    }
+    out.losses.push_back(std::move(l));
+  }
+  if (!good || !bytes.empty()) return std::nullopt;
   return out;
 }
 

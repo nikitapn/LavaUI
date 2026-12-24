@@ -48,6 +48,10 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
 - Whoever has the invitation can join: treat the file as a key.
 - The files of a world are not sent, only their hashes. The joining side
   needs the same ones, in `Examples` or in the folders of `connect`'s `content`.
+- A player's key is in `~/.local/state/lavaforge/players`, one file for each
+  that plays from this machine at once; tests set `XDG_STATE_HOME`. The server
+  keeps who was there in `people` beside its save. Neither is for others.
+- A guest's lakes have levels and no volumes: only the server works them out.
 - The packed form is in `messages.hpp`: change both ends together.
 
 - Set `LAVA_FORGE_AGENT_PORT`: 9877 is the engine of whoever has the editor open.

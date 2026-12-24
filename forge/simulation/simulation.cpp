@@ -468,6 +468,14 @@ std::vector<WaterTile> Simulation::sharedWater(uint64_t& since) const {
   return out;
 }
 
+std::vector<uint8_t> Simulation::sharedLevels() const {
+  return world_->water ? world_->water->packedLevels() : std::vector<uint8_t>{};
+}
+std::optional<std::vector<uint8_t>> Simulation::sharedRivers(uint64_t& since) const {
+  if (!world_->water || std::exchange(since, world_->water->riversChangedAt()) == world_->water->riversChangedAt()) return std::nullopt;
+  return world_->water->packedRivers();
+}
+
 WaterReport Simulation::water() const { return world_->water ? world_->water->report() : WaterReport{}; }
 
 }  // namespace forge

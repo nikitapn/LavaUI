@@ -13,6 +13,7 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace cms {
@@ -97,6 +98,13 @@ public:
   static double speed(const Section& section);
   // The water's surface at sample `k`, metres above the datum.
   static float surface(const Section& section, u32 k);
+
+  // The changes for another network of the same planet. What is lost is
+  // rounded up by at most 1/256 of the river's flow where the loss begins, so
+  // that a dry bed is dry there too. Empty for none.
+  std::vector<u8> pack(const RiverChanges& changes) const;
+  // Nothing when they cannot be this network's.
+  std::optional<RiverChanges> unpack(std::span<const u8> bytes) const;
 
   // One river from its source to its mouth or to the river it joins.
   struct Reach {

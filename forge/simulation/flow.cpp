@@ -104,6 +104,7 @@ void Simulation::World::giveWater() {
   water->watch(eyes);
   water->share(sharedRound, sharedReach);
   water->launch();
+  if (auto levels = water->levelsChanged()) next.levels.push_back(std::move(*levels));
   // Lakes and rivers are slow, and a wave down a dry river takes minutes.
   if (tick % (10 * kWaterEvery) == 0) {
     const auto boxes = water->moved();

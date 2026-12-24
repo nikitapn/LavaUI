@@ -21,7 +21,9 @@ class Remote : public Shown {
  public:
   /// `content`: folders to look in for the files the world is made of.
   /// `compute`: of the renderer that will draw it, for the water.
-  Remote(std::unique_ptr<Link> link, std::string name, std::vector<std::filesystem::path> content, std::shared_ptr<Compute> compute = nullptr);
+  /// `key`: what the server knows one by from an earlier time (key.hpp).
+  Remote(std::unique_ptr<Link> link, std::string name, std::vector<std::filesystem::path> content, std::shared_ptr<Compute> compute = nullptr,
+         Bytes key = {});
   ~Remote() override;
 
   enum class Stage { Greeting, Loading, Playing, Over };
@@ -126,13 +128,21 @@ class Remote : public Shown {
   WorldSettings settings_;
   std::optional<double> sea_;
   Welcome welcome_;
-  Bytes cuts_;
+  /// What was dug, and the levels of the lakes, as far as they came.
+  Bytes parts_;
+  /// Of the rivers, not shown yet.
+  std::optional<Bytes> rivers_;
+  std::vector<Bytes> levels_;
   std::filesystem::path scratch_;
   std::unique_ptr<Copy> copy_;
   std::future<std::string> loading_;
   bool whole_ = false;
   /// Dug, and to be done as soon as nothing reads the ground.
   std::vector<Cut> digs_;
+  /// The lakes do not know yet of what was dug.
+  bool unfollowed_ = false;
+  /// The water is to be looked at again on the new ground.
+  bool look_ = false;
   /// Of when each tile of the water is that was heard of.
   std::map<uint64_t, Tick> tiles_;
 

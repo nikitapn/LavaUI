@@ -896,6 +896,8 @@ LFCmsGround* lf_cms_ground_copy(const LFCmsGround* ground) {
   return ground ? new LFCmsGround(*ground) : nullptr;
 }
 
+uint32_t lf_cms_ground_cells(const LFCmsGround* ground) { return ground ? ground->ground.cells() : 0; }
+
 void lf_cms_ground_destroy(LFCmsGround* ground) { delete ground; }
 
 // The top of the ground in the column along unit `d` from the planet's
@@ -1137,6 +1139,31 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
     if (previous)
       for (const auto& [cell, volume] : held)
         if (const auto key = waterPoolAt(*water, cell)) water->heldAtSolve[*key] += volume;
+    return publishWater(std::move(water), ground->ground.radius());
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return nullptr;
+  }
+}
+
+const float* lf_cms_water_levels(const LFCmsWater* water, uint32_t* out_count) {
+  if (out_count) *out_count = water ? u32(water->change.to.size()) : 0;
+  return water && !water->change.to.empty() ? water->change.to.data() : nullptr;
+}
+
+LFCmsWater* lf_cms_ground_water_at(const LFCmsGround* ground, double sea_level, const LFCmsWater* previous,
+                                   const float* levels, uint32_t count, char* error, size_t error_capacity) {
+  try {
+    if (!ground || !levels || !std::isfinite(float(sea_level))) throw std::invalid_argument("missing ground or levels");
+    const u32 n = ground->ground.cells();
+    if (count != 6u * n * n) throw std::invalid_argument("the levels are of another map");
+    auto water = std::make_unique<LFCmsWater>();
+    water->planet = ground->planet;
+    water->state.cells = n, water->state.seaLevel = float(sea_level), water->state.radius = ground->ground.radius();
+    cms::WaterMap map;
+    map.cells = n, map.seaLevel = float(sea_level), map.level.assign(levels, levels + count);
+    const bool on = previous && previous->change.cells == n && previous->change.seaLevel == float(sea_level);
+    water->change = cms::changeWater(on ? &previous->change : nullptr, 1, std::move(map), cms::cellBeds(ground->ground), false);
     return publishWater(std::move(water), ground->ground.radius());
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
@@ -2598,20 +2625,40 @@ int32_t lf_cms_rivers_load(LFCmsRivers* rivers, const LFCmsFlood* flood, const u
   rivers->changes = rivers->live.changes();
   return 1;
 }
+// Sets what is drawn, and says which of the meshes that is.
+static uint32_t showRivers(LFCmsRivers& rivers, cms::RiverChanges changes) {
+  std::lock_guard lock(rivers.changesMutex);
+  // A river that joins the waves, or is done with them, changes meshes.
+  const bool same = std::equal(changes.losses.begin(), changes.losses.end(), rivers.changes.losses.begin(),
+                               rivers.changes.losses.end(), [](const auto& a, const auto& b) { return a.reach == b.reach; });
+  rivers.changes = std::move(changes);
+  return same ? LF_CMS_RIVERS_WAVES : LF_CMS_RIVERS_REDRAW;
+}
+
+uint32_t lf_cms_rivers_changes(LFCmsRivers* rivers, uint8_t* out, uint32_t capacity) {
+  if (!rivers) return 0;
+  std::lock_guard lock(rivers->changesMutex);
+  const auto bytes = rivers->network.pack(rivers->changes);
+  if (out) std::copy_n(bytes.begin(), std::min<size_t>(bytes.size(), capacity), out);
+  return u32(bytes.size());
+}
+
+int32_t lf_cms_rivers_show(LFCmsRivers* rivers, const uint8_t* bytes, uint32_t count) {
+  if (!rivers || (count && !bytes)) return -1;
+  auto changes = rivers->network.unpack({bytes, count});
+  if (!changes) return -1;
+  const auto alike = [](const auto& a, const auto& b) { return a.reach == b.reach && a.first == b.first && a.last == b.last; };
+  const bool hidden = !std::equal(changes->hidden.begin(), changes->hidden.end(), rivers->changes.hidden.begin(),
+                                  rivers->changes.hidden.end(), alike);
+  return int32_t(showRivers(*rivers, std::move(*changes)) | (hidden ? LF_CMS_RIVERS_REDRAW : 0u));
+}
+
 uint32_t lf_cms_rivers_advance(LFCmsRivers* rivers, double seconds) {
   if (!rivers) return 0;
   const auto waves = rivers->live.advance(seconds);
   rivers->due |= waves.due;
   uint32_t state = waves.due ? LF_CMS_RIVERS_WAKE : 0u;
-  if (waves.redraw) {
-    auto changes = rivers->live.changes();
-    std::lock_guard lock(rivers->changesMutex);
-    // A river that joins the waves, or is done with them, changes meshes.
-    const bool same = std::equal(changes.losses.begin(), changes.losses.end(), rivers->changes.losses.begin(),
-                                 rivers->changes.losses.end(), [](const auto& a, const auto& b) { return a.reach == b.reach; });
-    state |= same ? LF_CMS_RIVERS_WAVES : LF_CMS_RIVERS_REDRAW;
-    rivers->changes = std::move(changes);
-  }
+  if (waves.redraw) state |= showRivers(*rivers, rivers->live.changes());
   return state;
 }
 

@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -20,6 +20,8 @@ constexpr size_t kPartBytes = 16 << 10;
 struct Hello {
   uint32_t version = kVersion;
   std::string name;
+  /// To come back as who one was (key.hpp). Without one, one is new.
+  Bytes key;
 };
 /// It has the world, and wants to be in it.
 struct Ready {};
@@ -50,8 +52,9 @@ struct Welcome {
   std::optional<double> sea;
   /// The columns of the flood, m, when there is one.
   std::optional<double> spacing;
-  /// How many bytes of what was dug come next, in Parts.
-  uint64_t cuts = 0;
+  /// How many bytes come next, in Parts: of what was dug, and then of how high
+  /// the lakes stand.
+  uint64_t cuts = 0, levels = 0;
 };
 struct Part {
   Bytes bytes;
@@ -76,6 +79,14 @@ struct Removed {
 struct Cuts {
   std::vector<Cut> cuts;
 };
+/// How the lakes stand now, by how they stood before.
+struct Levels {
+  Bytes change;
+};
+/// How the rivers differ from when they rest, all of it.
+struct Rivers {
+  Bytes changes;
+};
 /// Who they are.
 struct You {
   EntityId player;
@@ -87,10 +98,10 @@ struct Answer {
 };
 
 using ToServer = std::variant<Hello, Ready, Ask>;
-using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer>;
+using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers>;
 
 template <class A>
-void io(A& a, Hello& m) { io(a, m.version), io(a, m.name); }
+void io(A& a, Hello& m) { io(a, m.version), io(a, m.name), io(a, m.key); }
 template <class A>
 void io(A&, Ready&) {}
 template <class A>
@@ -102,7 +113,7 @@ void io(A& a, Content& m) { io(a, m.name), io(a, m.bytes), io(a, m.hash); }
 template <class A>
 void io(A& a, Welcome& m) {
   io(a, m.tick), io(a, m.gravity), io(a, m.planetRadius), io(a, m.ground), io(a, m.recipe), io(a, m.planet), io(a, m.extent);
-  io(a, m.depth), io(a, m.seed), io(a, m.sea), io(a, m.spacing), io(a, m.cuts);
+  io(a, m.depth), io(a, m.seed), io(a, m.sea), io(a, m.spacing), io(a, m.cuts), io(a, m.levels);
 }
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
@@ -116,6 +127,10 @@ template <class A>
 void io(A& a, Removed& m) { io(a, m.tick), io(a, m.ids); }
 template <class A>
 void io(A& a, Cuts& m) { io(a, m.cuts); }
+template <class A>
+void io(A& a, Levels& m) { io(a, m.change); }
+template <class A>
+void io(A& a, Rivers& m) { io(a, m.changes); }
 template <class A>
 void io(A& a, You& m) { io(a, m.player); }
 template <class A>

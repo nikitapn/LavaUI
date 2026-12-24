@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "forge/net/host.hpp"
+#include "forge/net/key.hpp"
 #include "forge/net/quic.hpp"
 
 namespace {
@@ -25,18 +26,12 @@ int usage() {
   return 2;
 }
 
-std::filesystem::path state() {
-  if (const char* own = std::getenv("XDG_STATE_HOME"); own && *own) return std::filesystem::path(own) / "lavaforge";
-  const char* home = std::getenv("HOME");
-  return std::filesystem::path(home ? home : ".") / ".local/state/lavaforge";
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
   using namespace forge;
   std::filesystem::path scene, saved, save;
-  net::QuicServer::Options door{.keys = state()};
+  net::QuicServer::Options door{.keys = net::stateFolder()};
   net::Host::Options options;
   std::string gpu;
   bool noGpu = false, placed = false;
@@ -101,8 +96,14 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "LavaForgeServer: %s\n", error.c_str());
     return 1;
   }
+  std::vector<net::Host::Person> people;
+  if (!saved.empty()) people = net::readPeople(saved / "people", error);
+  if (!error.empty()) {
+    std::fprintf(stderr, "LavaForgeServer: %s\n", error.c_str());
+    return 1;
+  }
   {
-    net::Host host(*world, options);
+    net::Host host(*world, options, std::move(people));
     std::fprintf(stderr, "LavaForgeServer: port %d, the invitation is %s\n", door.port, door.invitation.c_str());
 
     using Clock = std::chrono::steady_clock;
@@ -132,6 +133,7 @@ int main(int argc, char** argv) {
       if (const auto now = Clock::now(); next < now - 6 * kTick) next = now;
       std::this_thread::sleep_until(next);
     }
+    people = host.people();
   }
   // The host has removed its players and released their crates. Only the
   // simulation advances to the save boundary, so nobody can join meanwhile.
@@ -144,6 +146,10 @@ int main(int argc, char** argv) {
     }
     if (saves.empty() || !saves[0].empty()) {
       std::fprintf(stderr, "LavaForgeServer: it could not be saved: %s\n", saves.empty() ? "it takes too long" : saves[0].c_str());
+      return 1;
+    }
+    if (!net::writePeople(save / "people", std::move(people))) {
+      std::fprintf(stderr, "LavaForgeServer: who was here could not be written to %s\n", save.c_str());
       return 1;
     }
     std::fprintf(stderr, "LavaForgeServer: saved to %s\n", save.c_str());

@@ -1,5 +1,7 @@
 #include "lakes.hpp"
 
+#include "levels.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <thread>
@@ -36,6 +38,63 @@ std::unique_ptr<Lakes> Lakes::make(Ground& ground, double sea, bool drawn, std::
   return lakes->water_ ? std::move(lakes) : nullptr;
 }
 
+std::unique_ptr<Lakes> Lakes::copy(Ground& ground, double sea, std::span<const uint8_t> levels, std::string& error) {
+  std::unique_ptr<Lakes> lakes(new Lakes(ground, sea, true));
+  lakes->copy_ = true;
+  char why[256]{};
+  lakes->ground_ = lf_cms_planet_ground(ground.planet(), kMapLevel, why, sizeof why);
+  if (lakes->ground_) lakes->rivers_ = lf_cms_planet_rivers(ground.planet(), sea, why, sizeof why);
+  if (!lakes->rivers_) {
+    error = why;
+    return nullptr;
+  }
+  const size_t n = lf_cms_ground_cells(lakes->ground_);
+  lakes->levels_.resize(6 * n * n);
+  if (!unpackLevels(levels, lakes->levels_, true)) {
+    error = "what was said of the lakes makes no sense";
+    return nullptr;
+  }
+  lakes->follow(true);
+  lakes->water_ = lf_cms_ground_water_at(lakes->ground_, sea, nullptr, lakes->levels_.data(), uint32_t(lakes->levels_.size()), why, sizeof why);
+  lakes->wanted_ = false;
+  if (!lakes->water_) error = why;
+  return lakes->water_ ? std::move(lakes) : nullptr;
+}
+
+std::vector<uint8_t> Lakes::packed() const {
+  uint32_t count = 0;
+  const float* levels = lf_cms_water_levels(water_, &count);
+  return packLevels({levels, count}, {});
+}
+
+Lakes::Turn Lakes::refresh(bool wait, std::string& failure) {
+  if (job_.valid()) {
+    if (!wait && job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return Turn::Late;
+    Solved done = job_.get();
+    if (!done.water) {
+      failure = done.error;
+      return Turn::Failed;
+    }
+    lf_cms_water_destroy(std::exchange(water_, done.water));
+    return Turn::New;
+  }
+  // Dug, their beds are others too: something is said after that as well.
+  if (news_.empty()) return Turn::Nothing;
+  job_ = std::async(std::launch::async, [this, ground = lf_cms_ground_copy(ground_), previous = water_, news = std::exchange(news_, {})] {
+    Solved out{};
+    char why[256]{};
+    for (const auto& change : news)
+      if (!unpackLevels(change, levels_, false)) out.error = "what was said of the lakes makes no sense";
+    if (out.error.empty()) {
+      out.water = lf_cms_ground_water_at(ground, sea_, previous, levels_.data(), uint32_t(levels_.size()), why, sizeof why);
+      out.error = why;
+    }
+    lf_cms_ground_destroy(ground);
+    return out;
+  });
+  return wait ? refresh(true, failure) : Turn::Late;
+}
+
 Lakes::~Lakes() {
   if (job_.valid()) lf_cms_water_destroy(job_.get().water);
   lf_cms_rivers_destroy(rivers_);
@@ -59,8 +118,14 @@ std::future<Lakes::Solved> Lakes::solve(const LFCmsWater* previous) {
                                             uint32_t(cells.size()), why, sizeof why);
     lf_cms_ground_destroy(ground);
     if (!drawn_) lf_cms_water_trim(water);
-    Solved out{water, why, {}};
+    Solved out{water, why, {}, {}};
     if (!water) return out;
+    if (previous) {
+      // Nobody changes the levels of what was there: only its volumes.
+      uint32_t count = 0, before = 0;
+      const float *now = lf_cms_water_levels(water, &count), *then = lf_cms_water_levels(previous, &before);
+      if (count == before) out.change = packLevels({now, count}, {then, before});
+    }
     told_.resize(lf_cms_water_moved(water, 0, nullptr, 0, nullptr), std::numeric_limits<float>::quiet_NaN());
     const float* boxes = nullptr;
     const uint32_t count = lf_cms_water_moved(water, kTell, told_.data(), uint32_t(told_.size()), &boxes);
@@ -97,6 +162,7 @@ bool Lakes::follow(bool wait) {
     std::this_thread::sleep_for(std::chrono::microseconds(200));
   }
   if (changed) wanted_ = newGround_ = true;
+  if (copy_) return true;  // whoever runs the rivers says how they are
   while ((changed = lf_cms_rivers_follow(rivers_, planet_.volume())) < 0) {
     if (!wait) return false;
     std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -137,6 +203,7 @@ Lakes::Turn Lakes::turn(uint64_t step, bool wait, double giveUp, std::string& fa
       return Turn::Failed;
     }
     lf_cms_water_destroy(std::exchange(water_, done.water));
+    packedChange_ = std::move(done.change);
     moved_.insert(moved_.end(), done.moved.begin(), done.moved.end());
     for (const auto& [cell, volume] : queued_) apply(cell, volume);
     queued_.clear();

@@ -74,7 +74,7 @@ endif
 # EnTT is the simulation's own business: nobody else gets its headers.
 forge_simulation_lib = static_library(
   'forge_simulation',
-  'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/loose.cpp',
+  'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/levels.cpp', 'simulation/loose.cpp',
   'simulation/players.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp',
   'simulation/simulation.cpp', 'simulation/water.cpp',
   cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include'],
@@ -87,7 +87,7 @@ forge_simulation_dep = declare_dependency(link_with: forge_simulation_lib, depen
 
 # Playing in a world from somewhere else, over whatever carries it.
 forge_net_lib = static_library(
-  'forge_net', 'net/host.cpp', 'net/link.cpp', 'net/remote.cpp',
+  'forge_net', 'net/host.cpp', 'net/key.cpp', 'net/link.cpp', 'net/remote.cpp',
   include_directories: [include_directories('..'), forge_physics_inc],
   dependencies: [forge_simulation_dep, cms_dep, xxhash_dep],
   override_options: ['warning_level=3'],
@@ -179,7 +179,8 @@ endif
 if forge_gtest_dep.found()
   test('forge_net_tests', executable(
     'forge_net_tests', 'tests/test_net.cpp',
-    cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'],
+    # To bake small planets.
+    cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'] + cms_third_party_args,
     include_directories: [forge_physics_inc, cms_inc],
     dependencies: [forge_net_dep, forge_gtest_dep],
     override_options: ['warning_level=3'],

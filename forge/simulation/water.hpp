@@ -25,8 +25,9 @@ class Water {
   static std::unique_ptr<Water> make(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings,
                                      float gravity, std::string& error);
   /// Of the same ground somewhere else: it is never stepped, and shows what it
-  /// is given. The lakes and rivers are as they were when the world began.
-  static std::unique_ptr<Water> copy(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings, std::string& error);
+  /// is given. `levels`: of the lakes over there, from `packedLevels`.
+  static std::unique_ptr<Water> copy(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings,
+                                     std::span<const uint8_t> levels, std::string& error);
   ~Water();
   Water(const Water&) = delete;
   Water& operator=(const Water&) = delete;
@@ -64,6 +65,20 @@ class Water {
   uint64_t sharedAt() const { return sharedAt_; }
   /// Of a copy: what a tile holds from the next look on.
   bool put(uint64_t name, std::span<const uint8_t> bytes);
+  /// For copies: how high all lakes stand, and what changed of that with the
+  /// step that was last sent out, if anything did.
+  std::vector<uint8_t> packedLevels() const { return lakes_ ? lakes_->packed() : std::vector<uint8_t>{}; }
+  std::optional<std::vector<uint8_t>> levelsChanged() { return std::exchange(levelsChanged_, std::nullopt); }
+  /// How the rivers differ from when they rest, and a number that goes up with
+  /// it.
+  std::vector<uint8_t> packedRivers() const;
+  uint64_t riversChangedAt() const { return riversAt_ + wavesAt_; }
+  /// To a copy.
+  void tellLevels(std::vector<uint8_t> change) { if (lakes_) lakes_->tell(std::move(change)); }
+  bool showRivers(std::span<const uint8_t> bytes);
+  /// Of a copy, between its looks and once the ground was followed: takes in
+  /// what was told of the lakes. False with a reason when that failed.
+  bool refresh(std::string& failure);
   /// Of a copy: it does not look yet as it should.
   bool stale() const;
 
@@ -134,6 +149,9 @@ class Water {
   /// Looked at from, and where that was at the last step.
   DVec3 eye_, seenFrom_;
   std::unique_ptr<FloodLook> look_;
+  std::optional<std::vector<uint8_t>> levelsChanged_;
+  /// Of a copy: new lakes, and the flood is not drawn with them yet.
+  bool newLakes_ = false;
   uint64_t lakesAt_ = 1, riversAt_ = 1, wavesAt_ = 1;
 };
 

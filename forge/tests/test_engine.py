@@ -65,6 +65,10 @@ def wood(rgb):
     return rgb[0] > 60 and 1.15 * rgb[1] < rgb[0] < 1.9 * rgb[1] and rgb[1] > 1.5 * rgb[2]
 
 
+# Who one is on a server is kept in there, and not among one's own.
+STATE = tempfile.TemporaryDirectory()
+
+
 class Engine:
     def __init__(self, *args):
         with socket.socket() as s:
@@ -72,7 +76,7 @@ class Engine:
             self.port = s.getsockname()[1]
         self.log = tempfile.TemporaryFile("w+")
         self.process = subprocess.Popen([ENGINE, "--headless", "--size", "480x270", *args], stderr=self.log,
-                                        env={**os.environ, "LAVA_FORGE_AGENT_PORT": str(self.port)})
+                                        env={**os.environ, "LAVA_FORGE_AGENT_PORT": str(self.port), "XDG_STATE_HOME": STATE.name})
         for _ in range(200):
             try:
                 self.connect().close()
@@ -311,8 +315,13 @@ class InOneWorld(unittest.TestCase):
             port = s.getsockname()[1]
         cls.invitation = here / "ours.invite"
         cls.log = tempfile.TemporaryFile("w+")
-        cls.server = subprocess.Popen([SERVER, "--world", here / "world", "--port", str(port), "--keys", here / "keys",
-                                       "--invitation", cls.invitation], stderr=cls.log)
+        cls.command = [SERVER, "--port", str(port), "--keys", here / "keys", "--save", here / "later", "--invitation", cls.invitation]
+        cls.serve(here / "world")
+        cls.a, cls.b = Engine(), Engine()
+
+    @classmethod
+    def serve(cls, world):
+        cls.server = subprocess.Popen([*cls.command, "--world", world], stderr=cls.log)
         for _ in range(400):
             if cls.invitation.exists():
                 break
@@ -320,7 +329,6 @@ class InOneWorld(unittest.TestCase):
                 cls.log.seek(0)
                 raise RuntimeError("the server did not start:\n" + cls.log.read())
             time.sleep(0.05)
-        cls.a, cls.b = Engine(), Engine()
 
     @classmethod
     def tearDownClass(cls):
@@ -374,10 +382,29 @@ class InOneWorld(unittest.TestCase):
         self.assertEqual([p["id"] for p in after["players"]], [me["player"]])
         self.assertIsNone(b("ping").get("tick"))
 
-        # And the server goes.
+        # Who comes back is where they went from.
+        b("connect", path=str(self.invitation))
+        a("close")
+        time.sleep(0.5)
+        a("connect", path=str(self.invitation))
+        time.sleep(1)
+        again = a("get_scene")
+        there = {p["id"]: p["at"] for p in again["players"]}
+        self.assertLess(math.dist(there[again["player"]], seen[me["player"]]["at"]), 0.3)
+        self.assertEqual(len(there), 2)
+
+        # And the server goes. Another one goes on with the world and knows them.
+        self.server.terminate()
+        self.assertEqual(self.server.wait(20), 0)
+        time.sleep(1)
+        self.assertIsNone(a("ping").get("tick"))
+        self.serve(pathlib.Path(self.folder.name) / "later")
+        a("connect", path=str(self.invitation))
+        time.sleep(1)
+        again = a("get_scene")
+        self.assertLess(math.dist(again["players"][0]["at"], seen[me["player"]]["at"]), 0.3)
         self.server.terminate()
         time.sleep(2)
-        self.assertIsNone(a("ping").get("tick"))
         with self.assertRaisesRegex(RuntimeError, "invitation"):
             a("connect", path=str(self.invitation))
 
