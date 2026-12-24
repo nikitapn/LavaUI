@@ -49,7 +49,7 @@ Outcome Simulation::World::act(entt::entity player, const LetGo& how) {
 
 Outcome Simulation::World::act(entt::entity player, const Switch& how) {
   Machine* machine = find<Machine>(how.machine);
-  if (!machine) return Outcome::NoSuchThing;
+  if (!machine || !registry.any_of<Turbine, Lamp>(directory.find(how.machine))) return Outcome::NoSuchThing;
   // It is a machine's middle that is known, and it is some metres large.
   if (length(machine->at - registry.get<Player>(player).walk.head()) > kArmsReach + 2) return Outcome::TooFar;
   if (machine->state.on != how.on) {

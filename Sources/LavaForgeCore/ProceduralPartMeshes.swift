@@ -31,7 +31,7 @@ public enum ProceduralPartMeshes {
         case "struct.cement.1": return makeBoxes([CellBox(.zero, Cell3(3, 3, 3))], cs: cs)
         case "struct.cement.2": return makeBoxes([CellBox(.zero, Cell3(7, 11, 3))], cs: cs)
         case "struct.cement.4": return makeBoxes([CellBox(.zero, Cell3(15, 19, 3))], cs: cs)
-        case "struct.gate.sluice": return makeBoxes(PartCatalog.sluiceFrame, cs: cs)
+        case "struct.gate.sluice": return makeBoxes(PartCatalog.default["struct.gate.sluice"]?.solids ?? [], cs: cs)
         case "struct.gate.sluice.panel": return makeSluicePanel(cs: cs)
         case "logic.plc":       return makePLCCabinet(cs: cs)
         case "logic.plc.led":   return makePLCStatusLed(cs: cs)
@@ -442,7 +442,8 @@ public enum ProceduralPartMeshes {
     /// A steel plate with ribs across both faces, inside its cells.
     private static func makeSluicePanel(cs: Float) -> MeshData {
         var b = Builder()
-        let (lo, hi) = corners(PartCatalog.sluicePanel, cs: cs)
+        guard let panel = PartCatalog.default["struct.gate.sluice"]?.panel else { return b.finish() }
+        let (lo, hi) = corners(panel.cells, cs: cs)
         let rib = cs * 0.45
         b.addBox(min: Vec3(lo.x, lo.y, lo.z + rib), max: Vec3(hi.x, hi.y, hi.z - rib))
         let ribs = 4

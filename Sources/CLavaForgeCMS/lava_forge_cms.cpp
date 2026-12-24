@@ -841,6 +841,7 @@ struct LFCmsRivers {
   size_t edits = 0;
   u64 flood = 0;    // the serial of the flood that runs them
   bool due = false; // live.update()
+  bool filled = false; // the flood has their water already, from a save
   // What the mesh, made on another thread, leaves out.
   std::mutex changesMutex;
   cms::RiverChanges changes;
@@ -2469,7 +2470,8 @@ uint32_t lf_cms_rivers_save(const LFCmsRivers* rivers, uint32_t* out, uint32_t c
   return u32(words.size());
 }
 int32_t lf_cms_rivers_load(LFCmsRivers* rivers, const LFCmsFlood* flood, const uint32_t* words, uint32_t count) {
-  if (!rivers || !flood || (count && !words) || !rivers->live.load({words, count})) return 0;
+  if (!rivers || !flood || (count && !words) || (count && !rivers->live.load({words, count}))) return 0;
+  rivers->filled = !count;
   rivers->flood = flood->serial; // which has their water
   rivers->due = rivers->live.active();
   std::lock_guard lock(rivers->changesMutex);
@@ -2527,6 +2529,7 @@ uint32_t lf_cms_rivers_run(LFCmsRivers* rivers, LFCmsFlood* flood) {
     const float level = lakes->map.level[cell];
     return std::isfinite(level) && level > double(hlslpp::length(p)) - lakes->radius - 0.3;
   });
+  if (std::exchange(rivers->filled, false)) flood->riverOrders->fill.clear();
   {
     std::lock_guard lock(rivers->changesMutex);
     rivers->changes = live.changes();

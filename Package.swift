@@ -797,7 +797,9 @@ var targets: [Target] = [
     // no RPC: what the two processes agree on is a test.
     .target(
         name: "LavaForgeCore",
-        dependencies: [.product(name: "LavaForgeMath", package: "ForgeSDK")]
+        dependencies: [.product(name: "LavaForgeMath", package: "ForgeSDK")],
+        // The build parts, which forge/ reads from the same file.
+        resources: [.embedInCode("Resources/parts.json")]
     ),
 
     // A LavaUI app with no window and no GPU, drawn by the wlroots compositor

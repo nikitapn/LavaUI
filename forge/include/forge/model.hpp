@@ -26,6 +26,14 @@ struct EntityId {
   friend constexpr auto operator<=>(EntityId, EntityId) = default;
 };
 
+/// A part the way scenes and the editor name it: by its construct, and by its
+/// number in there.
+struct PartRef {
+  uint32_t construct = 0;
+  uint32_t part = 0;
+  friend constexpr auto operator<=>(PartRef, PartRef) = default;
+};
+
 /// What a player holds down.
 enum Keys : uint16_t {
   kForward = 1 << 0,
@@ -121,7 +129,8 @@ struct MachineState {
   /// A turbine's water: m3/s through it, and how far it falls, m.
   float flow = 0;
   float head = 0;
-  /// Its volts over what it is made for, and what it makes or draws, W.
+  /// Its volts over what it is made for, a pylon's as they are, and what it
+  /// makes or draws, W. A transformer's are those of its low side.
   float level = 0;
   float watts = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;

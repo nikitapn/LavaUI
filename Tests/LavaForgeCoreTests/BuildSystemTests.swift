@@ -402,6 +402,23 @@ final class BuildSystemTests: XCTestCase {
 
     /// The engine hands the snapper only what is near the ray, and what is
     /// round the ghost when it asks: it must come to the same place.
+    /// parts.json, whose footprints are short for lists of cells.
+    func testPartsComeFromTheirFile() throws {
+        let catalog = PartCatalog.default
+        XCTAssertEqual(catalog.orderedIds.count, 26)
+        XCTAssertEqual(catalog.orderedIds.first, "pipe.straight.1")
+        XCTAssertEqual(catalog["power.turbine"]?.footprint, PartDef.boxFootprint(12, 17, 4))
+        // Hollow, and narrow at its top.
+        let pylon = Set(catalog["power.pylon"]?.footprint ?? [])
+        XCTAssertTrue(pylon.isSuperset(of: [Cell3(0, 0, 0), Cell3(9, 0, 9), Cell3(4, 67, 4), Cell3(5, 67, 5)]))
+        XCTAssertTrue(pylon.isDisjoint(with: [Cell3(4, 5, 4), Cell3(3, 67, 4), Cell3(4, 68, 4)]))
+        XCTAssertEqual(catalog["pipe.pump"]?.hydraulic, .pump(maxHeadMeters: 30, maxFlowM3s: 1.5, diameter: 0.20))
+        // What was written before it, with every cell.
+        var more = PartCatalog(parts: [])
+        try more.loadJSON(JSONEncoder().encode(catalog.allParts))
+        XCTAssertEqual(more.allParts, catalog.allParts)
+    }
+
     func testSnappingWithThePartsNearbyIsTheSame() {
         let catalog = PartCatalog.default
         var rng = SystemRandomNumberGenerator()

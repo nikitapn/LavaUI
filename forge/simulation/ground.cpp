@@ -18,10 +18,14 @@ std::unique_ptr<Ground> Ground::make(const GroundSpec& spec, const std::string& 
   char why[256]{};
   LFCmsPlanet* planet = spec.planet.empty() ? nullptr : lf_cms_planet_load(spec.planet.c_str(), why, sizeof why);
   LFCmsRecipe* recipe = spec.recipe.empty() ? nullptr : lf_cms_recipe_load(spec.recipe.c_str(), why, sizeof why);
-  const bool there = (planet || spec.planet.empty()) && (recipe || spec.recipe.empty()) && (planet || recipe);
+  const bool there = (planet || spec.planet.empty()) && (recipe || spec.recipe.empty()) && (planet || recipe || spec.seed);
   // Without a camera (focal length 0): nothing is cut for a view.
-  const bool made = there && lf_cms_generate_sources(ground->volume_, planet, recipe, spec.extent, spec.depth, 0, 0, 0, 0, 1,
-                                                     edits.empty() ? nullptr : edits.c_str(), why, sizeof why) == 0;
+  const bool made = there && [&] {
+    const char* dug = edits.empty() ? nullptr : edits.c_str();
+    return planet || recipe
+               ? lf_cms_generate_sources(ground->volume_, planet, recipe, spec.extent, spec.depth, 0, 0, 0, 0, 1, dug, why, sizeof why)
+               : lf_cms_generate(ground->volume_, LFCmsScene(*spec.seed), spec.extent, spec.depth, 0, 0, 0, 0, 1, dug, why, sizeof why);
+  }() == 0;
   ground->planet_ = planet;
   lf_cms_recipe_destroy(recipe);
   if (made) return ground;

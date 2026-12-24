@@ -32,6 +32,17 @@ struct SolidBox {
   DVec3 half;
   Pose pose;
 };
+/// What is built and stays put: boxes along the axes of one frame, and as many
+/// as there are, one body.
+struct Structure {
+  struct Block {
+    Vec3 middle, half;
+    bool stopsWater = true;
+  };
+  Pose pose;
+  std::vector<Block> blocks;
+  uint32_t construct = 0;
+};
 
 struct Loose {
   LooseSpec spec;
@@ -78,6 +89,7 @@ struct Spring {
 struct Machine {
   DVec3 at;
   MachineState state, told;
+  PartRef part{};
 };
 struct Turbine {
   TurbineSpec spec;
@@ -85,9 +97,16 @@ struct Turbine {
 struct Lamp {
   LampSpec spec;
 };
+struct Pole {
+  PoleSpec spec;
+};
+struct Transformer {
+  TransformerSpec spec;
+};
 struct Cable {
   entt::entity a, b;
   float metres;
+  int aSide, bSide;
 };
 
 struct Simulation::World {
@@ -148,12 +167,17 @@ struct Simulation::World {
   EntityId solid(SolidMesh mesh, EntityId as = {});
   EntityId box(const SolidBox& box, EntityId as = {});
   bool wall(entt::entity e, const SolidBox& box);
+  template <class T>
+  EntityId machine(const T& of, DVec3 at, bool on, EntityId as);
   EntityId loose(const LooseSpec& spec, EntityId as = {}, const LooseState* state = nullptr);
   EntityId player(DVec3 at, Vec3 heading, EntityId as = {});
   EntityId spring(const Spring& spring, EntityId as = {});
   EntityId turbine(const TurbineSpec& spec, bool on, EntityId as = {});
   EntityId lamp(const LampSpec& spec, bool on, EntityId as = {});
-  EntityId cable(EntityId a, EntityId b, float metres, EntityId as = {});
+  EntityId pole(const PoleSpec& spec, EntityId as = {});
+  EntityId transformer(const TransformerSpec& spec, EntityId as = {});
+  EntityId structure(Structure structure, EntityId as = {});
+  EntityId cable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0, EntityId as = {});
   bool remove(EntityId id);
 
   // players.cpp
@@ -190,6 +214,13 @@ struct Simulation::World {
   // checkpoint.cpp
   std::string write(const std::filesystem::path& folder);
   std::string read(const std::filesystem::path& folder, std::shared_ptr<Compute> compute);
+  /// Starts the water among what is built and who is there already, with what
+  /// was saved of it.
+  std::string flood(std::shared_ptr<Compute> compute, const WaterSettings& settings, const Water::Restored* saved,
+                    const std::string& file, const std::string& edits);
+
+  // scene.cpp
+  std::string open(const SceneSpec& spec, std::shared_ptr<Compute> compute, std::vector<std::string>& skipped);
 
   const Changes& step(std::span<const Request> requests);
 };

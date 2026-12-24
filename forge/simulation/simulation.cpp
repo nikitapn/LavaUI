@@ -51,13 +51,26 @@ EntityId Simulation::World::solid(SolidMesh mesh, EntityId as) {
   return enrol(e, as);
 }
 
-bool Simulation::World::wall(entt::entity e, const SolidBox& box) {
-  const Vec3 half(box.half);
-  std::array<Vec3, 8> v;
-  for (int i = 0; i < 8; ++i) v[size_t(i)] = {i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z};
+namespace {
+/// Boxes as triangles, seen from outside.
+LFPhysicsMesh* meshOf(std::span<const Structure::Block> blocks) {
+  std::vector<Vec3> v;
+  std::vector<uint32_t> indices;
   static constexpr uint32_t sides[] = {0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4,
                                        2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6};
-  LFPhysicsMesh* mesh = lf_physics_mesh_create(&v[0].x, sizeof(Vec3), 8, sides, 36);
+  for (const auto& b : blocks) {
+    for (const uint32_t k : sides) indices.push_back(uint32_t(v.size()) + k);
+    for (int i = 0; i < 8; ++i)
+      v.push_back(b.middle + Vec3{i & 1 ? b.half.x : -b.half.x, i & 2 ? b.half.y : -b.half.y, i & 4 ? b.half.z : -b.half.z});
+  }
+  return v.empty() ? nullptr
+                   : lf_physics_mesh_create(&v[0].x, sizeof(Vec3), uint32_t(v.size()), indices.data(), uint32_t(indices.size()));
+}
+}  // namespace
+
+bool Simulation::World::wall(entt::entity e, const SolidBox& box) {
+  const Structure::Block one{{}, Vec3(box.half), true};
+  LFPhysicsMesh* mesh = meshOf({&one, 1});
   if (!mesh) return false;
   double at[3];
   float turn[4];
@@ -66,6 +79,19 @@ bool Simulation::World::wall(entt::entity e, const SolidBox& box) {
   registry.emplace<SolidBox>(e, box);
   boxesChanged = true;
   return true;
+}
+
+EntityId Simulation::World::structure(Structure built, EntityId as) {
+  LFPhysicsMesh* mesh = meshOf(built.blocks);
+  if (!mesh) return {};
+  double at[3];
+  float turn[4];
+  put(at, built.pose.at), put(turn, built.pose.turn);
+  const entt::entity e = registry.create();
+  registry.emplace<Solid>(e, lf_physics_add(physics, mesh, at, turn), mesh);
+  registry.emplace<Structure>(e, std::move(built));
+  boxesChanged = true;
+  return enrol(e, as);
 }
 
 EntityId Simulation::World::box(const SolidBox& box, EntityId as) {
@@ -142,20 +168,29 @@ EntityId Simulation::World::turbine(const TurbineSpec& spec, bool on, EntityId a
   return id;
 }
 
-EntityId Simulation::World::lamp(const LampSpec& spec, bool on, EntityId as) {
-  if (!(spec.volts > 0) || !(spec.watts > 0)) return {};
+template <class T>
+EntityId Simulation::World::machine(const T& of, DVec3 at, bool on, EntityId as) {
   const entt::entity e = registry.create();
-  registry.emplace<Lamp>(e, spec);
-  registry.emplace<Machine>(e, spec.at).state.on = on;
+  registry.emplace<T>(e, of);
+  registry.emplace<Machine>(e, at).state.on = on;
   const EntityId id = enrol(e, as);
   line(machines, e);
   return id;
 }
+EntityId Simulation::World::lamp(const LampSpec& spec, bool on, EntityId as) {
+  return spec.volts > 0 && spec.watts > 0 ? machine(Lamp{spec}, spec.at, on, as) : EntityId{};
+}
+EntityId Simulation::World::pole(const PoleSpec& spec, EntityId as) { return machine(Pole{spec}, spec.at, true, as); }
+EntityId Simulation::World::transformer(const TransformerSpec& spec, EntityId as) {
+  const bool good = spec.low > 0 && spec.high > 0 && spec.ohms > 0 && spec.ironWatts > 0;
+  return good ? machine(Transformer{spec}, spec.at, true, as) : EntityId{};
+}
 
-EntityId Simulation::World::cable(EntityId a, EntityId b, float metres, EntityId as) {
-  if (a == b || !find<Machine>(a) || !find<Machine>(b) || !(metres > 0)) return {};
+EntityId Simulation::World::cable(EntityId a, EntityId b, float metres, int aSide, int bSide, EntityId as) {
+  const auto has = [this](EntityId m, int side) { return find<Machine>(m) && side >= 0 && side <= (find<Transformer>(m) ? 1 : 0); };
+  if (a == b || !has(a, aSide) || !has(b, bSide) || !(metres > 0)) return {};
   const entt::entity e = registry.create();
-  registry.emplace<Cable>(e, directory.find(a), directory.find(b), metres);
+  registry.emplace<Cable>(e, directory.find(a), directory.find(b), metres, aSide, bSide);
   const EntityId id = enrol(e, as);
   line(cables, e);
   return id;
@@ -178,7 +213,7 @@ bool Simulation::World::remove(EntityId id) {
     lf_physics_remove(physics, solid->body);
     lf_physics_mesh_destroy(solid->mesh);
   }
-  boxesChanged |= registry.all_of<SolidBox>(e);
+  boxesChanged |= registry.any_of<SolidBox, Structure>(e);
   springsChanged |= registry.all_of<Spring>(e);
   pipesChanged |= registry.all_of<Turbine>(e);
   for (auto* list : {&players, &machines, &cables, &lapped}) std::erase(*list, e);
@@ -253,8 +288,8 @@ bool Simulation::startWater(std::shared_ptr<Compute> compute, const WaterSetting
     error = "water comes once, on a ground, before the first tick";
     return false;
   }
-  world_->water = Water::make(*world_->ground, std::move(compute), settings, world_->settings.gravity, error);
-  return world_->water != nullptr;
+  error = world_->flood(std::move(compute), settings, nullptr, {}, {});
+  return error.empty();
 }
 
 EntityId Simulation::addSolid(std::span<const Vec3> vertices, std::span<const uint32_t> indices, const Pose& pose) {
@@ -265,7 +300,11 @@ EntityId Simulation::addLoose(const LooseSpec& spec) { return world_->loose(spec
 EntityId Simulation::addSpring(DVec3 at, float flow) { return world_->spring({at, flow}); }
 EntityId Simulation::addTurbine(const TurbineSpec& spec) { return world_->turbine(spec, true); }
 EntityId Simulation::addLamp(const LampSpec& spec) { return world_->lamp(spec, true); }
-EntityId Simulation::addCable(EntityId a, EntityId b, float metres) { return world_->cable(a, b, metres); }
+EntityId Simulation::addPole(const PoleSpec& spec) { return world_->pole(spec); }
+EntityId Simulation::addTransformer(const TransformerSpec& spec) { return world_->transformer(spec); }
+EntityId Simulation::addCable(EntityId a, EntityId b, float metres, int aSide, int bSide) {
+  return world_->cable(a, b, metres, aSide, bSide);
+}
 EntityId Simulation::join(DVec3 at, Vec3 heading) { return world_->player(at, heading); }
 bool Simulation::remove(EntityId id) { return world_->remove(id); }
 
@@ -296,6 +335,19 @@ std::unique_ptr<Simulation> Simulation::load(const std::filesystem::path& folder
   auto simulation = std::make_unique<Simulation>();
   error = simulation->world_->read(folder, std::move(compute));
   return error.empty() ? std::move(simulation) : nullptr;
+}
+
+std::unique_ptr<Simulation> Simulation::open(const SceneSpec& spec, std::shared_ptr<Compute> compute,
+                                             std::vector<std::string>& skipped, std::string& error) {
+  auto simulation = std::make_unique<Simulation>();
+  error = simulation->world_->open(spec, std::move(compute), skipped);
+  return error.empty() ? std::move(simulation) : nullptr;
+}
+
+EntityId Simulation::part(PartRef part) const {
+  for (const entt::entity e : world_->machines)
+    if (world_->registry.get<Machine>(e).part == part && part != PartRef{}) return world_->id(e);
+  return {};
 }
 
 Tick Simulation::tick() const { return world_->tick; }

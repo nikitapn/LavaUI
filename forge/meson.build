@@ -74,7 +74,8 @@ endif
 forge_simulation_lib = static_library(
   'forge_simulation',
   'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/loose.cpp',
-  'simulation/players.cpp', 'simulation/power.cpp', 'simulation/simulation.cpp', 'simulation/water.cpp',
+  'simulation/players.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp',
+  'simulation/simulation.cpp', 'simulation/water.cpp',
   cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include'],
   include_directories: forge_physics_inc,
   link_with: forge_physics_lib,
@@ -85,9 +86,11 @@ forge_simulation_dep = declare_dependency(link_with: forge_simulation_lib, depen
 
 if forge_gtest_dep.found()
   test('forge_simulation_tests', executable(
-    'forge_simulation_tests', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp', 'tests/test_world.cpp',
+    'forge_simulation_tests', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp',
+    'tests/test_scene.cpp', 'tests/test_world.cpp',
     # To bake small planets.
-    cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'] + cms_third_party_args,
+    cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"',
+               '-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"'] + cms_third_party_args,
     include_directories: cms_inc,
     dependencies: [forge_simulation_dep, forge_gtest_dep],
     override_options: ['warning_level=3'],

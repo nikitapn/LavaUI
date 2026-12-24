@@ -15,12 +15,18 @@ This is built: [forge](../forge) with its tests for
 [players](../forge/tests/test_players.cpp) (stage 1 below) and
 [terrain, water and power](../forge/tests/test_world.cpp) and the
 [lakes, sea and rivers](../forge/tests/test_lakes.cpp) of a planet, whose
-water is traded with the flood. Of stage 2 reading a scene file is still to
-come.
+water is traded with the flood. A world is opened from an
+[editor's scene](../forge/tests/test_scene.cpp), and says what of it it
+leaves out: pipes, moving gates, programs, touchscreens, the sky, and
+meshes that are no boxes.
 
 This is the target architecture. The Swift engine remains the working
 implementation today. Other new target names, interfaces and library choices
 below are proposed.
+
+The [first runtime review](forge-cpp-rewrite-review.md) records the
+checkpoint failures, multiplayer retry behavior and sleeping-body costs
+found through `f2b7fa8a`, with regression cases for each.
 
 ## Why move the whole runtime?
 
@@ -87,7 +93,7 @@ One owner for each rule, so that none is written twice.
 | Part | Owner |
 |---|---|
 | Grid, snapping, pipe routing, pipe networks, power, signals, sky, scene records | C++. The Swift versions go with the Swift engine. |
-| Part definitions: size, ports, hydraulics, power | A data file that both read. Today they are Swift literals in [PartCatalog.swift](../Sources/LavaForgeCore/PartCatalog.swift); write them out once and keep the ids. |
+| Part definitions: size, ports, hydraulics, power | [parts.json](../Sources/LavaForgeCore/Resources/parts.json), which both read: compiled into the Swift programs, a file for C++. |
 | Parts list, search, thumbnails, inventory | Swift, for the editor and the game UI. Quantities and permissions come from the world. |
 | HMI layout editing, lamp clip editing | Swift. The layout and clip formats are shared; C++ reads, hit-tests and plays them. |
 

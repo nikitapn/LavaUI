@@ -24,6 +24,7 @@ struct Saved {
     std::string recipe, planet, edits;
     float extent = 0;
     int depth = 0;
+    std::optional<uint32_t> seed;
   };
   struct WaterFile {
     std::string file;
@@ -55,14 +56,22 @@ struct Saved {
   struct Built {
     TurbineSpec spec;
     bool on = true;
+    PartRef part;
   };
   struct Lit {
     LampSpec spec;
     bool on = true;
+    PartRef part;
+  };
+  template <class T>
+  struct Standing {
+    T spec;
+    PartRef part;
   };
   struct Tied {
     EntityId a, b;
     float metres = 0;
+    int aSide = 0, bSide = 0;
   };
 
   int version = 1;
@@ -75,11 +84,14 @@ struct Saved {
   Directory::Saved ids;
   std::vector<Of<SolidMesh>> meshes;
   std::vector<Of<SolidBox>> boxes;
+  std::vector<Of<Structure>> structures;
   std::vector<Of<LooseThing>> loose;
   std::vector<Of<Somebody>> players;
   std::vector<Of<Spring>> springs;
   std::vector<Of<Built>> turbines;
   std::vector<Of<Lit>> lamps;
+  std::vector<Of<Standing<PoleSpec>>> poles;
+  std::vector<Of<Standing<TransformerSpec>>> transformers;
   std::vector<Of<Tied>> cables;
 };
 
@@ -135,7 +147,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   char why[256]{};
   if (ground) {
     const GroundSpec& spec = ground->spec();
-    out.ground = {from(folder, spec.recipe), from(folder, spec.planet), "ground-" + std::to_string(serial) + ".cms", spec.extent, spec.depth};
+    out.ground = {from(folder, spec.recipe), from(folder, spec.planet), "ground-" + std::to_string(serial) + ".cms", spec.extent, spec.depth, spec.seed};
     if (lf_cms_save(ground->volume(), (folder / out.ground->edits).c_str(), why, sizeof why) != 0) return why;
   }
   if (water) {
@@ -150,6 +162,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   }
   for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, mesh});
   for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine>).each()) out.boxes.push_back({id.id, box});
+  for (const auto [e, id, built] : registry.view<Id, Structure>().each()) out.structures.push_back({id.id, built});
   for (const auto [e, id, l] : registry.view<Id, Loose>().each())
     out.loose.push_back({id.id, {l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow}});
   for (const entt::entity e : players) {
@@ -159,13 +172,15 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   }
   for (const auto [e, id, spring] : registry.view<Id, Spring>().each()) out.springs.push_back({id.id, spring});
   for (const entt::entity e : machines) {
-    const bool on = registry.get<Machine>(e).state.on;
-    if (const Turbine* t = registry.try_get<Turbine>(e)) out.turbines.push_back({id(e), {t->spec, on}});
-    else out.lamps.push_back({id(e), {registry.get<Lamp>(e).spec, on}});
+    const Machine& m = registry.get<Machine>(e);
+    if (const Turbine* t = registry.try_get<Turbine>(e)) out.turbines.push_back({id(e), {t->spec, m.state.on, m.part}});
+    else if (const Pole* p = registry.try_get<Pole>(e)) out.poles.push_back({id(e), {p->spec, m.part}});
+    else if (const Transformer* f = registry.try_get<Transformer>(e)) out.transformers.push_back({id(e), {f->spec, m.part}});
+    else out.lamps.push_back({id(e), {registry.get<Lamp>(e).spec, m.state.on, m.part}});
   }
   for (const entt::entity e : cables) {
     const Cable& c = registry.get<Cable>(e);
-    out.cables.push_back({id(e), {id(c.a), id(c.b), c.metres}});
+    out.cables.push_back({id(e), {id(c.a), id(c.b), c.metres, c.aSide, c.bSide}});
   }
 
   std::string text;
@@ -186,6 +201,25 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   return {};
 }
 
+std::string Simulation::World::flood(std::shared_ptr<Compute> compute, const WaterSettings& how, const Water::Restored* saved,
+                                     const std::string& file, const std::string& edits) {
+  std::string error;
+  water = Water::make(*ground, std::move(compute), how, settings.gravity, error);
+  if (!water || !saved) return error;
+  // Its walls and pipes are there before it is, and so is whoever is in it.
+  std::vector<DVec3> eyes;
+  for (const entt::entity e : players) eyes.push_back(registry.get<Player>(e).walk.at());
+  for (const auto [e, l] : registry.view<Loose>().each()) eyes.push_back(l.middle);
+  water->setPipes(pipes());
+  pipesChanged = false;
+  water->setSolids(solids());
+  boxesChanged = false;
+  water->watch(eyes);
+  water->follow(true);
+  water->restore(file, *saved, edits, error);
+  return error;
+}
+
 std::string Simulation::World::read(const std::filesystem::path& folder, std::shared_ptr<Compute> compute) {
   const std::string text = readFile(folder / kManifest);
   if (text.empty()) return "no world in " + folder.string();
@@ -201,7 +235,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   settings = {in.gravity, in.planetRadius};
   std::string error;
   if (in.ground) {
-    const GroundSpec spec{to(folder, in.ground->recipe), to(folder, in.ground->planet), in.ground->extent, in.ground->depth};
+    const GroundSpec spec{to(folder, in.ground->recipe), to(folder, in.ground->planet), in.ground->extent, in.ground->depth, in.ground->seed};
     ground = Ground::make(spec, (folder / in.ground->edits).string(), physics, error);
     if (!ground) return error;
   }
@@ -211,9 +245,16 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   bool good = true;
   for (auto& s : in.meshes) good &= bool(solid(std::move(s.is), s.id));
   for (const auto& s : in.boxes) good &= bool(box(s.is, s.id));
-  for (const auto& s : in.turbines) good &= bool(turbine(s.is.spec, s.is.on, s.id));
-  for (const auto& s : in.lamps) good &= bool(lamp(s.is.spec, s.is.on, s.id));
-  for (const auto& s : in.cables) good &= bool(cable(s.is.a, s.is.b, s.is.metres, s.id));
+  for (auto& s : in.structures) good &= bool(structure(std::move(s.is), s.id));
+  const auto name = [&](EntityId made, PartRef part) {
+    if (Machine* m = find<Machine>(made)) m->part = part;
+    good &= bool(made);
+  };
+  for (const auto& s : in.turbines) name(turbine(s.is.spec, s.is.on, s.id), s.is.part);
+  for (const auto& s : in.lamps) name(lamp(s.is.spec, s.is.on, s.id), s.is.part);
+  for (const auto& s : in.poles) name(pole(s.is.spec, s.id), s.is.part);
+  for (const auto& s : in.transformers) name(transformer(s.is.spec, s.id), s.is.part);
+  for (const auto& s : in.cables) good &= bool(cable(s.is.a, s.is.b, s.is.metres, s.is.aSide, s.is.bSide, s.id));
   for (const auto& s : in.springs) good &= bool(spring(s.is, s.id));
   for (const auto& s : in.loose) {
     LooseSpec spec;
@@ -238,21 +279,9 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
 
   if (in.water) {
     const WaterSettings s{LateWater(in.water->late), in.water->giveUpSeconds, in.water->spacing, in.water->filmSeconds, in.water->sea};
-    water = Water::make(*ground, std::move(compute), s, settings.gravity, error);
-    if (!water) return error;
-    // Its walls and pipes are there before it is, and so is whoever is in it.
-    std::vector<DVec3> eyes;
-    for (const entt::entity e : players) eyes.push_back(registry.get<Player>(e).walk.at());
-    for (const auto [e, l] : registry.view<Loose>().each()) eyes.push_back(l.middle);
-    water->setPipes(pipes());
-    pipesChanged = false;
-    water->setSolids(solids());
-    boxesChanged = false;
-    water->watch(eyes);
-    water->follow(true);
-    if (!water->restore((folder / in.water->file).string(), {in.water->end, in.water->steps, in.water->heldCells, in.water->heldVolumes, in.water->rivers},
-                        (folder / in.ground->edits).string(), error))
-      return error;
+    const Water::Restored saved{in.water->end, in.water->steps, in.water->heldCells, in.water->heldVolumes, in.water->rivers};
+    error = flood(std::move(compute), s, &saved, (folder / in.water->file).string(), (folder / in.ground->edits).string());
+    if (!error.empty()) return error;
   }
   for (const auto [e, l] : registry.view<Loose>(entt::exclude<Awake>).each()) l.still = still(l);
   // The lamps were lit, and nobody has to hear of it again.

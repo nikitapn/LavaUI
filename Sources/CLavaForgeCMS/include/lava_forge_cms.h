@@ -278,7 +278,8 @@ uint32_t lf_cms_rivers_run(LFCmsRivers *rivers, LFCmsFlood *flood);
 /// words that takes, and up to `capacity` of them.
 uint32_t lf_cms_rivers_save(const LFCmsRivers* rivers, uint32_t* out, uint32_t capacity);
 /// From one, once the rivers have followed the volume and `flood` has its
-/// saved water, which is not filled in again. 0: of other rivers.
+/// saved water, which is not filled in again. 0: of other rivers. With no
+/// words, from a save that has none of this: what is live is found anew.
 int32_t lf_cms_rivers_load(LFCmsRivers* rivers, const LFCmsFlood* flood, const uint32_t* words, uint32_t count);
 /// Runs the river below a dam dry, or full again, as a wave that takes its
 /// time to the sea. Call every tick, also while the flood rests or is gone.

@@ -126,6 +126,16 @@ std::vector<LFCmsSolid> Simulation::World::solids() const {
     put(s.axes[2], box.pose.turn.turn({0, 0, 1}));
     put(s.half, Vec3(box.half));
   }
+  for (const auto [e, built] : registry.view<Structure>().each())
+    for (const Structure::Block& b : built.blocks) {
+      if (!b.stopsWater) continue;
+      LFCmsSolid& s = out.emplace_back();
+      put(s.centre, built.pose.at + DVec3(built.pose.turn.turn(b.middle)));
+      put(s.axes[0], built.pose.turn.turn({1, 0, 0}));
+      put(s.axes[1], built.pose.turn.turn({0, 1, 0}));
+      put(s.axes[2], built.pose.turn.turn({0, 0, 1}));
+      put(s.half, b.half);
+    }
   return out;
 }
 
@@ -170,7 +180,7 @@ Pipes Simulation::World::pipes() const {
 /// What the water gives the turbines, and where the electricity goes.
 void Simulation::World::electrify() {
   PowerGrid grid;
-  std::map<entt::entity, int> node;
+  std::map<entt::entity, int> node, far;  // of a transformer its high side
   std::map<entt::entity, int> source;
   for (const entt::entity e : machines) {
     MachineState& s = registry.get<Machine>(e).state;
@@ -186,14 +196,18 @@ void Simulation::World::electrify() {
       s.head = float(flow > 0 ? falls / flow : 0);
       const double watts = std::min<double>(t.maxWatts, 1000 * settings.gravity * falls * t.efficiency);
       source[e] = grid.addSource(n, t.volts, PowerGrid::kSourceOhms, watts > 1 ? watts : 0);
-    } else if (s.on) {
+    } else if (const Transformer* transformer = registry.try_get<Transformer>(e)) {
+      const TransformerSpec& t = transformer->spec;
+      grid.addTransformer(n, far[e] = grid.addNode(), t.high / t.low, t.ohms);
+      grid.addLoad(n, double(t.low) * t.low / t.ironWatts);
+    } else if (registry.all_of<Lamp>(e) && s.on) {
       const LampSpec& lamp = registry.get<Lamp>(e).spec;
       grid.addLoad(n, double(lamp.volts) * lamp.volts / lamp.watts);
     }
   }
   for (const entt::entity e : cables) {
     const Cable& c = registry.get<Cable>(e);
-    grid.addLine(node.at(c.a), node.at(c.b), c.metres * PowerGrid::kOhmsPerMetre);
+    grid.addLine((c.aSide ? far : node).at(c.a), (c.bSide ? far : node).at(c.b), c.metres * PowerGrid::kOhmsPerMetre);
   }
   const PowerGrid::Solution solved = grid.solve();
   for (const entt::entity e : machines) {
@@ -202,6 +216,11 @@ void Simulation::World::electrify() {
     if (const auto s = source.find(e); s != source.end()) {
       m.state.level = float(volts / registry.get<Turbine>(e).spec.volts);
       m.state.watts = float(solved.given[size_t(s->second)]);
+    } else if (const Transformer* t = registry.try_get<Transformer>(e)) {
+      m.state.level = float(volts / t->spec.low);
+      m.state.watts = t->spec.ironWatts * m.state.level * m.state.level;
+    } else if (registry.all_of<Pole>(e)) {
+      m.state.level = float(volts);
     } else {
       const LampSpec& lamp = registry.get<Lamp>(e).spec;
       m.state.level = m.state.on ? float(volts / lamp.volts) : 0;

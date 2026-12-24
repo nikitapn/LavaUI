@@ -28,6 +28,8 @@ struct GroundSpec {
   /// Half the size of the cube it is in, m, and how often that is halved.
   float extent = 16384;
   int depth = 13;
+  /// With neither: one of the shapes the terrain library makes up itself.
+  std::optional<uint32_t> seed{};
 };
 
 /// What the world does when a step of the water is not done in time.
@@ -80,6 +82,30 @@ struct LampSpec {
   DVec3 at;
   float volts = 400;
   float watts = 500;
+};
+
+/// Holds cables up, whatever their volts.
+struct PoleSpec {
+  DVec3 at;
+};
+
+/// Side 0 is the low one. `ohms` of its windings are seen from there, and the
+/// watts go into its core for as long as there are volts on it.
+struct TransformerSpec {
+  DVec3 at;
+  float low = 400;
+  float high = 10000;
+  float ohms = 0.038f;
+  float ironWatts = 150;
+};
+
+/// A scene.json of the editor, and the list of what can be built
+/// (Sources/LavaForgeCore/Resources/parts.json).
+struct SceneSpec {
+  std::filesystem::path scene;
+  std::filesystem::path parts;
+  /// How high the sea stands is the scene's.
+  WaterSettings water{.filmSeconds = 3};
 };
 
 /// Counts of what the last tick touched: what lies still should not be in it.
@@ -136,8 +162,10 @@ class Simulation {
   EntityId addSpring(DVec3 at, float cubicMetresPerSecond);
   EntityId addTurbine(const TurbineSpec& spec);
   EntityId addLamp(const LampSpec& spec);
-  /// Between two machines, `metres` long.
-  EntityId addCable(EntityId a, EntityId b, float metres);
+  EntityId addPole(const PoleSpec& spec);
+  EntityId addTransformer(const TransformerSpec& spec);
+  /// Between two machines, `metres` long, by the sides it is tied to.
+  EntityId addCable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0);
   EntityId join(DVec3 at, Vec3 heading = {0, 0, 1});
   /// False for an id of something that is gone. A player lets go of everything.
   bool remove(EntityId id);
@@ -162,7 +190,13 @@ class Simulation {
   static std::unique_ptr<Simulation> load(const std::filesystem::path& folder, std::shared_ptr<Compute> compute,
                                           std::string& error);
 
+  /// A new world from a scene. `skipped` says what of it is not in there.
+  static std::unique_ptr<Simulation> open(const SceneSpec& spec, std::shared_ptr<Compute> compute,
+                                          std::vector<std::string>& skipped, std::string& error);
+
   Tick tick() const;
+  /// A machine by the name the scene had for it.
+  EntityId part(PartRef part) const;
   std::optional<LooseState> loose(EntityId id) const;
   std::optional<PlayerState> player(EntityId id) const;
   std::optional<MachineState> machine(EntityId id) const;
