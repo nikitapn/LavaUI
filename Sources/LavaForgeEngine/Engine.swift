@@ -1045,7 +1045,11 @@ final class Engine: @unchecked Sendable {
     let placedParts = PlacedParts()
     let partFinder = PartFinder()
     /// Somebody on foot (WalkController), and what they look like.
-    var walk: Walk?
+    /// Everybody in the world, by id (Players.swift), what they asked for since
+    /// the last tick, and how the one here sees it.
+    var players: [Walk] = []
+    var asked: [(player: Int32, action: PlayerAction)] = []
+    var walkView = WalkView()
     var walkFigure: WalkFigure?
     /// What moves by itself goes by its ticks.
     var clock = SimClock()
@@ -1460,9 +1464,8 @@ final class Engine: @unchecked Sendable {
     }
 
     func setFlyKeys(_ mask: UInt16) {
-        let next = FlyKeys(rawValue: mask)
-        if next.contains(.up), !flyKeys.contains(.up) { walk?.jump = true }
-        flyKeys = next
+        flyKeys = FlyKeys(rawValue: mask)
+        pressWalk()
     }
 
     func setFlySpeed(_ speed: Float) {
@@ -1920,7 +1923,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func newScene() {
-        walk = nil
+        forgetPlayers()
         solid = nil
         var fresh = Scene()
         fresh.add(
@@ -2124,7 +2127,7 @@ final class Engine: @unchecked Sendable {
         recipes = newRecipes
         let hadSky = authored.sky != nil
         authored = loaded
-        walk = nil
+        forgetPlayers()
         solid = nil
         scene = loaded
         history.clear()
@@ -4092,7 +4095,7 @@ final class Engine: @unchecked Sendable {
         if var sky = look?.sky { lf_renderer_set_sky(renderer, &sky) } else { lf_renderer_set_sky(renderer, nil) }
         lf_renderer_set_frame_origin(renderer, [origin.x, origin.y, origin.z])
         appendConstructInstances(relative: relative, origin: origin, into: &instances)
-        appendWalker(eye: origin, into: &instances)
+        appendPlayers(eye: origin, into: &instances)
         appendShips(renderWorlds, eye: eye, into: &instances)
         var depthLines: [LFOverlayVertex] = []
         var topLines: [LFOverlayVertex] = []

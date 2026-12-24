@@ -83,7 +83,7 @@ extension Engine {
     /// The parts under the cursor of the build tool, which are drawn lit up.
     private var partsApart: Set<PartRef> {
         guard buildActive else {
-            return walk?.aiming == true ? Set([buildGateHover?.ref].compactMap { $0 }) : []
+            return walkView.aiming ? Set([buildGateHover?.ref].compactMap { $0 }) : []
         }
         func ref(_ hit: ConstructPartHit?) -> PartRef? { hit.map { PartRef(construct: $0.constructId, part: $0.partInstanceId) } }
         switch buildMode {

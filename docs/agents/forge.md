@@ -146,6 +146,14 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `LAVA_FORGE_FPS=30` or `144` on the app runs the engine at that rate: what
   things do must not change. The engine's agent command `walk` starts it,
   holds keys and says where the walker is, and at which tick.
+- There can be several players (`Players.swift`). `Engine.players` is everybody,
+  in order of id; `Engine.walk` is only the one at this screen, with what the
+  screen needs in `walkView`. Nothing about the world may go by `walk`, `camera`
+  or `flyKeys`: a player has `keys`, `steering`, `hold`, `helm` and `ride`.
+  Whatever else a player does is a `PlayerAction`: `ask` for it, and `perform`
+  checks it and does it at the next tick, the first who asked first. The
+  agent's `walk` with `player: 2` (and `active`, `at`, `keys`, `look`, `do`)
+  is a second player for testing.
 - The [orbits and local physics proposal](../forge-orbits.md) covers moving
   planets, moons and asteroids, surface-local collision worlds, sleep,
   and transfers between frames.

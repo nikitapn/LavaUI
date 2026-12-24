@@ -64,7 +64,7 @@ extension Engine {
     /// its `ticks`; then the scene and the camera follow.
     func advancePhysics(_ ticks: Range<Int>, frame: Double) {
         let any = scene.nodes.contains { $0.loose != nil }
-        guard walk != nil || any else {
+        guard !players.isEmpty || any else {
             if solid != nil {
                 solid = nil
                 forgetWatchedWater()
@@ -76,36 +76,44 @@ extension Engine {
         let falling = syncLoose(solid, worlds)
         let anchors = surround(solid, volumes, worlds, falling: falling, waiting: false)
         watchWater(solid, volumes)
-        for tick in ticks { stepPhysics(solid, volumes, tick, ready: anchors.ready, walkerReady: anchors.walker) }
+        pressWalk()
+        for tick in ticks { stepPhysics(solid, volumes, tick, ready: anchors.ready, players: anchors.players) }
         if !paused { showLoose(solid, worlds) }
+        for walk in players {
+            // With their ship, or as they go.
+            let ship = walk.ship.flatMap { solid.loose[$0] }
+            walk.shown = walk.position + (ship.map { $0.shown - $0.at } ?? SIMD3<Double>(walk.velocity) * clock.owed)
+        }
         if let walk { showWalk(walk, Float(frame)) }
     }
 
-    /// One tick. Paused, only the walker goes on.
-    private func stepPhysics(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ tick: Int, ready: Bool, walkerReady: Bool) {
+    /// One tick. Paused, only the players go on. `players`: whose ground is there.
+    private func stepPhysics(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ tick: Int, ready: Bool, players there: Set<Int32>) {
+        doAsked()
         if !paused { flyShips(solid, volumes) }
         let pulls = paused ? nil : looseStep(solid, volumes, tick, ready: ready)
-        if let walk { stepWalk(walk, volumes, ready: walkerReady) }
-        guard let pulls else { return }
-        lf_physics_step(solid.physics, pulls, UInt32(pulls.count), Float(SimClock.step))
-        settleLoose(solid, volumes)
-        followCargo(solid)
+        for walk in players { stepWalk(walk, volumes, ready: there.contains(walk.id)) }
+        if let pulls {
+            lf_physics_step(solid.physics, pulls, UInt32(pulls.count), Float(SimClock.step))
+            settleLoose(solid, volumes)
+            followCargo(solid)
+        }
+        carryPlayers(solid)
     }
 
-    /// Makes what the walker and the loose things could touch solid. Whether
-    /// the ground of the walker, and that of everything that moves, is there.
+    /// Makes what the players and the loose things could touch solid. The
+    /// players whose ground is there, and whether that of everything that moves is.
     @discardableResult
     func surround(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ worlds: [Mat4], falling: Set<Int32>,
-                  waiting: Bool, walker: Walk? = nil) -> (walker: Bool, ready: Bool) {
-        // Who flies is held by the ship.
-        let walk = (walker ?? self.walk).flatMap { $0.helm == nil ? $0 : nil }
-        var anchors: [SolidWorld.Anchor] = []
-        var watchers = [camera.preciseEye, camera.preciseTarget]
-        if let walk = self.walk { watchers = [walk.position] }
-        if let walk {
-            anchors.append(.init(at: walk.position + SIMD3<Double>(walk.up * 0.9), terrain: 8, reach: Walk.reach, walker: true))
-            watchers = [walk.position]
+                  waiting: Bool, joining: Walk? = nil) -> (players: Set<Int32>, ready: Bool) {
+        let everybody = players + (joining.map { [$0] } ?? [])
+        // Who is in a ship that flies is held by it.
+        let afoot = everybody.filter { $0.ship == nil }
+        var anchors = afoot.map {
+            SolidWorld.Anchor(at: $0.position + SIMD3<Double>($0.up * 0.9), terrain: 8, reach: Walk.reach, walker: true)
         }
+        var watchers = everybody.map(\.position)
+        if walk == nil, joining?.id != Self.me { watchers += [camera.preciseEye, camera.preciseTarget] }
         // What sleeps far from everybody does without a body and ground.
         // Unless something that moves could come to touch it.
         let movers = solid.loose.values.filter { $0.awake && !$0.lost }.map { ($0.middle, $0.reach) }
@@ -142,19 +150,19 @@ extension Engine {
         let missing = makeTerrain(solid, wanted, volumes, waiting: waiting)
         // Those near the walker are within what is there for him.
         placeParts(solid, anchors.filter { a in
-            a.walker || !(walk.map { Vec3($0.position - a.at).length + Float(a.reach) + 5 < Float(Walk.reach) } ?? false)
+            a.walker || !afoot.contains { Vec3($0.position - a.at).length + Float(a.reach) + 5 < Float(Walk.reach) }
         })
         placeNodes(solid, anchors, worlds, falling: falling)
 
         func there(_ i: Int) -> Bool { missing.isEmpty || mine[i].allSatisfy { !$0.urgent || !missing.contains($0.key) } }
         var ready = true
-        let first = walk == nil ? 0 : 1
+        let first = afoot.count
         for (i, id) in live.enumerated() {
             if there(first + i) {
                 if solid.loose[id]!.body == 0 { embody(id, in: solid) }
             } else if solid.loose[id]!.awake, !(ships[id].map { $0.engines && $0.height > 12 } ?? false) { ready = false }
         }
-        return (walk == nil || there(0), ready)
+        return (Set(afoot.indices.filter(there).map { afoot[$0].id }), ready)
     }
 
     /// Gives a loose node its body, with its ground already there.
@@ -300,7 +308,12 @@ extension Engine {
         }
         solid.held = 0
         // Held still it would fall asleep, and stay behind.
-        if let held = walk?.hold?.node { rouse(held, solid) }
+        var held: [Int32: Walk] = [:]
+        for walk in players {
+            guard let hold = walk.hold else { continue }
+            held[hold.node] = walk
+            rouse(hold.node, solid)
+        }
         var pulls: [LFPull] = []
         for (id, thing) in solid.loose where thing.body != 0 && !thing.dragged {
             // A sleeper is asked now and then whether the water has come.
@@ -336,7 +349,7 @@ extension Engine {
                 pull.surface = (surface.x, surface.y, surface.z)
                 pull.flow = (found.flow.x, found.flow.y, found.flow.z)
             }
-            if let hold = walk?.hold, hold.node == id { carry(hold, &pull) }
+            if let walk = held[id], let hold = walk.hold { carry(hold, walk, &pull) }
             if let ship = ships[id], ship.engines {
                 pull.driven = 1
                 pull.velocity = (ship.wish.x, ship.wish.y, ship.wish.z)
@@ -409,7 +422,7 @@ extension Engine {
     /// Has the floods keep a copy of the water round everybody who may be in it.
     private func watchWater(_ solid: SolidWorld, _ volumes: [VolumeFrame]) {
         guard !floods.isEmpty else { return }
-        var points: [SIMD3<Double>] = walk.map { [$0.position] } ?? []
+        var points = players.map(\.position)
         let live = solid.loose.values.filter { $0.body != 0 }
         // Those that move first.
         points += (live.filter(\.awake) + live.filter { !$0.awake }).prefix(Self.looseWatched).map(\.middle)
@@ -480,7 +493,7 @@ extension Engine {
             let way = Vec3(dir * reach)
             var body: UInt64 = 0
             let hit = Double(lf_physics_ray_loose(solid.physics, [from.x, from.y, from.z], [way.x, way.y, way.z], &body)) * reach
-            guard body != 0, let (id, thing) = solid.loose.first(where: { $0.value.body == body }), thing.mass * walk.gravity <= Walk.strength,
+            guard body != 0, let (id, thing) = solid.loose.first(where: { $0.value.body == body }), canLift(id, thing, walk),
                   Vec3(from + dir * hit - walk.head).length < Walk.armsReach else { return nil }
             return (id, hit)
         }
@@ -488,6 +501,11 @@ extension Engine {
         // itself looks at counts too.
         return thing(ray.origin, ray.dir, 14)
             ?? thing(walk.head, SIMD3<Double>(walk.forward), Double(Walk.armsReach)).map { ($0.node, .infinity) }
+    }
+
+    func canLift(_ id: Int32, _ thing: Loose, _ walk: Walk) -> Bool {
+        walk.hold == nil && walk.ship == nil && thing.body != 0 && !thing.lost && !thing.dragged && holder(of: id) == nil
+            && thing.mass * walk.gravity <= Walk.strength
     }
 
     func pickUp(_ id: Int32, _ walk: Walk) {
@@ -509,8 +527,8 @@ extension Engine {
         lf_loose_set_velocity(solid.physics, thing.body, [v.x, v.y, v.z])
     }
 
-    private func carry(_ hold: Walk.Hold, _ pull: inout LFPull) {
-        guard let walk, let thing = solid?.loose[hold.node] else { return }
+    private func carry(_ hold: Walk.Hold, _ walk: Walk, _ pull: inout LFPull) {
+        guard let thing = solid?.loose[hold.node] else { return }
         let hands = hands(walk, thing)
         let turn = (walk.bearing * hold.turn).normalized
         pull.carried = 1

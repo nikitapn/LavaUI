@@ -62,7 +62,7 @@ extension Engine {
     func helmable(_ walk: Walk) -> Int32? {
         guard walk.hold == nil, walk.helm == nil, let solid else { return nil }
         return solid.loose.first { id, thing in
-            guard thing.body != 0, isShip(id) else { return false }
+            guard thing.body != 0, isShip(id), pilot(of: id) == nil else { return false }
             let p = thing.turn.conjugate.turn(Vec3(walk.head - thing.at)), box = ShipModel.hold
             return p.x > box.min.x && p.x < box.max.x && p.y > box.min.y && p.y < box.max.y && p.z > box.min.z && p.z < 1.5
                 && walk.forward.dot(thing.turn.turn(Vec3(0, 0, -1))) > 0.4
@@ -71,8 +71,8 @@ extension Engine {
 
     func takeHelm(_ id: Int32, _ walk: Walk) {
         guard let thing = solid?.loose[id] else { return }
-        walk.helm = id
-        walk.helmLook = .zero
+        (walk.helm, walk.ride) = (id, nil)
+        walk.steering = .zero
         var ship = ships[id] ?? Ship(turn: thing.turn)
         ship.world = ship.world ?? shipWorld(at: thing.middle)
         ships[id] = ship
@@ -92,20 +92,18 @@ extension Engine {
         }
         walk.lastGround = walk.position
         walk.pitch = -0.1
-        walk.room = 0.05
         dirty = true
     }
 
     /// The mouse at the helm: turns a ship that flies, looks about in one that stands.
     func steer(_ walk: Walk, dx: Float, dy: Float) {
-        guard let id = walk.helm, var ship = ships[id] else { return }
+        guard let id = walk.helm, let ship = ships[id] else { return }
         let k: Float = 0.0022
         if ship.engines, !ship.landing {
-            ship.turn = (ship.turn * Quat.axisAngle(Vec3(0, 1, 0), -dx * k) * Quat.axisAngle(Vec3(1, 0, 0), -dy * k)).normalized
-            ships[id] = ship
-        } else {
-            walk.helmLook.x -= dx * k
-            walk.helmLook.y = min(max(walk.helmLook.y - dy * k, -1.2), 1.0)
+            walk.steering += SIMD2(-dx, -dy) * k
+        } else if walk.id == Self.me {
+            walkView.helmLook.x -= dx * k
+            walkView.helmLook.y = min(max(walkView.helmLook.y - dy * k, -1.2), 1.0)
         }
         dirty = true
     }
@@ -113,41 +111,25 @@ extension Engine {
     /// Left: has it land, or steps back from the helm once it stands.
     func helmButton(_ walk: Walk) {
         guard let id = walk.helm else { return }
-        if ships[id]?.engines == true {
-            ships[id]!.landing.toggle()
-        } else {
-            leaveHelm(walk)
-        }
-        dirty = true
+        if let ship = ships[id], ship.engines { ask(.land(!ship.landing), by: walk) } else { ask(.leaveHelm, by: walk) }
     }
 
-    /// Everybody and everything aboard, where the ship has gone. The view is
-    /// from behind it, or from the helm.
-    func followHelm(_ walk: Walk) {
-        guard let id = walk.helm else { return }
-        guard let thing = solid?.loose[id], !thing.lost, isShip(id), let ship = ships[id] else {
-            walk.helm = nil
-            return
-        }
-        let forward = thing.turn.turn(Vec3(0, 0, -1)), up = thing.turn.turn(Vec3(0, 1, 0))
-        let helm = SIMD3<Double>(thing.turn.turn(ShipModel.helm))
-        (walk.position, walk.shown) = (thing.at + helm, thing.shown + helm)
-        (walk.up, walk.heading, walk.facing) = (up, forward, forward)
-        walk.walker.velocity = (ship.velocity.x, ship.velocity.y, ship.velocity.z)
-        (walk.stride, walk.swim, walk.lean, walk.depth, walk.holding) = (0, 0, 0, 0, 0.7)
-        if ship.engines, !ship.landing { walk.helmLook *= 0.9 }
-        let look = Quat.axisAngle(Vec3(0, 1, 0), walk.helmLook.x)
-        let inside = walk.helmFar < 4
+    /// The view from behind the ship, or from its helm.
+    func followHelm(_ walk: Walk, _ frame: Float) {
+        guard let id = walk.helm, let thing = solid?.loose[id], let ship = ships[id] else { return }
+        if ship.engines, !ship.landing { walkView.helmLook *= expf(-6.3 * frame) }
+        let look = Quat.axisAngle(Vec3(0, 1, 0), walkView.helmLook.x)
+        let inside = walkView.helmFar < 4
         // Outside, the way it is told to turn, which it follows.
         let turn = ((inside || !ship.engines ? thing.turn : ship.turn) * look
-            * Quat.axisAngle(Vec3(1, 0, 0), walk.helmLook.y - (inside ? 0.04 : 0.13))).normalized
+            * Quat.axisAngle(Vec3(1, 0, 0), walkView.helmLook.y - (inside ? 0.04 : 0.13))).normalized
         let target = thing.shown + SIMD3<Double>(thing.turn.turn(inside ? Vec3(0, 0.62, -1.95) : Vec3(0, 1.6, 0)))
-        var far = inside ? 0.05 : walk.helmFar
+        var far = inside ? 0.05 : walkView.helmFar
         if !inside {
             let volumes = volumes(of: id, volumeFrames())
             for _ in 0..<8 where solidAt(target - SIMD3<Double>(turn.turn(Vec3(0, 0, -1)) * (far + 0.5)), volumes) { far *= 0.75 }
         }
-        walk.room = far
+        walkView.room = far
         camera.follow(target, forward: turn.turn(Vec3(0, 0, -1)), up: turn.turn(Vec3(0, 1, 0)), distance: far)
         camera.world = ship.world
         dirty = true
@@ -189,7 +171,9 @@ extension Engine {
         for id in ships.keys where !isShip(id) || solid.loose[id] == nil { ground(id, solid) }
         let span = Float(SimClock.step)
         for (id, thing) in solid.loose where thing.body != 0 && !thing.lost && isShip(id) {
-            let piloted = walk?.helm == id
+            let pilot = pilot(of: id), piloted = pilot != nil
+            let steering = pilot?.steering ?? .zero
+            pilot?.steering = .zero
             let own = self.volumes(of: id, volumes), (up, _) = pull(at: thing.middle, own)
             let tipped = thing.turn.turn(Vec3(0, 1, 0)).dot(up) < 0.6
             guard thing.awake || tipped || piloted || ships[id]?.engines == true else { continue }
@@ -210,7 +194,7 @@ extension Engine {
             if ship.height > 2000, let planet = own.first(where: { $0.radius > 0 }) {
                 ship.height = max(ship.height, Double(planet.inverse.transformPoint(Vec3(thing.at)).length - planet.radius) - 1000)
             }
-            let keys = piloted ? flyKeys : []
+            let keys = pilot?.keys ?? []
             if !ship.engines {
                 // Nobody falls out of the sky in it. From a wall it was set
                 // down on the edge of it does: caught at once it would be put
@@ -227,7 +211,10 @@ extension Engine {
                     stow(id, thing, &ship, solid)
                 }
             }
-            if ship.engines { command(&ship, thing, keys: keys, piloted: piloted, up: up, own, span) }
+            if ship.engines, !ship.landing, steering != .zero {
+                ship.turn = (ship.turn * Quat.axisAngle(Vec3(0, 1, 0), steering.x) * Quat.axisAngle(Vec3(1, 0, 0), steering.y)).normalized
+            }
+            if ship.engines { command(id, &ship, thing, keys: keys, piloted: piloted, up: up, own, span) }
             ships[id] = ship
             if ship.engines {
                 solid.loose[id]!.awake = true
@@ -236,7 +223,7 @@ extension Engine {
         }
     }
 
-    private func command(_ ship: inout Ship, _ thing: Loose, keys: FlyKeys, piloted: Bool, up: Vec3, _ own: [VolumeFrame], _ span: Float) {
+    private func command(_ id: Int32, _ ship: inout Ship, _ thing: Loose, keys: FlyKeys, piloted: Bool, up: Vec3, _ own: [VolumeFrame], _ span: Float) {
         func axis(_ a: FlyKeys, _ b: FlyKeys) -> Float { (keys.contains(a) ? 1 : 0) - (keys.contains(b) ? 1 : 0) }
         let ahead = axis(.forward, .backward), aside = axis(.right, .left), rise = axis(.up, .down)
         let roll = axis(.rollLeft, .rollRight)
@@ -297,7 +284,7 @@ extension Engine {
             ship.still = 0
             (ship.push, ship.lift) = (0, 0)
             ship.wish = .zero
-            if let solid { unstow(&ship, solid) }
+            if let solid { unstow(id, &ship, solid) }
         }
     }
 
@@ -310,16 +297,18 @@ extension Engine {
             guard scene[other]?.parent ?? 0 < 0 else { continue }
             let p = thing.turn.conjugate.turn(Vec3(crate.middle - thing.at)), box = ShipModel.hold
             guard p.x > box.min.x, p.x < box.max.x, p.y > box.min.y, p.y < box.max.y, p.z > box.min.z, p.z < box.max.z else { continue }
-            if walk?.hold?.node == other { walk?.hold = nil }
+            holder(of: other)?.hold = nil
             ship.cargo.append((other, thing.turn.conjugate.turn(Vec3(crate.at - thing.at)), (thing.turn.conjugate * crate.turn).normalized))
             lf_physics_remove(solid.physics, crate.body)
             solid.loose[other]!.body = 0
             solid.loose[other]!.awake = false
             solid.loose[other]!.aboard = id
         }
+        seat(in: id, thing)
     }
 
-    private func unstow(_ ship: inout Ship, _ solid: SolidWorld) {
+    private func unstow(_ id: Int32, _ ship: inout Ship, _ solid: SolidWorld) {
+        for walk in players where walk.ride?.ship == id { alight(walk) }
         for item in ship.cargo where solid.loose[item.node]?.aboard != nil {
             solid.loose[item.node]!.aboard = nil
             solid.loose[item.node]!.awake = true
@@ -330,7 +319,7 @@ extension Engine {
     /// Forgets that it flies: it was moved by hand, reset or deleted.
     func ground(_ id: Int32, _ solid: SolidWorld) {
         guard var ship = ships.removeValue(forKey: id) else { return }
-        unstow(&ship, solid)
+        unstow(id, &ship, solid)
     }
 
     /// Takes the cargo along.

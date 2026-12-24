@@ -498,6 +498,11 @@ extension Engine {
             // pointer is held}, {button: 0 left, 1 right: a click}, {zoom: the
             // wheel, notches nearer}, all optional;
             // answers where the walker is.
+            // {player: 2 and up}: somebody else, who is not at this screen:
+            // {active, at: [x, y, z]} joins there and leaves, {do: lift, letgo,
+            // throw, helm, land, fly, leave, use} asks for something to be done to
+            // {node} or {construct, part}.
+            if let id = (params["player"] as? Int).map(Int32.init(truncatingIfNeeded:)), id != Self.me { return otherPlayer(id, params) }
             if let active = params["active"] as? Bool {
                 do { try setWalking(active) } catch { return ["ok": false, "error": "\(error)"] }
             }
@@ -510,17 +515,7 @@ extension Engine {
                 walkButton(UInt8(clamping: button), pressed: false)
             }
             guard let walk else { return ["ok": true, "walking": false, "tick": clock.tick] }
-            let p = walk.position, v = walk.velocity
-            return ["ok": true, "walking": true, "tick": clock.tick, "position": [p.x, p.y, p.z], "speed": Double(v.length),
-                    "up": [Double(walk.up.x), Double(walk.up.y), Double(walk.up.z)],
-                    "heading": [Double(walk.heading.x), Double(walk.heading.y), Double(walk.heading.z)],
-                    "on_ground": walk.walker.on_ground != 0, "swimming": walk.swimming, "depth": Double(walk.depth),
-                    "flow": [Double(walk.flow.x), Double(walk.flow.y), Double(walk.flow.z)], "camera_distance": Double(walk.room),
-                    "blocks": walk.solid.blocks.count, "pieces": walk.solid.pieces.count, "nodes": walk.solid.nodes.count,
-                    "aim": Int(walk.aimed?.rawValue ?? 0), "carrying": Int(walk.hold?.node ?? -1), "standing_on_loose": walk.walker.standing != 0,
-                    "ship": walk.helm.flatMap { id in ships[id].map { s -> [String: Any] in
-                        ["node": Int(id), "engines": s.engines, "landing": s.landing, "height": s.height, "world": Int(s.world ?? -1),
-                         "velocity": [Double(s.velocity.x), Double(s.velocity.y), Double(s.velocity.z)], "cargo": s.cargo.map { Int($0.node) }] } } ?? [:]]
+            return playerState(walk)
 
         case "frame_selected":
             guard scene[selected] != nil else { return ["ok": false, "error": "nothing selected"] }
@@ -900,6 +895,50 @@ extension Engine {
             ],
             "nodes": nodes,
         ]
+    }
+
+    private func otherPlayer(_ id: Int32, _ params: [String: Any]) -> [String: Any] {
+        guard id > 0 else { return ["ok": false, "error": "players are numbered from 1"] }
+        func whole(_ key: String) -> Int32 { (params[key] as? Int).map(Int32.init(truncatingIfNeeded:)) ?? -1 }
+        if params["active"] as? Bool == false { leave(id) }
+        if params["active"] as? Bool == true, player(id) == nil {
+            guard let at = params["at"] as? [NSNumber], at.count == 3 else { return ["ok": false, "error": "missing at"] }
+            let p = SIMD3(at[0].doubleValue, at[1].doubleValue, at[2].doubleValue)
+            do { try join(id, at: p, looking: Vec3(0, 0, 1)) } catch { return ["ok": false, "error": "\(error)"] }
+        }
+        guard let walk = player(id) else { return ["ok": true, "walking": false, "tick": clock.tick] }
+        if let keys = params["keys"] as? Int { walk.press(FlyKeys(rawValue: UInt16(truncatingIfNeeded: keys))) }
+        if let look = params["look"] as? [NSNumber], look.count == 2 {
+            if walk.helm != nil { steer(walk, dx: look[0].floatValue, dy: look[1].floatValue) } else { turn(walk, look[0].floatValue * 0.003, look[1].floatValue * 0.003) }
+        }
+        let part = PartRef(construct: UInt32(bitPattern: whole("construct")), part: UInt32(bitPattern: whole("part")))
+        switch params["do"] as? String {
+        case nil: break
+        case "lift": ask(.lift(whole("node")), by: walk)
+        case "letgo": ask(.letGo(throwing: false), by: walk)
+        case "throw": ask(.letGo(throwing: true), by: walk)
+        case "helm": ask(.takeHelm(whole("node")), by: walk)
+        case "land": ask(.land(true), by: walk)
+        case "fly": ask(.land(false), by: walk)
+        case "leave": ask(.leaveHelm, by: walk)
+        case "use": ask(.use(part), by: walk)
+        default: return ["ok": false, "error": "unknown do"]
+        }
+        return playerState(walk)
+    }
+
+    private func playerState(_ walk: Walk) -> [String: Any] {
+        let p = walk.position, v = walk.velocity
+        return ["ok": true, "walking": true, "tick": clock.tick, "position": [p.x, p.y, p.z], "speed": Double(v.length),
+                "up": [Double(walk.up.x), Double(walk.up.y), Double(walk.up.z)],
+                "heading": [Double(walk.heading.x), Double(walk.heading.y), Double(walk.heading.z)],
+                "on_ground": walk.walker.on_ground != 0, "swimming": walk.swimming, "depth": Double(walk.depth),
+                "flow": [Double(walk.flow.x), Double(walk.flow.y), Double(walk.flow.z)], "camera_distance": Double(walkView.room), "player": Int(walk.id), "riding": Int(walk.ride?.ship ?? -1),
+                "blocks": walk.solid.blocks.count, "pieces": walk.solid.pieces.count, "nodes": walk.solid.nodes.count,
+                "aim": Int(walkView.aimed?.rawValue ?? 0), "carrying": Int(walk.hold?.node ?? -1), "standing_on_loose": walk.walker.standing != 0,
+                "ship": walk.helm.flatMap { id in ships[id].map { s -> [String: Any] in
+                    ["node": Int(id), "engines": s.engines, "landing": s.landing, "height": s.height, "world": Int(s.world ?? -1),
+                     "velocity": [Double(s.velocity.x), Double(s.velocity.y), Double(s.velocity.z)], "cargo": s.cargo.map { Int($0.node) }] } } ?? [:]]
     }
 
     private func captureAgentScreenshot(target: UInt32) -> [String: Any] {

@@ -7,7 +7,7 @@ import LavaForgeMath
 // MARK: - Turbines, cables and lamps
 
 extension Engine {
-    private func turbineSpec(_ part: PlacedPart) -> Bool {
+    func turbineSpec(_ part: PlacedPart) -> Bool {
         if case .turbine = buildCatalog[part.partId]?.power?.role { true } else { false }
     }
 

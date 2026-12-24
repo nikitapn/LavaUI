@@ -60,11 +60,25 @@ cannot assign itself a position, water level or turbine output.
 
 | In the working tree | Multiplayer consequence |
 |---|---|
-| [SolidWorld](../Sources/LavaForgeEngine/SolidWorld.swift) owns an `LFPhysics` and nearby colliders. | Share one per active surface. Keep a walker, held input, aim and interaction state per player. Stream the union of required collision blocks and retain support under sleepers. Disconnecting a player must leave other players' ground intact. |
+| [SolidWorld](../Sources/LavaForgeEngine/SolidWorld.swift) owns an `LFPhysics` and nearby colliders. | Built: walkers, input, holds and helms are per player ([Players.swift](../Sources/LavaForgeEngine/Players.swift)), and the ground is the union of what all of them need. Still to do: share one per active surface. Stream the union of required collision blocks and retain support under sleepers. Disconnecting a player must leave other players' ground intact. |
 | [The physics bridge](../Sources/CLavaForgePhysics/lava_forge_physics.cpp) applies impulses when a walker pushes or stands on a crate. | Step walkers in stable player order, then call `lf_physics_step` once per surface per tick. Give client prediction a query-only path that suppresses those impulses. Replaying input must never push a shared crate twice. |
 | [LFLoose and LFWalker](../Sources/CLavaForgePhysics/include/lava_forge_physics.h) refer to local physics handles. | Map server-assigned entity IDs with generations to local handles. Replicate support ID, pose, linear **and angular** velocity, sleep, frame and holder transitions. Keep raw Box3D handles off the wire and out of saves. |
-| A single carried category excludes carried shapes from walker queries. | Record `heldBy` and a grab revision. Exclude only the holder's own item where appropriate. Arbitrate simultaneous grabs once, send both results and release on disconnect. Decide explicitly whether other players collide with it. |
+| A single carried category excludes carried shapes from walker queries. | Built: one holder at a time, the first who asked; a leaving player lets go. Everybody walks through what is carried. Still to do: a grab revision, and the result sent to both. Exclude only the holder's own item where appropriate. Arbitrate simultaneous grabs once, send both results and release on disconnect. Decide explicitly whether other players collide with it. |
 | [WaterView](../Sources/CLavaForgeCMS/voxel/cms/water_view.hpp) is gaining multi-point coverage. | Collect all sample centres once per flood, deduplicate tiles, then publish one immutable view with a tick and terrain revision. Each walker and buoyant body reads that same view. One player leaving removes only their interest. |
+
+### Ships
+
+A [ship](forge-sky.md) has one pilot, who asked for the helm first. Others
+standing in the cabin at take-off ride along: they keep their place in it,
+may look about, and cannot walk until it stands. What lies in the cabin is
+held the same way. A pilot who disconnects leaves the ship landing by
+itself, and a passenger can take the helm meanwhile. Everybody aboard goes
+to another world with the ship, in the same tick.
+
+Replicate a ship with its world, engines, pilot, riders and cargo as one
+record, riders and cargo by their place in it. The pilot's mouse turns it,
+so predict the flown ship for its pilot too, or steering lags by a round
+trip. Boarding by a jump onto a flying ship is not covered.
 
 Use Box3D movement and sleep events to maintain an active set. A sleeping
 crate gets a final acknowledged pose, then no recurring pose traffic.

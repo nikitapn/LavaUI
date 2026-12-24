@@ -967,6 +967,16 @@ extension Engine {
         history.record(before: drag.before, after: after, label: "Move Gate", now: ProcessInfo.processInfo.systemUptime)
     }
 
+    /// Opens a gate that is shut, or shuts it. False when `ref` is none.
+    func turnGate(_ ref: PartRef) -> Bool {
+        guard let (construct, part) = scene.part(ref), let opening = construct.gateOpening(of: part, catalog: buildCatalog) else { return false }
+        let before = Authoring(scene: authored, selected: selected)
+        guard setGate(ref.construct, ref.part, opening > 0 ? 0 : 1) else { return false }
+        history.record(before: before, after: Authoring(scene: authored, selected: selected), label: "Move Gate",
+                       now: ProcessInfo.processInfo.systemUptime)
+        return true
+    }
+
     /// Sets where a gate goes; moveGates takes it there.
     @discardableResult
     func setGate(_ constructId: UInt32, _ partId: UInt32, _ opening: Float) -> Bool {

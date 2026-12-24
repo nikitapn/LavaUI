@@ -15,13 +15,16 @@ extension Engine {
 
     /// The app holds the pointer, or gave it back.
     func setWalkPointer(_ held: Bool) {
-        guard let walk, walk.aiming != held else { return }
-        walk.aiming = held
-        walk.panel = nil
-        walk.aimed = nil
+        guard walk != nil, walkView.aiming != held else { return }
+        walkView.aiming = held
+        walkView.panel = nil
+        walkView.aimed = nil
         if !held { forgetAim() }
         dirty = true
     }
+
+    /// What they hold down moves them, unless they work a touchscreen.
+    func pressWalk() { walk?.press(walkView.panel == nil ? flyKeys : []) }
 
     /// Puts out what the aim had lit.
     func forgetAim() {
@@ -31,24 +34,24 @@ extension Engine {
 
     /// Once a frame, as the walker and what is before it both move.
     func aimWalk(_ walk: Walk) {
-        guard walk.aiming else { return }
+        guard walkView.aiming else { return }
         var state = WalkAimState.none
         if let id = walk.helm {
-            walk.panel = nil
+            walkView.panel = nil
             forgetAim()
             state = ships[id]?.engines != true ? .standing : ships[id]!.landing ? .landing : .flying
-        } else if let panel = walk.panel, scene.part(panel.ref) != nil {
+        } else if let panel = walkView.panel, scene.part(panel.ref) != nil {
             hmi.hover(panel.ref, at: panel.at, pointing: true, engine: self)
             state = .panel
         } else if buildActive, buildMode != 3 {
-            walk.panel = nil
+            walkView.panel = nil
             updateBuildHover(x: 0.5, y: 0.5)
         } else if walk.hold != nil {
-            walk.panel = nil
+            walkView.panel = nil
             forgetAim()
             state = .carrying
         } else {
-            walk.panel = nil
+            walkView.panel = nil
             let target = walkTarget(walk)
             if target?.hit != buildGateHover {
                 buildGateHover = target?.hit
@@ -57,8 +60,8 @@ extension Engine {
             hmi.hover(target?.screen == nil ? nil : target?.hit.ref, at: target?.screen, pointing: false, engine: self)
             if target != nil { state = .usable } else if liftable(walk) != nil { state = .liftable } else if helmable(walk) != nil { state = .helm }
         }
-        if state != walk.aimed {
-            walk.aimed = state
+        if state != walkView.aimed {
+            walkView.aimed = state
             // Not to be lost: the next one may be a long time coming.
             let raw = state.rawValue
             outbox?.send("WalkAim") { try await $0.walkAim(state: raw) }
@@ -81,21 +84,21 @@ extension Engine {
 
     /// A mouse button with the pointer held: 0 left, 1 right.
     func walkButton(_ button: UInt8, pressed: Bool) {
-        guard let walk, walk.aiming else { return }
+        guard let walk, walkView.aiming else { return }
         if walk.helm != nil {
             if button == 0, pressed { helmButton(walk) }
             return
         }
-        if let panel = walk.panel {
-            if button == 0, pressed { hmi.press(panel.ref, at: panel.at, engine: self) }
+        if let panel = walkView.panel {
+            if button == 0, pressed { ask(.press(panel.ref, panel.at), by: walk) }
             if button == 1, pressed {
-                walk.panel = nil
+                walkView.panel = nil
                 dirty = true
             }
             return
         }
         if walk.hold != nil {
-            if pressed { letGo(walk, throwing: button == 1) }
+            if pressed { ask(.letGo(throwing: button == 1), by: walk) }
             return
         }
         guard button == 0 else { return }
@@ -106,33 +109,33 @@ extension Engine {
         guard pressed else { return }
         guard let target = walkTarget(walk) else {
             if let thing = liftable(walk) {
-                pickUp(thing.node, walk)
+                ask(.lift(thing.node), by: walk)
             } else if let ship = helmable(walk) {
-                takeHelm(ship, walk)
+                ask(.takeHelm(ship), by: walk)
             }
             return
         }
         if let screen = target.screen {
-            walk.panel = (target.hit.ref, screen)
+            walkView.panel = (target.hit.ref, screen)
             dirty = true
+        } else if isPLC(target.hit) {
+            operate(target.hit, x: 0.5, y: 0.5) // its editor opens here only
         } else {
-            operate(target.hit, x: 0.5, y: 0.5)
-            // A gate is opened or shut, not dragged.
-            releaseGate(clicked: true)
+            ask(.use(target.hit.ref), by: walk)
         }
     }
 
     /// The mouse moves the cursor on the touchscreen, as fast across the view
     /// as a pointer would go.
     func moveWalkCursor(_ walk: Walk, dx: Float, dy: Float) {
-        guard let panel = walk.panel, let (construct, part) = scene.part(panel.ref) else { return }
+        guard let panel = walkView.panel, let (construct, part) = scene.part(panel.ref) else { return }
         let host = construct.hostNodeId >= 0 ? (worldMatrix(of: construct.hostNodeId) ?? .identity) : .identity
         let at = host.transformPoint(Vec3(construct.cellCenterInHost(part.cell)))
         let off = (at - Vec3(camera.preciseEye)).length
         let screen = ProceduralPartMeshes.hmiScreenRect(cellSize: construct.cellSize)
         let metresPerPixel = 2 * off * tanf(camera.fovY / 2) / Float(max(height, 1))
         let speed = min(max(metresPerPixel * HMILayout.width / (screen.maxX - screen.minX), 0.4), 3)
-        walk.panel?.at = SIMD2(min(max(panel.at.x + dx * speed, 0), HMILayout.width - 1),
+        walkView.panel?.at = SIMD2(min(max(panel.at.x + dx * speed, 0), HMILayout.width - 1),
                                min(max(panel.at.y + dy * speed, 0), HMILayout.height - 1))
         dirty = true
     }
