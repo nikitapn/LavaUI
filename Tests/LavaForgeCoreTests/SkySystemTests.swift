@@ -154,6 +154,40 @@ final class SkySystemTests: XCTestCase {
         XCTAssertEqual(s.bodies[2].node, 9)
     }
 
+    func testCarriedToAnotherWorldEverythingIsSeenWhereItWas() {
+        let eye = SIMD3<Double>(30_000, 21_000, -44_000)
+        for t in [0.0, 777, 98_765] {
+            let there = sky.carried(eye, from: 1, to: 2, at: t)
+            XCTAssertLessThan(length(sky.carried(there, from: 2, to: 1, at: t) - eye), 1e-6)
+            let before = sky.state(at: t, from: eye, on: 1), after = sky.state(at: t, from: there, on: 2)
+            for body in [3, 4, 5] {
+                let a = before.others.first { $0.body == body }!, b = after.others.first { $0.body == body }!
+                XCTAssertEqual(a.distance, b.distance, accuracy: 1e-3)
+                XCTAssertLessThan(length(sky.turned(a.direction, from: 1, to: 2, at: t) - b.direction), 1e-9)
+            }
+            XCTAssertLessThan(length(sky.turned(before.sun.direction, from: 1, to: 2, at: t) - after.sun.direction), 1e-9)
+            // The moon it now is at was as far, and that way.
+            let moon = before.others.first { $0.body == 2 }!
+            XCTAssertEqual(length(there), moon.distance, accuracy: 1e-6)
+            XCTAssertLessThan(length(sky.turned(moon.direction, from: 1, to: 2, at: t) + there / length(there)), 1e-9)
+        }
+    }
+
+    func testACameraKeepsItsWorldUntilItJumps() throws {
+        var camera = OrbitCamera(target: Vec3(60_000, 0, 0), yaw: 1, pitch: 0.4, distance: 5000)
+        let right = camera.right, up = camera.up
+        camera.arrive(at: 7, eye: SIMD3(1, 2, 3), right: SIMD3<Double>(right), up: SIMD3<Double>(up))
+        XCTAssertLessThan(length(camera.preciseEye - SIMD3(1, 2, 3)), 1e-6)
+        XCTAssertLessThan((camera.right - right).length + (camera.up - up).length, 1e-5)
+        camera.zoom(-3, maximum: 1e6)
+        camera.fly(forward: -1, right: 0, up: 0, speed: 1000, delta: 1)
+        XCTAssertEqual(camera.world, 7)
+        let saved = try JSONDecoder().decode(SceneDocument.CameraRecord.self, from: JSONEncoder().encode(SceneDocument.CameraRecord(camera)))
+        XCTAssertEqual(saved.orbitCamera.world, 7)
+        camera.target = .zero
+        XCTAssertNil(camera.world)
+    }
+
     func testStarsStandStillWhileThePlanetTurns() {
         let star = SIMD3<Double>(0.6, 0.0, 0.8)
         for t in [0.0, 300, 5000] {

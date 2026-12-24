@@ -37,6 +37,13 @@ gravity.
   one it is fewest radii from. Under a sky the others are not drawn there but
   as bodies, where their orbits have them. Under Studio light they are drawn
   where the scene has them.
+- **The camera belongs to a world** (`OrbitCamera.world`): the one whose surface is
+  nearest where they are in the sky, never where the scene has them. When another
+  is nearer by a fifth, `followCamera` carries it over into that one's space,
+  with the same view of the same sky. So one can fly from a moon home. Setting
+  `target`, as framing does, is a jump: the planet nearest there takes it.
+- **What is selected on another world** has no arrows, for it is not where the
+  scene has it. A ring marks its world in the sky.
 - **The sky from a moon** is `SkySystem.state(at:from:on:)`. A moon always turns
   the same side to home (its -X), so home hangs in one place, swaying a
   little, and a day there is about as long as the moon takes round. The hour
@@ -74,10 +81,11 @@ viewport's shading menu has both, Studio and Sky.
 - Mountains throw no shadows further than ray-traced shadows reach, so a valley
   is lit until the sun is under the level horizon.
 - Without ray tracing the sun and moon cast no shadows.
-- Nothing travels between worlds yet: crates stay where they are, and the way
-  from one to the other is the camera's. That comes with ships.
+- Only the camera travels between worlds yet. Crates and walkers stay. That
+  comes with ships.
 - From another world home is a picture of a planet with seas and clouds, not its
-  own land, and it does not show its turning.
+  own land, and it does not show its turning. It changes to the real one as the
+  camera is carried over.
 - Moons raise no tides, and the turning of the planet is not felt.
 
 ## Trying it

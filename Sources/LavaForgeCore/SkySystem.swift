@@ -264,6 +264,22 @@ public struct SkySystem: Equatable, Codable, Sendable {
         return turnedY(turnedX(turnedY(v, -orbit.ascendingNode), -orbit.inclination), -(orbit.phase + round + orbit.periapsis))
     }
 
+    /// A direction of `a`'s own axes in those of `b`.
+    public func turned(_ v: SIMD3<Double>, from a: Int, to b: Int, at time: Double) -> SIMD3<Double> {
+        toSurface(toSystem(v, at: time, on: a), at: time, on: b)
+    }
+
+    /// A point of `a`'s own space in that of `b`.
+    public func carried(_ p: SIMD3<Double>, from a: Int, to b: Int, at time: Double) -> SIMD3<Double> {
+        let at = positions(at: time)
+        return toSurface(toSystem(p, at: time, on: a) + (at[a] - at[b]), at: time, on: b)
+    }
+
+    private func toSystem(_ v: SIMD3<Double>, at time: Double, on body: Int) -> SIMD3<Double> {
+        SIMD3(dot(toSurface(SIMD3(1, 0, 0), at: time, on: body), v), dot(toSurface(SIMD3(0, 1, 0), at: time, on: body), v),
+              dot(toSurface(SIMD3(0, 0, 1), at: time, on: body), v))
+    }
+
     /// One thing in the sky.
     public struct Seen: Equatable, Sendable {
         public var body: Int

@@ -230,8 +230,12 @@ vec3 skySeen(vec3 p, vec3 d) {
     col *= skyColor.rgb;
     // In the planet's shadow only what its air bends round, red.
     col *= lit * (skyAir.y * 0.42 * light.w + 0.10 * vec3(1.0, 0.28, 0.12) * (1.0 - light.w));
-    float faint = min(at.w / size, 1.0);
-    if (faint < 1.0) col = max(col, light.rgb * 2.0) * max(faint * faint, 0.3);
+    // Compared, not divided: a GPU's x / x can be a little under 1, which
+    // turned whole planets flat grey now and then.
+    if (size > at.w) {
+      float faint = at.w / size;
+      col = max(col, light.rgb * 2.0) * max(faint * faint, 0.3);
+    }
     far = mix(far, col, cover);
   }
   // The planet itself, where its ground is not drawn: far off the edge of

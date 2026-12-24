@@ -712,8 +712,15 @@ public struct OrbitCamera: Equatable, Sendable {
     public var preciseTarget: SIMD3<Double>
     public var target: Vec3 {
         get { Vec3(preciseTarget) }
-        set { preciseTarget = SIMD3<Double>(newValue) }
+        set {
+            preciseTarget = SIMD3<Double>(newValue)
+            world = nil
+        }
     }
+    /// The planet whose space it moves in, however far it backs off: worlds
+    /// lie apart in the scene, and not where they are in the sky. Nil after
+    /// `target` was set, a jump, until the engine has seen which one is near.
+    public var world: Int32?
     /// Camera to world. Local axes stay continuous through poles and inverted flight.
     public internal(set) var orientation: Quat
     public var distance: Float
@@ -778,6 +785,16 @@ public struct OrbitCamera: Equatable, Sendable {
         let yawQ = Quat.axisAngle(upDir, -dx * 0.008)
         let pitchQ = Quat.axisAngle(Vec3(1, 0, 0), -dy * 0.008)
         orientation = (yawQ * orientation * pitchQ).normalized
+    }
+
+    /// Carries it over into another planet's space: where its eye is there, and
+    /// which ways are right and up. It goes on looking as far ahead.
+    public mutating func arrive(at world: Int32, eye: SIMD3<Double>, right: SIMD3<Double>, up: SIMD3<Double>) {
+        let r = Vec3(right).normalized, u = Vec3(up).normalized, back = r.cross(u)
+        orientation = Quat(rotationMatrix: Mat4(Vec4(r.x, r.y, r.z, 0), Vec4(u.x, u.y, u.z, 0),
+                                                Vec4(back.x, back.y, back.z, 0), Vec4(0, 0, 0, 1))).normalized
+        preciseTarget = eye - offset
+        self.world = world
     }
 
     /// Moves `preciseTarget` along the current view ray to `newDistance` ahead

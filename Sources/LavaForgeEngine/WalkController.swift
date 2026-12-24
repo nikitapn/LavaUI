@@ -132,7 +132,7 @@ extension Engine {
         let eye = camera.preciseEye, look = camera.forward
         var aim = camera.preciseTarget
         var best = Double.infinity
-        for (id, entry) in cmsVolumes {
+        for (id, entry) in cmsVolumes where !isElsewhere(id, from: skyOver) {
             guard let world = worldMatrix(of: id), let inverse = world.inverse else { continue }
             let o = inverse.transformPoint(Vec3(eye)), d = inverse.transformDirection(look).normalized
             var hit = [Float](repeating: 0, count: 3)

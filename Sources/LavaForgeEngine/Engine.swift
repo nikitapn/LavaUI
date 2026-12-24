@@ -79,7 +79,9 @@ final class Engine: @unchecked Sendable {
         func lodFocal(_ focal: Float, eye: Vec3) -> Float {
             guard config.isPlanet else { return focal }
             let orbit = min(1, max(0, eye.length / config.extent - 1))
-            return min(focal, pixelError * 28) * (1 + 2 * orbit)
+            // Farther than from orbit it keeps the cut it had there: one any
+            // coarser shows as bumps on its edge.
+            return min(focal, pixelError * 28) * (1 + 2 * orbit) * max(1, eye.length / (2 * config.extent))
         }
         var showBricks: Bool = false
         var showOctree: Bool = false
@@ -1346,7 +1348,7 @@ final class Engine: @unchecked Sendable {
     }
 
     private var lastOrbitAt: Double = 0
-    private var orbitUp: Vec3?
+    var orbitUp: Vec3?
 
     func orbit(dx: Float, dy: Float) {
         if walk != nil { return turnWalk(dx: dx, dy: dy) }
@@ -2304,6 +2306,8 @@ final class Engine: @unchecked Sendable {
 
     private func selectedGizmoFrame() -> GizmoFrame? {
         guard walk == nil, selected >= 0, let world = worldMatrix(of: selected) else { return nil }
+        // On another planet it is not where the scene has it (skyMark).
+        guard selectedElsewhere == nil else { return nil }
         return GizmoFrame.forNode(world: world, cameraEye: camera.eye, mode: gizmoMode)
     }
 
@@ -3271,7 +3275,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func raycastVoxel(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3)? {
-        guard let entry = cmsVolumes[nodeID],
+        guard let entry = cmsVolumes[nodeID], !isElsewhere(nodeID, from: skyOver),
               let world = worldMatrix(of: nodeID),
               let inv = world.inverse,
               let ray = viewportRay(x: x, y: y)
@@ -3636,6 +3640,7 @@ final class Engine: @unchecked Sendable {
         }
         if !paused { advancePower(delta) }
         if !paused { advanceSky(delta) }
+        followCamera()
         if !paused { plc.advance(engine: self, delta: delta) }
         hmi.advance(engine: self, delta: paused ? 0 : delta)
         if !paused {
@@ -3767,8 +3772,8 @@ final class Engine: @unchecked Sendable {
         var oceanNode: Int32?
         // The planet the camera is at has the ocean. Others that are bodies of
         // the sky are drawn as that and not where the scene has them.
-        let here = world(at: camera.preciseEye, volumeFrames())?.volume.id
         let skyOver = skyLights == nil ? nil : skyHost?.id
+        let here = skyOver ?? world(at: camera.preciseEye, volumeFrames())?.volume.id
         for (i, node) in scene.nodes.enumerated() {
             let world = renderWorlds[i]
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
@@ -4059,6 +4064,7 @@ final class Engine: @unchecked Sendable {
             rebase(&topLines)
             rebase(&overlayTris)
         }
+        if relative { appendSkyMark(into: &topLines) }
         if !cmsDebugLines.isEmpty {
             depthLines.append(contentsOf: cmsDebugLines)
         }

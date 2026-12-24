@@ -15,8 +15,11 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         /// older editors, but restore the full quaternion when present.
         public var rotation: [Float]?
         public var distance: Float
+        /// OrbitCamera.world
+        public var world: Int32?
 
         public init(_ camera: OrbitCamera) {
+            world = camera.world
             target = [camera.preciseTarget.x, camera.preciseTarget.y, camera.preciseTarget.z]
             yaw = camera.yaw
             pitch = camera.pitch
@@ -35,6 +38,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 }
             }
             if target.count == 3 { camera.preciseTarget = SIMD3(target[0], target[1], target[2]) }
+            camera.world = world
             return camera
         }
     }

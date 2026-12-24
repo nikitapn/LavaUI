@@ -21,16 +21,105 @@ extension Engine {
 
     /// The planet the sky is over: the one the camera is at.
     var skyHost: SceneNode? {
-        if let here = world(at: camera.preciseEye, volumeFrames()), skyBody(of: here.volume.id) != nil {
-            return scene[here.volume.id]
-        }
+        if let id = camera.world, skyBody(of: id) != nil { return scene[id] }
+        if let near = nearestPlanet(), skyBody(of: near.node.id) != nil { return near.node }
         return skyHome
+    }
+
+    /// The planet nearest a place where the scene has them, by its radii.
+    /// Also one just made, whose ground is not there yet.
+    private func nearestPlanet(to place: SIMD3<Double>? = nil) -> (node: SceneNode, radii: Double)? {
+        let eye = place ?? camera.preciseEye
+        return zip(scene.nodes, scene.worldMatrices()).compactMap { node, world -> (node: SceneNode, radii: Double)? in
+            guard node.voxel?.isPlanet == true, planetRadius(node) > 0 else { return nil }
+            let out = eye - SIMD3<Double>(Vec3(world.c3.x, world.c3.y, world.c3.z))
+            return (node, (out * out).sum().squareRoot() / (planetRadius(node) * Double(Vec3(world.c0.x, world.c0.y, world.c0.z).length)))
+        }.min { $0.radii < $1.radii }
+    }
+
+    /// The planet whose sky is shown, nil when none is.
+    var skyOver: Int32? { studioLight || scene.sky == nil ? nil : skyHost?.id }
+
+    /// How much nearer than its own another planet has to be for the camera to
+    /// be carried over, so that it is not passed to and fro half way.
+    private static let nearer = 0.8
+
+    /// Keeps the camera with the planet whose surface is nearest, where they
+    /// are in the sky, and carries it over when that is another one. Nothing
+    /// jumps in view: both skies are the same one.
+    func followCamera() {
+        guard let sky = scene.sky, !studioLight else {
+            // Without a sky the worlds are where the scene has them.
+            if let near = nearestPlanet(), near.radii < 3 { camera.world = near.node.id }
+            return
+        }
+        if camera.world.flatMap(skyBody(of:)) == nil {
+            camera.world = nearestPlanet().flatMap { skyBody(of: $0.node.id) == nil ? nil : $0.node.id }
+        }
+        guard walk == nil, let host = skyHost, let from = skyBody(of: host.id), let world = worldMatrix(of: host.id) else { return }
+        let eye = skyPlace(host)
+        var nearest = Self.nearer * ((eye * eye).sum().squareRoot() - planetRadius(host))
+        var next: (node: SceneNode, body: Int, there: Mat4, place: SIMD3<Double>)?
+        for node in scene.nodes where node.id != host.id && node.voxel?.isPlanet == true {
+            guard let to = skyBody(of: node.id), let there = worldMatrix(of: node.id), planetRadius(node) > 0 else { continue }
+            let place = sky.carried(eye, from: from, to: to, at: skyTime)
+            let height = (place * place).sum().squareRoot() - planetRadius(node)
+            if height < nearest { (nearest, next) = (height, (node, to, there, place)) }
+        }
+        if let (node, to, there, place) = next {
+            func axes(_ m: Mat4) -> [SIMD3<Double>] { [m.c0, m.c1, m.c2].map { SIMD3<Double>(Vec3($0.x, $0.y, $0.z)) } }
+            let a = axes(world), b = axes(there)
+            func turned(_ v: Vec3) -> SIMD3<Double> {
+                let v = SIMD3<Double>(v)
+                let local = sky.turned(SIMD3((a[0] * v).sum(), (a[1] * v).sum(), (a[2] * v).sum()), from: from, to: to, at: skyTime)
+                return b[0] * local.x + b[1] * local.y + b[2] * local.z
+            }
+            let middle = SIMD3<Double>(Vec3(there.c3.x, there.c3.y, there.c3.z))
+            camera.arrive(at: node.id, eye: middle + b[0] * place.x + b[1] * place.y + b[2] * place.z,
+                          right: turned(camera.right), up: turned(camera.up))
+            orbitUp = nil
+            dirty = true
+        }
     }
 
     /// Whether a planet is only to be seen in the sky, as a body of it: the
     /// camera is at another, and where the scene has it is not where it is.
     func isElsewhere(_ node: Int32, from host: Int32?) -> Bool {
         host != nil && node != host && skyBody(of: node) != nil
+    }
+
+    /// The planet the selected thing is, or is on, while that is only seen in
+    /// the sky.
+    var selectedElsewhere: Int32? {
+        guard let host = skyOver, let node = scene[selected] else { return nil }
+        var id = node.id
+        if node.voxel?.isPlanet != true {
+            guard let place = worldMatrix(of: id)?.position, let on = nearestPlanet(to: SIMD3<Double>(place)) else { return nil }
+            id = on.node.id
+        }
+        return isElsewhere(id, from: host) ? id : nil
+    }
+
+    /// A ring round that planet where it is in the sky, from the eye.
+    func appendSkyMark(into lines: inout [LFOverlayVertex]) {
+        guard let id = selectedElsewhere, let sky = scene.sky, let body = skyBody(of: id), let host = skyHost,
+              let world = worldMatrix(of: host.id),
+              let seen = sky.state(at: skyTime, from: skyPlace(host), on: skyBody(of: host.id)).others.first(where: { $0.body == body })
+        else { return }
+        let d = seen.direction
+        let to = (Vec3(world.c0.x, world.c0.y, world.c0.z) * Float(d.x) + Vec3(world.c1.x, world.c1.y, world.c1.z) * Float(d.y)
+            + Vec3(world.c2.x, world.c2.y, world.c2.z) * Float(d.z)).normalized
+        // Outside its edge by a tenth and some pixels.
+        let pixel = 2 * tanf(camera.fovY / 2) / Float(max(height, 1))
+        let wide = tanf(min(Float(seen.angularRadius) * 1.1 + 6 * pixel, 1.4))
+        let a = to.cross(abs(to.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0)).normalized, b = to.cross(a)
+        let steps = 64
+        func point(_ k: Int) -> LFOverlayVertex {
+            let t = 2 * Float.pi * Float(k) / Float(steps)
+            let p = (to + (a * cosf(t) + b * sinf(t)) * wide) * 100
+            return LFOverlayVertex(position: (p.x, p.y, p.z), color: (1, 0.62, 0.2, 1))
+        }
+        for k in 0..<steps { lines += [point(k), point(k + 1)] }
     }
 
     /// The scene's planets that are no body of the sky yet become moons of it.
