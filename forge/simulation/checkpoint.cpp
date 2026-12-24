@@ -45,6 +45,11 @@ struct Saved {
     float sea = 0;
     Vec3 flow;
   };
+  struct Answer {
+    uint32_t request = 0;
+    uint8_t outcome = 0;
+    Tick tick = 0;
+  };
   struct Somebody {
     DVec3 at;
     Vec3 velocity, heading;
@@ -52,6 +57,20 @@ struct Saved {
     bool onGround = false, swimming = false;
     EntityId holding;
     Quat turn;
+    /// They go on as the same player: what they asked for before is not done
+    /// again, and what they held down before does not come back late.
+    uint32_t input = 0;
+    std::vector<Answer> answers;
+  };
+  /// Asked for, and not done when it was saved.
+  struct Dug {
+    DVec3 at;
+    float radius = 0;
+    bool add = false;
+  };
+  struct Poured {
+    DVec3 at;
+    float radius = 0;
   };
   struct Built {
     TurbineSpec spec;
@@ -93,6 +112,12 @@ struct Saved {
   std::vector<Of<Standing<PoleSpec>>> poles;
   std::vector<Of<Standing<TransformerSpec>>> transformers;
   std::vector<Of<Tied>> cables;
+  std::vector<Dug> cuts;
+  std::vector<Poured> pours;
+};
+
+struct SavedVersion {
+  int version = 0;
 };
 
 namespace {
@@ -108,11 +133,33 @@ bool flushed(const std::filesystem::path& path, int flags) {
   return ok;
 }
 
-std::string readFile(const std::filesystem::path& path) {
+/// Nothing when it is not there or cannot be read.
+std::optional<std::string> readFile(const std::filesystem::path& path) {
   std::ifstream in(path, std::ios::binary);
   std::ostringstream text;
-  text << in.rdbuf();
-  return in ? std::move(text).str() : std::string();
+  // An empty file sets the stream it goes into to failed, not this one.
+  if (in) text << in.rdbuf();
+  return in ? std::optional(std::move(text).str()) : std::nullopt;
+}
+
+std::string groundFile(uint64_t serial) { return "ground-" + std::to_string(serial) + ".cms"; }
+std::string waterFile(uint64_t serial) { return "water-" + std::to_string(serial) + ".water"; }
+
+/// The reason why it cannot be gone by, or none.
+std::string understand(const std::string& text, Saved& out) {
+  // Another version is another version, whatever else is in it.
+  SavedVersion is;
+  constexpr glz::opts kLoose{.error_on_unknown_keys = false};
+  if (const auto wrong = glz::read<kLoose>(is, text)) return glz::format_error(wrong, text);
+  if (is.version != Saved{}.version) return "it is of version " + std::to_string(is.version);
+  if (const auto wrong = glz::read<kStrict>(out, text)) return glz::format_error(wrong, text);
+  // Its files are its own, by the names they are given here: nothing else in
+  // the folder, or out of it, is read or taken away for it.
+  if (out.ground && out.ground->edits != groundFile(out.serial)) return "its ground is in a file of another name";
+  if (out.water && out.water->file != waterFile(out.serial)) return "its water is in a file of another name";
+  if (out.water && !out.ground) return "it has water and no ground";
+  if (out.water && out.water->heldCells.size() != out.water->heldVolumes.size()) return "the water held in its lakes does not add up";
+  return {};
 }
 
 /// As it is found from the folder, which may move with what it is made from.
@@ -133,10 +180,15 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
 
   // Never the names a save before used: those files are good until this one is.
   Saved before;
-  const std::string old = readFile(folder / kManifest);
-  const bool known = !old.empty() && !glz::read<kStrict>(before, old);
-  if (!old.empty() && !known) return folder.string() + " holds a save this cannot read, and is left as it was";
+  const bool known = std::filesystem::exists(folder / kManifest, failed);
+  if (failed) return "could not look into " + folder.string();
+  if (known) {
+    const auto old = readFile(folder / kManifest);
+    const std::string wrong = old ? understand(*old, before) : "it cannot be read";
+    if (!wrong.empty()) return folder.string() + " holds a save that is not understood, and is left as it was: " + wrong;
+  }
   serial = std::max(serial, before.serial) + 1;
+  while (std::filesystem::exists(folder / groundFile(serial), failed) || std::filesystem::exists(folder / waterFile(serial), failed)) ++serial;
 
   Saved out;
   out.serial = serial;
@@ -147,13 +199,13 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   char why[256]{};
   if (ground) {
     const GroundSpec& spec = ground->spec();
-    out.ground = {from(folder, spec.recipe), from(folder, spec.planet), "ground-" + std::to_string(serial) + ".cms", spec.extent, spec.depth, spec.seed};
+    out.ground = {from(folder, spec.recipe), from(folder, spec.planet), groundFile(serial), spec.extent, spec.depth, spec.seed};
     if (lf_cms_save(ground->volume(), (folder / out.ground->edits).c_str(), why, sizeof why) != 0) return why;
   }
   if (water) {
     const WaterSettings& s = water->settings();
     const WaterReport r = water->report();
-    out.water = {"water-" + std::to_string(serial) + ".water", 0, r.steps, uint8_t(s.late), r.onGpu, s.giveUpSeconds, s.spacing, s.filmSeconds, s.sea, {}, {}, {}};
+    out.water = {waterFile(serial), 0, r.steps, uint8_t(s.late), r.onGpu, s.giveUpSeconds, s.spacing, s.filmSeconds, s.sea, {}, {}, {}};
     if (const Lakes* lakes = water->lakes())
       out.water->heldCells = lakes->heldCells(), out.water->heldVolumes = lakes->heldVolumes(), out.water->rivers = lakes->liveRivers();
     std::string error;
@@ -168,7 +220,9 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   for (const entt::entity e : players) {
     const PlayerState s = playerState(e);
     const Hold* hold = registry.try_get<Hold>(e);
-    out.players.push_back({id(e), {s.at, s.velocity, s.heading, s.pitch, s.onGround, s.swimming, s.holding, hold ? hold->turn : Quat{}}});
+    out.players.push_back({id(e), {s.at, s.velocity, s.heading, s.pitch, s.onGround, s.swimming, s.holding, hold ? hold->turn : Quat{}, s.input, {}}});
+    for (const Result& a : registry.get<Player>(e).answers)
+      if (a.request) out.players.back().is.answers.push_back({a.request, uint8_t(a.outcome), a.tick});
   }
   for (const auto [e, id, spring] : registry.view<Id, Spring>().each()) out.springs.push_back({id.id, spring});
   for (const entt::entity e : machines) {
@@ -183,6 +237,9 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
     out.cables.push_back({id(e), {id(c.a), id(c.b), c.metres, c.aSide, c.bSide}});
   }
 
+  for (const Cut& c : cuts) out.cuts.push_back({c.at, c.radius, c.add});
+  for (const auto& [at, radius] : pours) out.pours.push_back({at, radius});
+
   std::string text;
   if (glz::write_json(out, text)) return "could not write down the world";
   const std::filesystem::path fresh = folder / (std::string(kManifest) + ".new");
@@ -194,10 +251,11 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   }
   std::filesystem::rename(fresh, folder / kManifest, failed);
   if (failed) return "could not put " + fresh.string() + " in place";
-  flushed(folder, O_RDONLY | O_DIRECTORY);
-  // Only what the save before named, and nothing else in there.
-  if (known && before.ground) std::filesystem::remove(folder / before.ground->edits, failed);
-  if (known && before.water) std::filesystem::remove(folder / before.water->file, failed);
+  // Until the folder is on the disk, the save from before may be what is found
+  // there after a power cut: its files stay.
+  if (!flushed(folder, O_RDONLY | O_DIRECTORY)) return "could not make sure that " + folder.string() + " is written";
+  if (known && before.ground) std::filesystem::remove(folder / groundFile(before.serial), failed);
+  if (known && before.water) std::filesystem::remove(folder / waterFile(before.serial), failed);
   return {};
 }
 
@@ -221,12 +279,10 @@ std::string Simulation::World::flood(std::shared_ptr<Compute> compute, const Wat
 }
 
 std::string Simulation::World::read(const std::filesystem::path& folder, std::shared_ptr<Compute> compute) {
-  const std::string text = readFile(folder / kManifest);
-  if (text.empty()) return "no world in " + folder.string();
+  const auto text = readFile(folder / kManifest);
+  if (!text) return "no world in " + folder.string();
   Saved in;
-  if (const auto wrong = glz::read<kStrict>(in, text)) return "world.json: " + glz::format_error(wrong, text);
-  if (in.version != 1) return "world.json is of version " + std::to_string(in.version);
-  if (in.water && !in.ground) return "world.json has water and no ground";
+  if (const std::string wrong = understand(*text, in); !wrong.empty()) return "world.json: " + wrong;
   if (in.water && in.water->gpu != (compute != nullptr))
     return in.water->gpu ? "its water ran on a GPU, and there is none" : "its water ran on the CPU";
 
@@ -270,12 +326,23 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     p->walk.pitch = p->input.pitch = s.is.pitch;
     p->walk.body.on_ground = s.is.onGround;
     p->walk.body.swimming = s.is.swimming;
+    p->input.sequence = s.is.input;
+    for (const auto& a : s.is.answers) {
+      good &= a.request != 0 && a.outcome <= uint8_t(Outcome::HandsEmpty);
+      p->answers[a.request % p->answers.size()] = {s.id, a.request, Outcome(a.outcome), a.tick};
+    }
+    if (!s.is.holding) continue;
     const entt::entity thing = directory.find(s.is.holding), who = directory.find(s.id);
-    if (thing == entt::null || !registry.all_of<Loose>(thing) || registry.all_of<HeldBy>(thing)) continue;
+    if (thing == entt::null || !registry.all_of<Loose>(thing) || registry.all_of<HeldBy>(thing)) {
+      good = false;
+      continue;
+    }
     take(who, thing);
     registry.get<Hold>(who).turn = s.is.turn;
   }
-  if (!good) return "world.json names something twice, or that cannot be";
+  if (!good || !directory.whole()) return "world.json names something twice, or that cannot be";
+  for (const auto& c : in.cuts) cuts.push_back({c.at, c.radius, c.add});
+  for (const auto& p : in.pours) pours.push_back({p.at, p.radius});
 
   if (in.water) {
     const WaterSettings s{LateWater(in.water->late), in.water->giveUpSeconds, in.water->spacing, in.water->filmSeconds, in.water->sea};
@@ -283,7 +350,6 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     error = flood(std::move(compute), s, &saved, (folder / in.water->file).string(), (folder / in.ground->edits).string());
     if (!error.empty()) return error;
   }
-  for (const auto [e, l] : registry.view<Loose>(entt::exclude<Awake>).each()) l.still = still(l);
   // The lamps were lit, and nobody has to hear of it again.
   if (!machines.empty()) electrify();
   next.clear();

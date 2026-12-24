@@ -268,6 +268,18 @@ TEST(CmsLiveRivers, ReadingsMoveSourcesAndDryTheRiverBelow) {
   u32 redraws = 0;
   for (int i = 0; i < 32; ++i) redraws += live.advance(0.25).redraw;
   const u32 early = dryTo();
+  // Who lies in it is told where the wave has been, and nowhere else.
+  const auto told = [&](const std::vector<std::array<float, 6>>& boxes, u32 section) {
+    const vec3 p = w.point(w.at(w.reach, section));
+    return std::any_of(boxes.begin(), boxes.end(), [&](const auto& b) {
+      return b[0] <= float(p.x) && float(p.x) <= b[3] && b[1] <= float(p.y) && float(p.y) <= b[4] && b[2] <= float(p.z) && float(p.z) <= b[5];
+    });
+  };
+  auto boxes = live.moved(0.04f);
+  EXPECT_TRUE(told(boxes, (drain.section + early) / 2));
+  EXPECT_FALSE(told(boxes, reach.count - 1));
+  EXPECT_FALSE(told(boxes, before / 2)) << "upstream";
+  EXPECT_TRUE(live.moved(0.04f).empty()) << "told once";
   u32 ideal = drain.section;
   for (double t = 0; t < 8 && ideal + 1 < reach.count; ++ideal)
     t += metres(ideal, ideal + 1) / (5.0 / 3 * RiverNetwork::speed(w.at(w.reach, ideal + 1)));
@@ -279,6 +291,7 @@ TEST(CmsLiveRivers, ReadingsMoveSourcesAndDryTheRiverBelow) {
   EXPECT_LE(redraws, 32u);
   for (int i = 0; i < 40000; ++i) live.advance(0.25);
   EXPECT_FALSE(live.advance(0.25).redraw) << "it has arrived";
+  EXPECT_TRUE(told(live.moved(0.04f), reach.count - 1));
   // Down to the sea, drawn at the bottom of its bed.
   const auto changes = live.changes();
   const vec3 eye = w.point(s);
@@ -296,6 +309,9 @@ TEST(CmsLiveRivers, ReadingsMoveSourcesAndDryTheRiverBelow) {
   EXPECT_FALSE(live.changes().losses.empty()) << "still on its way";
   for (int i = 0; i < 40000; ++i) live.advance(0.25);
   EXPECT_TRUE(live.changes().losses.empty());
+  boxes = live.moved(0.04f);
+  EXPECT_TRUE(told(boxes, reach.count - 1) && told(boxes, early)) << "though no wave is left";
+  EXPECT_TRUE(live.moved(0.04f).empty());
 }
 
 TEST(CmsLiveRivers, APitSwallowsTheRiverUntilItIsFilledIn) {

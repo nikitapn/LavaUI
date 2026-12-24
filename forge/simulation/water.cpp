@@ -164,7 +164,6 @@ void Water::launch(bool still) {
     switch (lakes_->turn(report_.steps, settings_.late == LateWater::Wait, settings_.giveUpSeconds, failure)) {
       case Lakes::Turn::New:
         lf_cms_flood_set_water(flood_, lakes_->levels());
-        shifted_ = true;
         // From its own trades alone, a flood at rest has nothing to do.
         if (lakes_->groundChanged()) disturbed();
         break;
@@ -177,7 +176,6 @@ void Water::launch(bool still) {
     const uint32_t now = lf_cms_rivers_run(lakes_->rivers(), flood_);
     live_ = now & LF_CMS_RIVERS_LIVE;
     steady_ = now & LF_CMS_RIVERS_STEADY;
-    if ((waves | now) & (LF_CMS_RIVERS_REDRAW | LF_CMS_RIVERS_WAVES)) shifted_ = true;
     if (waves & LF_CMS_RIVERS_WAKE) steady_ = false;
     if (now & LF_CMS_RIVERS_REDRAW) resting_ = false;
     else if (live_) resting_ = steady_ && !fed_;
@@ -206,11 +204,6 @@ std::optional<Water::At> Water::at(DVec3 p) const {
   const double over = found.surface - (radius > 0 ? length(p) - radius : p.y);
   if (!best || over > best->over) best = At{over, {found.velocity[0], found.velocity[1], found.velocity[2]}};
   return best;
-}
-
-std::optional<Water::At> Water::still(DVec3 p) const {
-  const auto at = lakes_ ? lakes_->at(p) : std::nullopt;
-  return at ? std::optional(At{at->over, at->flow}) : std::nullopt;
 }
 
 bool Water::knows(DVec3 p) const {

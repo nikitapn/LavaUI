@@ -43,7 +43,7 @@ LiveRivers::LiveRivers(const RiverNetwork& network) : network_(network) {
     if (const auto& r = network.reaches()[k]; r.into != RiverNetwork::none) joins_[r.into].push_back({r.at, k});
   for (auto& j : joins_) std::sort(j.begin(), j.end(), [](const Join& a, const Join& b) { return a.at < b.at; });
   lost_.resize(network.sections().size());
-  drawn_ = lost_;
+  drawn_ = told_ = lost_;
 }
 
 LiveRivers::Direction LiveRivers::position(const RiverNetwork::Section& s) const {
@@ -486,11 +486,42 @@ bool LiveRivers::load(std::span<const u32> words) {
   stretches_ = std::move(in.stretches_), live_ = std::move(in.live_);
   sources_ = std::move(in.sources_), drains_ = std::move(in.drains_);
   waves_ = std::move(in.waves_), lost_ = std::move(in.lost_);
-  drawn_ = lost_;
+  drawn_ = told_ = lost_;
+  toldOf_ = waves_;
   tilesThen_.clear();
   moving_ = redraw_ = true;
   wake();
   return true;
+}
+
+std::vector<std::array<float, 6>> LiveRivers::moved(float by) {
+  std::vector<std::array<float, 6>> out;
+  std::vector<u32> of = waves_;
+  for (const u32 k : toldOf_)
+    if (std::find(waves_.begin(), waves_.end(), k) == waves_.end()) of.push_back(k);
+  toldOf_ = waves_;
+  for (const u32 k : of) {
+    const auto& r = network_.reaches()[k];
+    bool left = false;
+    for (u32 i = 0; i < r.count; ++i) {
+      const auto& s = network_.sections()[r.first + i];
+      float& told = told_[r.first + i];
+      const float lost = lost_[r.first + i];
+      if (std::abs(RiverNetwork::drop(s.area, lost) - RiverNetwork::drop(s.area, told)) >= by) {
+        told = lost;
+        const Direction p = position(s);
+        double reach = s.half; // to the next one, too
+        if (i + 1 < r.count) reach = std::max(reach, distance(p, position(network_.sections()[r.first + i + 1])));
+        reach += 2;
+        std::array<float, 6>& box = out.emplace_back();
+        for (u32 c = 0; c < 3; ++c) box[c] = float(p[c] - reach), box[c + 3] = float(p[c] + reach);
+      }
+      left |= told != 0;
+    }
+    // Its wave has run out and it is not all told yet.
+    if (left && std::find(waves_.begin(), waves_.end(), k) == waves_.end()) toldOf_.push_back(k);
+  }
+  return out;
 }
 
 RiverChanges LiveRivers::changes() const {

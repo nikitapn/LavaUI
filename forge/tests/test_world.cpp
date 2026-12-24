@@ -239,6 +239,150 @@ TEST_P(Dam, ABrokenSaveIsRefusedAndNotWrittenOver) {
   EXPECT_FALSE(Simulation::load(folder.path / "nothing", device(), error));
 }
 
+std::string slurp(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+void spit(const std::filesystem::path& file, const std::string& text) { std::ofstream(file, std::ios::trunc | std::ios::binary) << text; }
+/// `text` with the first `a` made `b`, which has to be there.
+std::string with(std::string text, const std::string& a, const std::string& b) {
+  const size_t at = text.find(a);
+  EXPECT_NE(at, std::string::npos) << a << " in " << text.substr(0, 2000);
+  return at == std::string::npos ? text : text.replace(at, a.size(), b);
+}
+/// Steps until the save that was asked for is answered.
+std::string answerOf(Simulation& sim) {
+  for (int i = 0; i < 400; ++i)
+    if (const Changes& c = sim.step(); !c.saves.empty()) return c.saves[0];
+  return "no answer";
+}
+
+/// What was asked for just before a save is done after it, once, whenever in
+/// the water's turn that was.
+TEST_P(Flat, WhatIsStillToBeDoneIsSaved) {
+  for (const LateWater late : {LateWater::Wait, LateWater::Lag})
+    for (int offset = 0; offset < 3; ++offset) {
+      SCOPED_TRACE(testing::Message() << int(late) << " " << offset);
+      sim = std::make_unique<Simulation>();
+      SetUp();
+      start({.late = late, .giveUpSeconds = 60});
+      run(3 + offset);
+      sim->dig({0, 0, 0}, 3);
+      sim->fill({30, 0, 0}, 3);
+      sim->dig({30, 3, 0}, 2);
+      sim->pour({10, 3, 0}, 2);
+      Folder folder;
+      sim->save(folder.path);
+      ASSERT_EQ(answerOf(*sim), "");
+      auto again = Simulation::load(folder.path, device(), error);
+      ASSERT_TRUE(again) << error;
+      again->step();
+      ASSERT_EQ(again->tick(), sim->tick());
+      for (int i = 0; i < 30; ++i) {
+        sim->step(), again->step();
+        if (late == LateWater::Lag) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+      }
+      for (const Simulation* s : {sim.get(), again.get()}) {
+        EXPECT_NEAR(s->ground({0, 1, 0}).value(), -4, 0.3);
+        EXPECT_NEAR(s->ground({30, 6, 0}).value(), -5, 0.3) << "filled, and then dug";
+        EXPECT_GT(s->water().added, 20);
+        EXPECT_NEAR(s->water().error, 0, 1e-6);
+      }
+      EXPECT_NEAR(again->water().added, sim->water().added, 1e-9);
+      if (late == LateWater::Wait) {
+        EXPECT_EQ(again->water().steps, sim->water().steps);
+      }
+    }
+}
+
+/// An id means one thing, or the save is not opened.
+TEST_P(Dam, ASaveThatNamesTwoThingsAlikeIsRefused) {
+  Folder folder;
+  const EntityId gone = sim->addLoose(LooseSpec::box({0.4f, 0.4f, 0.4f}, 250, {5, 0.3, 20}));
+  run(1);
+  sim->remove(gone);
+  sim->save(folder.path);
+  ASSERT_EQ(answerOf(*sim), "");
+  const auto manifest = folder.path / "world.json";
+  const std::string good = slurp(manifest);
+  const auto refused = [&](const std::string& text) {
+    spit(manifest, text);
+    error.clear();
+    EXPECT_FALSE(Simulation::load(folder.path, device(), error));
+    EXPECT_NE(error, "");
+  };
+  const size_t at = good.find("\"lamps\":[") + 9;
+  const std::string one = good.substr(at, good.find("],\"poles\"") - at);
+  refused(with(good, "\"lamps\":[" + one, "\"lamps\":[" + one + "," + one));
+  const std::string slot = std::to_string(lamp.index), free = "\"free\":[" + std::to_string(gone.index) + "]";
+  refused(with(good, free, "\"free\":[" + slot + "]"));
+  refused(with(good, free, "\"free\":[" + std::to_string(gone.index) + "," + std::to_string(gone.index) + "]"));
+  refused(with(good, free, "\"free\":[999]"));
+  refused(with(good, free, "\"free\":[]"));
+  refused(with(good, "\"lamps\":[" + one, "\"lamps\":["));
+
+  // As it was, it opens, and gives the free place to the next with another id.
+  spit(manifest, good);
+  const auto again = Simulation::load(folder.path, device(), error);
+  ASSERT_TRUE(again) << error;
+  const EntityId next = again->join({0, 1, 30});
+  EXPECT_EQ(next.index, gone.index);
+  EXPECT_GT(next.generation, gone.generation);
+  EXPECT_TRUE(again->machine(lamp));
+}
+
+TEST_P(Dam, SavingTakesAwayNothingThatIsNotItsOwn) {
+  Folder folder;
+  sim->save(folder.path);
+  ASSERT_EQ(answerOf(*sim), "");
+  const auto manifest = folder.path / "world.json";
+  const std::string good = slurp(manifest);
+  const auto left = [&](const std::string& text) {
+    spit(manifest, text);
+    sim->save(folder.path);
+    EXPECT_NE(answerOf(*sim), "") << text.substr(0, 60);
+    EXPECT_EQ(slurp(manifest), text) << "left as it was";
+    EXPECT_TRUE(std::filesystem::exists(folder.path / "ground-1.cms"));
+  };
+  left(with(good, "\"version\":1", "\"version\":2"));
+  left("{\"version\":2,\"something\":\"new\"}");
+  left("");
+  spit(folder.path / "mine.txt", "mine");
+  left(with(good, "ground-1.cms", "mine.txt"));
+  left(with(good, "water-1.water", "../../mine.txt"));
+  EXPECT_EQ(slurp(folder.path / "mine.txt"), "mine");
+  // A file that happens to be there is not written over.
+  spit(manifest, good);
+  spit(folder.path / "ground-2.cms", "mine as well");
+  sim->save(folder.path);
+  EXPECT_EQ(answerOf(*sim), "");
+  EXPECT_EQ(slurp(folder.path / "ground-2.cms"), "mine as well");
+  EXPECT_FALSE(std::filesystem::exists(folder.path / "ground-1.cms"));
+  EXPECT_TRUE(Simulation::load(folder.path, device(), error)) << error;
+}
+
+TEST_P(Dam, WhatWasAskedBeforeARestartIsNotDoneAgain) {
+  Folder folder;
+  const auto light = [&](Simulation& s, uint32_t request, bool on) {
+    const Request r{player, request, Switch{lamp, on}};
+    return s.step({&r, 1}).results.at(0);
+  };
+  const Result first = light(*sim, 1, false);
+  light(*sim, 2, true);
+  sim->input(player, {9, kForward, {0, 0, 1}});
+  sim->save(folder.path);
+  ASSERT_EQ(answerOf(*sim), "");
+  const auto again = Simulation::load(folder.path, device(), error);
+  ASSERT_TRUE(again) << error;
+  EXPECT_EQ(light(*again, 1, false), first) << "sent again, and late";
+  EXPECT_TRUE(again->machine(lamp)->on);
+  again->input(player, {5, kForward, {0, 0, 1}});
+  again->step();
+  EXPECT_EQ(again->player(player)->input, 9u) << "older than what was known";
+  EXPECT_EQ(light(*again, 3, false).outcome, Outcome::Done);
+  EXPECT_FALSE(again->machine(lamp)->on);
+}
+
 /// The world goes on while the water is late, and what it takes in is whole.
 TEST_P(Flat, LateWaterDoesNotStopASoloGame) {
   start({.late = LateWater::Lag, .giveUpSeconds = 30});

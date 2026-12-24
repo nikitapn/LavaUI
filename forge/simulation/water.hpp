@@ -38,8 +38,8 @@ class Water {
   /// Between steps, after the ground changed: the lakes and rivers follow it.
   /// False while they are at it.
   bool follow(bool wait = false);
-  /// The levels of the lakes, or the rivers, are not what they were.
-  bool shifted() { return std::exchange(shifted_, false); }
+  /// Where lakes and rivers rose or fell since this was last asked.
+  std::vector<Ground::Box> moved() { return lakes_ ? lakes_->moved() : std::vector<Ground::Box>{}; }
   /// What was dug at may open a lake from below.
   void opened(const Ground::Box& box);
 
@@ -62,8 +62,6 @@ class Water {
   };
   /// None in the dry. The same for all that ask between two steps.
   std::optional<At> at(DVec3 p) const;
-  /// Of the lakes and rivers alone.
-  std::optional<At> still(DVec3 p) const;
   /// Whether it can say so: it only looks where it was told to.
   bool knows(DVec3 p) const;
   /// A step is out: the ground must stay as it is.
@@ -103,7 +101,7 @@ class Water {
   // Nothing moves and nothing was asked for: no step is worth making.
   bool resting_ = false, fed_ = false, unseen_ = false;
   /// Rivers run through it: whether any does, and all as they will go on.
-  bool live_ = false, steady_ = false, shifted_ = false;
+  bool live_ = false, steady_ = false;
   std::map<uint32_t, Through> turbines_;
   std::vector<Ground::Box> awake_;
   WaterReport report_;

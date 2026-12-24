@@ -792,6 +792,7 @@ struct LFCmsWater {
   std::vector<u8> atlas;
   std::vector<LFCmsVertex> vertices;
   std::vector<u32> indices;
+  std::vector<std::array<float, 6>> moved; // lf_cms_water_moved
 };
 
 // A follow in flight: the new deltas of the columns it measured, set on
@@ -845,6 +846,7 @@ struct LFCmsRivers {
   // What the mesh, made on another thread, leaves out.
   std::mutex changesMutex;
   cms::RiverChanges changes;
+  std::vector<std::array<float, 6>> moved; // lf_cms_rivers_moved
   LFCmsRivers(const cms::PlanetAsset& asset, double seaLevel) : network(asset, seaLevel), live(network) {}
 };
 static_assert(sizeof(cms::RiverMesh::Vertex) == sizeof(LFCmsVertex));
@@ -2463,6 +2465,74 @@ void lf_cms_rivers_wake(LFCmsRivers* rivers) {
   if (rivers) rivers->live.wake();
 }
 
+uint32_t lf_cms_rivers_moved(LFCmsRivers* rivers, float by, const float** out_boxes) {
+  if (!rivers || !out_boxes) return 0;
+  rivers->moved = rivers->live.moved(by);
+  *out_boxes = rivers->moved.empty() ? nullptr : rivers->moved[0].data();
+  return u32(rivers->moved.size());
+}
+uint32_t lf_cms_water_moved(LFCmsWater* water, float by, float* told, uint32_t count, const float** out_boxes) {
+  if (!water) return 0;
+  const auto& level = water->change.to;
+  if (!told) return u32(level.size());
+  if (out_boxes) *out_boxes = nullptr;
+  const u32 n = water->change.cells;
+  if (!out_boxes || count != level.size() || water->change.bed.size() != level.size() || !n) return 0;
+  water->moved.clear();
+  constexpr float slack = 1.5f; // m: a thing that floats reaches out of the water
+  constexpr u32 most = 8;       // cells in one box, along a row
+  for (u32 face = 0; face < 6; ++face)
+    for (u32 j = 0; j < n; ++j) {
+      u32 open = 0; // cells in the box being made
+      float lo = 0, hi = 0;
+      const auto close = [&](u32 end) {
+        if (!open) return;
+        std::array<float, 6> box;
+        box.fill(-INFINITY);
+        for (u32 c = 0; c < 3; ++c) box[c] = INFINITY;
+        const u32 axis = face / 2;
+        for (u32 k = 0; k < 8; ++k) {
+          double d[3];
+          d[axis] = face % 2 ? -1 : 1;
+          d[(axis + 1) % 3] = 2.0 * (k & 1 ? end : end - open) / n - 1;
+          d[(axis + 2) % 3] = 2.0 * (k & 2 ? j + 1 : j) / n - 1;
+          const double r = (water->state.radius + (k & 4 ? hi : lo)) / std::hypot(d[0], d[1], d[2]);
+          for (u32 c = 0; c < 3; ++c)
+            box[c] = std::min(box[c], float(d[c] * r) - slack), box[c + 3] = std::max(box[c + 3], float(d[c] * r) + slack);
+        }
+        water->moved.push_back(box);
+        open = 0;
+      };
+      for (u32 i = 0; i < n; ++i) {
+        const size_t c = (size_t(face) * n + j) * n + i;
+        const float was = told[c], now = level[c];
+        if (was == now) {
+          close(i);
+          continue;
+        }
+        if (std::isnan(was)) {
+          told[c] = now;
+          close(i);
+          continue;
+        }
+        const bool both = std::isfinite(was) && std::isfinite(now);
+        if (both && std::abs(was - now) < by) {
+          close(i);
+          continue;
+        }
+        told[c] = now;
+        // Where it came or went, down to the bed.
+        const float top = both ? std::max(was, now) : std::isfinite(was) ? was : now;
+        const float bottom = both ? std::min(was, now) : std::min(top, water->change.bed[c]);
+        lo = open ? std::min(lo, bottom) : bottom;
+        hi = open ? std::max(hi, top) : top;
+        if (++open == most) close(i + 1);
+      }
+      close(n);
+    }
+  *out_boxes = water->moved.empty() ? nullptr : water->moved[0].data();
+  return u32(water->moved.size());
+}
 uint32_t lf_cms_rivers_save(const LFCmsRivers* rivers, uint32_t* out, uint32_t capacity) {
   if (!rivers) return 0;
   const auto words = rivers->live.save();

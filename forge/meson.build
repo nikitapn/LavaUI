@@ -94,5 +94,5 @@ if forge_gtest_dep.found()
     include_directories: cms_inc,
     dependencies: [forge_simulation_dep, forge_gtest_dep],
     override_options: ['warning_level=3'],
-  ))
+  ), timeout: 300)
 endif

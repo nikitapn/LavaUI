@@ -50,6 +50,9 @@ class Lakes {
   /// Once a step of the water. New levels count from the same step on every
   /// time, however soon they were ready.
   Turn turn(uint64_t step, bool wait, double giveUpSeconds, std::string& failure);
+  /// Where the water of lakes and rivers is higher or lower than it was, or
+  /// runs differently, since this was last asked.
+  std::vector<Ground::Box> moved();
   /// The levels that just came are on another ground than those before.
   bool groundChanged() const { return solvedGround_; }
 
@@ -70,8 +73,13 @@ class Lakes {
 
  private:
   explicit Lakes(Ground& ground, double sea) : planet_(ground), sea_(sea) {}
-  using Solved = std::pair<LFCmsWater*, std::string>;
-  std::future<Solved> solve(const LFCmsWater* previous) const;
+  struct Solved {
+    LFCmsWater* water;
+    std::string error;
+    std::vector<Ground::Box> moved;
+  };
+  /// Nobody else may touch `told_` until it is done.
+  std::future<Solved> solve(const LFCmsWater* previous);
   void apply(uint32_t cell, double volume);
   double waiting() const;
 
@@ -91,6 +99,9 @@ class Lakes {
   std::vector<uint32_t> heldCells_;
   std::vector<double> heldVolumes_;
   double lost_ = 0;
+  /// The levels that `moved` went by, and where they are others since.
+  std::vector<float> told_;
+  std::vector<Ground::Box> moved_;
 };
 
 }  // namespace forge

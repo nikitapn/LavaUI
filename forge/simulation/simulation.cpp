@@ -25,7 +25,8 @@ EntityId Simulation::World::id(entt::entity e) const {
 }
 
 EntityId Simulation::World::enrol(entt::entity e, EntityId as) {
-  if (as && !directory.put(as, e)) as = {};
+  // One that is to have the id it had is not given another.
+  if (as && !directory.put(as, e)) return {};
   const EntityId id = as ? as : directory.add(e);
   registry.emplace<Id>(e, id);
   next.added.push_back(id);

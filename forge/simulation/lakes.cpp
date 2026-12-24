@@ -1,6 +1,7 @@
 #include "lakes.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <thread>
 
 namespace forge {
@@ -14,6 +15,8 @@ constexpr uint32_t kMapLevel = 4;
 constexpr uint64_t kSolveSteps = 40;
 /// How far, m, trades must move a lake before that is worth it.
 constexpr float kDrift = 0.02f;
+/// How far, m, a level has to move before those who sleep there hear of it.
+constexpr float kTell = 0.04f;
 }  // namespace
 
 std::unique_ptr<Lakes> Lakes::make(Ground& ground, double sea, std::string& error) {
@@ -27,30 +30,50 @@ std::unique_ptr<Lakes> Lakes::make(Ground& ground, double sea, std::string& erro
   }
   lakes->follow(true);  // what is dug and built already
   Solved first = lakes->solve(nullptr).get();
-  lakes->water_ = first.first;
+  lakes->water_ = first.water;
   lakes->wanted_ = lakes->newGround_ = false;
-  error = first.second;
+  error = first.error;
   return lakes->water_ ? std::move(lakes) : nullptr;
 }
 
 Lakes::~Lakes() {
-  if (job_.valid()) lf_cms_water_destroy(job_.get().first);
+  if (job_.valid()) lf_cms_water_destroy(job_.get().water);
   lf_cms_rivers_destroy(rivers_);
   lf_cms_water_destroy(water_);
   lf_cms_ground_destroy(ground_);
 }
 
-std::future<Lakes::Solved> Lakes::solve(const LFCmsWater* previous) const {
+namespace {
+void append(std::vector<Ground::Box>& to, const float* boxes, uint32_t count) {
+  for (uint32_t i = 0; i < count; ++i, boxes += 6)
+    to.push_back({{boxes[0], boxes[1], boxes[2]}, {boxes[3], boxes[4], boxes[5]}});
+}
+}  // namespace
+
+std::future<Lakes::Solved> Lakes::solve(const LFCmsWater* previous) {
   // A copy, as the ground may be dug meanwhile.
   LFCmsGround* ground = lf_cms_ground_copy(ground_);
-  return std::async(std::launch::async, [ground, previous, sea = sea_, cells = heldCells_, volumes = heldVolumes_] {
+  return std::async(std::launch::async, [this, ground, previous, sea = sea_, cells = heldCells_, volumes = heldVolumes_] {
     char why[256]{};
     LFCmsWater* water = lf_cms_ground_water(ground, sea, previous, 1, LF_CMS_WATER_WET_AT_ONCE, cells.data(), volumes.data(),
                                             uint32_t(cells.size()), why, sizeof why);
     lf_cms_ground_destroy(ground);
     lf_cms_water_trim(water);  // nobody draws it
-    return Solved{water, why};
+    Solved out{water, why, {}};
+    if (!water) return out;
+    told_.resize(lf_cms_water_moved(water, 0, nullptr, 0, nullptr), std::numeric_limits<float>::quiet_NaN());
+    const float* boxes = nullptr;
+    const uint32_t count = lf_cms_water_moved(water, kTell, told_.data(), uint32_t(told_.size()), &boxes);
+    append(out.moved, boxes, count);
+    return out;
   });
+}
+
+std::vector<Ground::Box> Lakes::moved() {
+  const float* boxes = nullptr;
+  const uint32_t count = lf_cms_rivers_moved(rivers_, kTell, &boxes);
+  append(moved_, boxes, count);
+  return std::exchange(moved_, {});
 }
 
 std::optional<Lakes::At> Lakes::at(DVec3 p, bool flooded) const {
@@ -109,11 +132,12 @@ Lakes::Turn Lakes::turn(uint64_t step, bool wait, double giveUp, std::string& fa
       return Turn::Failed;
     }
     Solved done = job_.get();
-    if (!done.first) {
-      failure = done.second;
+    if (!done.water) {
+      failure = done.error;
       return Turn::Failed;
     }
-    lf_cms_water_destroy(std::exchange(water_, done.first));
+    lf_cms_water_destroy(std::exchange(water_, done.water));
+    moved_.insert(moved_.end(), done.moved.begin(), done.moved.end());
     for (const auto& [cell, volume] : queued_) apply(cell, volume);
     queued_.clear();
     return Turn::New;
@@ -152,13 +176,14 @@ std::vector<uint32_t> Lakes::liveRivers() const {
 }
 
 bool Lakes::resume(LFCmsWater* water, std::string& error) {
+  told_.clear();  // of the lakes as they once were
   const Solved now = solve(water).get();
   lf_cms_water_destroy(water);
-  if (!now.first) {
-    error = now.second;
+  if (!now.water) {
+    error = now.error;
     return false;
   }
-  lf_cms_water_destroy(std::exchange(water_, now.first));
+  lf_cms_water_destroy(std::exchange(water_, now.water));
   return true;
 }
 

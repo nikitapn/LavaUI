@@ -54,8 +54,6 @@ struct Loose {
   /// less than -reach, and how it ran: what it fell asleep with.
   float sea = -std::numeric_limits<float>::max();
   Vec3 flow{};
-  /// The same of the lakes and rivers alone, when it fell asleep.
-  float still = 0;
 };
 /// The solver moves it. Only these are gone through in a tick.
 struct Awake {};
@@ -133,7 +131,6 @@ struct Simulation::World {
   std::vector<std::pair<DVec3, float>> pours;
   /// Dug or built, and the lakes have not looked at it yet.
   bool unfollowed = false;
-  bool shifted = false;
   bool springsChanged = false, pipesChanged = false, boxesChanged = false;
   /// Asleep where water moves.
   std::vector<entt::entity> lapped;
@@ -208,8 +205,10 @@ struct Simulation::World {
   void electrify();
   /// Over the middle of a loose thing, no less than its reach under it.
   std::pair<float, Vec3> sea(const Loose& loose) const;
-  float still(const Loose& loose) const;
-  void askSleepers();
+  /// Wakes those of `lapped` whose water is not what they fell asleep with,
+  /// and leaves the others in it.
+  void rouseLapped(bool flooded);
+  void gatherSleepers(std::span<const Ground::Box> boxes);
 
   // checkpoint.cpp
   std::string write(const std::filesystem::path& folder);

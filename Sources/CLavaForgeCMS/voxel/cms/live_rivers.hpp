@@ -16,6 +16,7 @@
 #include "voxel/cms/hybrid_water.hpp"
 #include "voxel/cms/rivers.hpp"
 
+#include <array>
 #include <functional>
 #include <span>
 
@@ -77,6 +78,10 @@ public:
   };
   Waves advance(double seconds);
 
+  // Boxes round the sections whose water rose or fell by `by` metres since
+  // they were last in here: what sleeps there may have to wake.
+  std::vector<std::array<float, 6>> moved(float by);
+
   // How the network is to be drawn.
   RiverChanges changes() const;
 
@@ -107,6 +112,8 @@ private:
   // in the order the water runs: a river after all that join it.
   std::vector<float> lost_, drawn_;
   std::vector<u32> waves_;
+  std::vector<float> told_; // what moved() went by, of the reaches in `toldOf_`
+  std::vector<u32> toldOf_;
   struct Join { u32 at, reach; };
   std::vector<u32> toMouth_; // by reach, the rivers it passes on its way down
   std::vector<std::vector<Join>> joins_; // by reach, from its source down

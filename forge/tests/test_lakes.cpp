@@ -7,6 +7,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <thread>
 
 #include "forge/simulation.hpp"
@@ -120,7 +121,8 @@ TEST_P(Lake, ItIsThereAndCostsNothing) {
 }
 
 TEST_P(Lake, ItDrainsIntoACaveAndSinksWithNobodyThere) {
-  const EntityId boat = sim->addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, at(100.2, 20)));
+  // Out where the flood does not reach.
+  const EntityId boat = sim->addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, at(100.2, 33)));
   const double whole = sim->water().inLakes, before = level(*sim);
   cave();
   run(400);
@@ -178,12 +180,33 @@ TEST_P(Lake, ASoloGameGoesOnMeanwhile) {
   balanced(*sim, whole);
 }
 
+TEST_P(Lake, WaterHeldThatDoesNotAddUpIsRefused) {
+  cave(), shaft();
+  run(200);
+  const auto folder = files().path / "held", manifest = folder / "world.json";
+  save(folder);
+  std::ifstream in(manifest, std::ios::binary);
+  const std::string good{std::istreambuf_iterator<char>(in), {}};
+  for (const std::string key : {"\"heldCells\":[", "\"heldVolumes\":["}) {
+    const size_t at = good.find(key) + key.size(), end = good.find(']', at);
+    ASSERT_GT(end, at + 2) << "there is some";
+    std::string bad = good;
+    bad.erase(good.rfind(',', end) , end - good.rfind(',', end));
+    std::ofstream(manifest, std::ios::trunc | std::ios::binary) << bad;
+    EXPECT_FALSE(Simulation::load(folder, device(), error));
+    EXPECT_NE(error.find("add up"), std::string::npos) << error;
+  }
+  std::ofstream(manifest, std::ios::trunc | std::ios::binary) << good;
+  EXPECT_TRUE(Simulation::load(folder, device(), error)) << error;
+}
+
 /// A small world with rivers.
 struct River : Wet {
   static constexpr double kRadius = 2000;
   struct World {
     std::filesystem::path path = files().path / "rivers.planet";
-    DVec3 at, below;
+    /// Below is in what a dig brings to life, and far is not.
+    DVec3 at, below, far;
     double level = 0;
     World() {
       using namespace cms;
@@ -212,6 +235,8 @@ struct River : Wet {
             return DVec3{q.direction[0], q.direction[1], q.direction[2]} * (kRadius + q.level);
           };
           best = s.area, at = place(s), below = place(network.sections()[r.first + i + 20]);
+          for (uint32_t j = i; j < r.count; ++j)
+            if (far = place(network.sections()[r.first + j]); length(far - at) > 175) break;
         }
     }
   };
@@ -252,6 +277,43 @@ TEST_P(River, APitSwallowsItAndTheSaveGoesOn) {
   EXPECT_NEAR(again->water().error, 0, 1e-6);
   std::printf("[river] %.0f m3, then %.0f, and %.0f from the save\n", had, sim->water().stored, again->water().stored);
   EXPECT_NEAR(again->water().stored, sim->water().stored, 0.15 * sim->water().stored);
+}
+
+/// Who lies where the water goes hears of it, and nobody anywhere else is
+/// asked. (LiveRivers' own tests have the waves of rivers.)
+TEST_P(River, OnlyThoseWhereTheWaterGoesAreAsked) {
+  const World& w = world();
+  ASSERT_GT(length(w.far - w.at), 160) << "past what the dig brings to life";
+  uint32_t asked[2]{};
+  double slowest[2]{};
+  for (int many = 0; many < 2; ++many) {
+    sim = std::make_unique<Simulation>();
+    start(w.path, 4096, 11);
+    LooseSpec crate = LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, w.far + normalized(w.far) * 0.4);
+    crate.awake = false;  // its lowest a hand's breadth in the water
+    const EntityId near = sim->addLoose(crate);
+    // The other side of the world.
+    const DVec3 up = normalized(w.at) * -1.0, side = normalized(cross(up, DVec3{0, 1, 0}));
+    for (int i = 0; i < (many ? 4000 : 20); ++i) {
+      crate.pose.at = up * (kRadius + 500) + side * double(i);
+      sim->addLoose(crate);
+    }
+    sim->dig(w.at - normalized(w.at) * 6.0, 15);
+    int woke = 0;
+    for (int i = 1; i <= 200 * kTickRate && (!woke || i < woke + 60); ++i) {
+      const auto begin = std::chrono::steady_clock::now();
+      sim->step();
+      if (!woke && !sim->loose(near)->asleep) woke = i;
+      asked[many] = std::max(asked[many], sim->work().sleepersAsked);
+      if (i % 30 == 0 && i > 300) slowest[many] = std::max(slowest[many], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
+    }
+    std::printf("[river] woke after %.1f s, %.0f m away\n", woke / 60.0, length(w.far - w.at));
+    EXPECT_GT(woke, 5 * kTickRate) << "the water under it is going";
+  }
+  std::printf("[river] at most %u and %u asked in a tick, %.1f and %.1f ms\n", asked[0], asked[1], slowest[0], slowest[1]);
+  EXPECT_GT(asked[0], 0u);
+  EXPECT_LE(asked[0], 2u);
+  EXPECT_EQ(asked[0], asked[1]) << "however many sleep elsewhere";
 }
 
 }  // namespace

@@ -274,6 +274,15 @@ enum {
   LF_CMS_RIVERS_WAVES = 16, ///< only the mesh with `waves` is
 };
 uint32_t lf_cms_rivers_run(LFCmsRivers *rivers, LFCmsFlood *flood);
+/// Boxes (three floats of its low corner, three of its high one) round where
+/// the rivers rose or fell by `by` metres since they were last in here. How
+/// many; borrowed until the next call.
+uint32_t lf_cms_rivers_moved(LFCmsRivers* rivers, float by, const float** out_boxes);
+/// The same of the lakes and the sea, by cells of their map, and where they
+/// came to stand or stand no more. `told`, the caller's, has the levels gone
+/// by: NaN for one to be taken as it is. Without it, how many floats that is.
+/// The boxes are borrowed until the next call or the water's end.
+uint32_t lf_cms_water_moved(LFCmsWater* water, float by, float* told, uint32_t count, const float** out_boxes);
 /// What is live of the rivers and what is missing below, for a save: how many
 /// words that takes, and up to `capacity` of them.
 uint32_t lf_cms_rivers_save(const LFCmsRivers* rivers, uint32_t* out, uint32_t capacity);

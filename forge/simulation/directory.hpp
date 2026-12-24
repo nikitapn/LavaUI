@@ -52,6 +52,20 @@ class Directory {
     for (const uint32_t generation : saved.generations) slots_.push_back({entt::null, generation});
     free_ = saved.free;
   }
+  /// Once all have been put: each slot is somebody's, or free, or worn out,
+  /// and only one of them. Else an id could mean two things, or none.
+  bool whole() const {
+    std::vector<bool> free(slots_.size());
+    for (const uint32_t index : free_) {
+      if (index >= slots_.size() || free[index]) return false;
+      free[index] = true;
+    }
+    for (size_t i = 0; i < slots_.size(); ++i) {
+      const bool taken = slots_[i].entity != entt::null, worn = slots_[i].generation == 0;
+      if (int(taken) + int(free[i]) + int(worn) != 1) return false;
+    }
+    return true;
+  }
   /// Gives an entity the id it had. False when that is not to be had.
   bool put(EntityId id, entt::entity entity) {
     if (!id || id.index >= slots_.size() || slots_[id.index].generation != id.generation || slots_[id.index].entity != entt::null)

@@ -25,22 +25,26 @@ std::pair<float, Vec3> Simulation::World::sea(const Loose& loose) const {
   return {std::max(float(wet->over - down), -loose.reach), wet->flow};
 }
 
-float Simulation::World::still(const Loose& loose) const {
-  if (!water) return -loose.reach;
-  const double down = std::min(double(loose.reach), 1.2);
-  const auto wet = water->still(loose.middle - DVec3(up(loose.middle)) * down);
-  return wet ? std::max(float(wet->over - down), -loose.reach) : -loose.reach;
+void Simulation::World::gatherSleepers(std::span<const Ground::Box> boxes) {
+  lapped.clear();
+  for (const Ground::Box& box : boxes)
+    for (const entt::entity e : touching(box))
+      if (!registry.all_of<Awake>(e)) lapped.push_back(e);
+  std::ranges::sort(lapped);
+  lapped.erase(std::ranges::unique(lapped).begin(), lapped.end());
+  work.sleepersAsked += uint32_t(lapped.size());
 }
 
-/// Lakes rose or fell. Nobody says where, so all that sleep are asked: once in
-/// a while, and only then.
-void Simulation::World::askSleepers() {
-  std::vector<entt::entity> rise;
-  for (const auto [e, loose] : registry.view<Loose>(entt::exclude<Awake>).each()) {
-    ++work.sleepersAsked;
-    if (std::abs(still(loose) - loose.still) > kLap) rise.push_back(e);
-  }
-  for (const entt::entity e : rise) rouse(e);
+void Simulation::World::rouseLapped(bool flooded) {
+  std::erase_if(lapped, [&](entt::entity e) {
+    const Loose& loose = registry.get<Loose>(e);
+    if (water->knows(loose.middle) != flooded) return false;
+    const auto [over, flow] = sea(loose);
+    const float was = std::max(loose.sea, -loose.reach);
+    if (std::abs(over - was) <= kLap && (over <= -loose.reach || length(flow - loose.flow) <= kShove)) return false;
+    rouse(e);
+    return true;
+  });
 }
 
 /// Where a step of the water is due, takes in the one that is out.
@@ -53,24 +57,11 @@ void Simulation::World::takeWater() {
     case Water::Turn::Taken: break;
   }
   // Whoever sleeps where it moves is asked whether that changed anything.
-  lapped.clear();
-  for (Ground::Box box : water->awake()) {
-    const DVec3 slack{0.25, 0.25, 0.25};
-    for (const entt::entity e : touching({box.lo - slack, box.hi + slack}))
-      if (!registry.all_of<Awake>(e)) lapped.push_back(e);
-  }
-  std::ranges::sort(lapped);
-  lapped.erase(std::ranges::unique(lapped).begin(), lapped.end());
-  work.sleepersAsked += uint32_t(lapped.size());
-  std::erase_if(lapped, [this](entt::entity e) {
-    const Loose& loose = registry.get<Loose>(e);
-    if (!water->knows(loose.middle)) return false;
-    const auto [over, flow] = sea(loose);
-    const float was = std::max(loose.sea, -loose.reach);
-    if (std::abs(over - was) <= kLap && (over <= -loose.reach || length(flow - loose.flow) <= kShove)) return false;
-    rouse(e);
-    return true;
-  });
+  std::vector<Ground::Box> boxes(water->awake().begin(), water->awake().end());
+  const DVec3 slack{0.25, 0.25, 0.25};
+  for (Ground::Box& box : boxes) box.lo = box.lo - slack, box.hi = box.hi + slack;
+  gatherSleepers(boxes);
+  rouseLapped(true);
 }
 
 /// Changes the ground while nothing reads it, and sends out the next step.
@@ -111,9 +102,11 @@ void Simulation::World::giveWater() {
     if (registry.valid(e) && !registry.all_of<Awake>(e)) eyes.push_back(registry.get<Loose>(e).middle);
   water->watch(eyes);
   water->launch();
-  // A wave down a dry river shifts it all the time.
-  shifted |= water->shifted();
-  if (shifted && tick % (10 * kWaterEvery) == 0) askSleepers(), shifted = false;
+  // Lakes and rivers are slow, and a wave down a dry river takes minutes.
+  if (tick % (10 * kWaterEvery) == 0) {
+    const auto boxes = water->moved();
+    if (!boxes.empty()) gatherSleepers(boxes), rouseLapped(false), lapped.clear();
+  }
 }
 
 std::vector<LFCmsSolid> Simulation::World::solids() const {
