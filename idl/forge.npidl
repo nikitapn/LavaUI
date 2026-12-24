@@ -369,8 +369,11 @@ interface ForgeViewport {
   /// What the middle of the view is on while the pointer is held: 0 nothing
   /// to use, 1 something, 2 a touchscreen is being worked, and Look moves the
   /// cursor on it, 3 something is carried, which button 0 puts down and 1
-  /// throws, 4 something to pick up.
+  /// throws, 4 something to pick up, 5 a ship's helm; and at the helm 6 of one
+  /// that stands, 7 flying, 8 landing by itself.
   void WalkAim(state: in u8);
+  /// While somebody flies a ship: m/s, metres over the ground, and whose.
+  [unreliable] void ShipStatus(speed: in f32, height: in f32, world: in string);
 }
 
 /// Hosted by the engine. Every call comes from the app, and runs on the
@@ -464,7 +467,8 @@ interface ForgeEngine {
   void SetPreviewCamera(node: in i32) raises(EngineFailure);
 
   /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume, 5 camera, 6 light,
-  /// 7 voxel object, 8 crate, dropped where the camera looks.
+  /// 7 voxel object, 8 crate, dropped where the camera looks,
+  /// 9 moon, 10 ship, as the crate.
   i32 AddNode(kind: in u8, parent: in i32);
   void DeleteNode(node: in i32);
   i32 DuplicateNode(node: in i32);

@@ -81,6 +81,7 @@ final class EngineLink: @unchecked Sendable {
     /// Player clicked EDIT on a 3D `logic.hmi` touchscreen.
     var onOpenHmi: ((String) -> Void)?
     var onWalkAim: ((UInt8) -> Void)?
+    var onShipStatus: ((ShipStatus) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -666,6 +667,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onSculptStamp?(path, error, size) }
     }
 
+    fileprivate func shipStatus(_ status: ShipStatus, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onShipStatus?(status) }
+    }
+
     fileprivate func openPlc(controllerId: String, instance: Int) {
         guard isCurrent(instance) else { return }
         MainQueue.async { [self] in onOpenPlc?(controllerId) }
@@ -836,6 +842,10 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
         link?.sculptStampLoaded(path: path, error: error, size: size, instance: epoch)
     }
 
+    override func shipStatus(speed: Float, height: Float, world: String) {
+        link?.shipStatus(ShipStatus(speed: speed, height: height, world: world), instance: epoch)
+    }
+
     override func openPlc(controllerId: String) {
         link?.openPlc(controllerId: controllerId, instance: epoch)
     }
@@ -847,4 +857,11 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
     override func walkAim(state: UInt8) {
         link?.walkAim(state: state, instance: epoch)
     }
+}
+
+/// How a flight goes (`ShipStatus` in the IDL): m/s and metres.
+struct ShipStatus: Equatable, Sendable {
+    var speed: Float
+    var height: Float
+    var world: String
 }

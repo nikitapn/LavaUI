@@ -11,7 +11,7 @@ extension Engine {
     static let walkReach: Double = 6
 
     /// What the app draws in the middle of the view (`WalkAim`).
-    enum WalkAimState: UInt8 { case none, usable, panel, carrying, liftable }
+    enum WalkAimState: UInt8 { case none, usable, panel, carrying, liftable, helm, standing, flying, landing }
 
     /// The app holds the pointer, or gave it back.
     func setWalkPointer(_ held: Bool) {
@@ -33,7 +33,11 @@ extension Engine {
     func aimWalk(_ walk: Walk) {
         guard walk.aiming else { return }
         var state = WalkAimState.none
-        if let panel = walk.panel, scene.part(panel.ref) != nil {
+        if let id = walk.helm {
+            walk.panel = nil
+            forgetAim()
+            state = ships[id]?.engines != true ? .standing : ships[id]!.landing ? .landing : .flying
+        } else if let panel = walk.panel, scene.part(panel.ref) != nil {
             hmi.hover(panel.ref, at: panel.at, pointing: true, engine: self)
             state = .panel
         } else if buildActive, buildMode != 3 {
@@ -51,7 +55,7 @@ extension Engine {
                 dirty = true
             }
             hmi.hover(target?.screen == nil ? nil : target?.hit.ref, at: target?.screen, pointing: false, engine: self)
-            if target != nil { state = .usable } else if liftable(walk) != nil { state = .liftable }
+            if target != nil { state = .usable } else if liftable(walk) != nil { state = .liftable } else if helmable(walk) != nil { state = .helm }
         }
         if state != walk.aimed {
             walk.aimed = state
@@ -78,6 +82,10 @@ extension Engine {
     /// A mouse button with the pointer held: 0 left, 1 right.
     func walkButton(_ button: UInt8, pressed: Bool) {
         guard let walk, walk.aiming else { return }
+        if walk.helm != nil {
+            if button == 0, pressed { helmButton(walk) }
+            return
+        }
         if let panel = walk.panel {
             if button == 0, pressed { hmi.press(panel.ref, at: panel.at, engine: self) }
             if button == 1, pressed {
@@ -97,7 +105,11 @@ extension Engine {
         }
         guard pressed else { return }
         guard let target = walkTarget(walk) else {
-            if let thing = liftable(walk) { pickUp(thing.node, walk) }
+            if let thing = liftable(walk) {
+                pickUp(thing.node, walk)
+            } else if let ship = helmable(walk) {
+                takeHelm(ship, walk)
+            }
             return
         }
         if let screen = target.screen {

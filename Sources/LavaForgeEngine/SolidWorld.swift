@@ -17,6 +17,8 @@ final class SolidWorld {
         var reach: Double
         /// The walker, whose ground comes first.
         var walker = false
+        /// The only planet whose ground counts, nil for any near.
+        var world: Int32?
     }
 
     let physics: OpaquePointer = lf_physics_create()
@@ -162,7 +164,7 @@ extension Engine {
     /// of them it cannot do without.
     func blocks(round anchor: SolidWorld.Anchor, _ volumes: [VolumeFrame]) -> [(key: SolidWorld.BlockKey, urgent: Bool)] {
         var wanted: [(key: SolidWorld.BlockKey, far: Int32)] = []
-        for volume in volumes {
+        for volume in volumes where anchor.world == nil || anchor.world == volume.id {
             let size = lf_cms_collision_block_size(volume.vol)
             guard size > 0 else { continue }
             let p = volume.inverse.transformPoint(Vec3(anchor.at))

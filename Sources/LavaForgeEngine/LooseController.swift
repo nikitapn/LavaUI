@@ -31,6 +31,10 @@ struct Loose {
     var dragged = false
     /// It fell out of the world, or is not solid.
     var lost = false
+    /// The ship that flies with it (ShipController).
+    var aboard: Int32?
+    /// Where it is drawn, by the time a frame is about.
+    var shown = SIMD3<Double>.zero
     var middle: SIMD3<Double>
     var reach: Double
     var mass: Float = 0
@@ -69,10 +73,15 @@ extension Engine {
         let falling = syncLoose(solid, worlds)
         let anchors = surround(solid, volumes, worlds, falling: falling, waiting: false)
         watchWater(solid, volumes)
+        if !paused { flyShips(solid, volumes, delta) }
         let pulls = paused ? [] : looseStep(solid, volumes, ready: anchors.ready)
         advanceWalk(delta, volumes, ready: anchors.walker)
         if let pulls { stepLoose(solid, pulls, delta) }
         if !paused, pulls != nil { followLoose(solid, volumes, worlds) }
+        if let walk, walk.helm != nil {
+            followHelm(walk)
+            reportShip(walk)
+        }
     }
 
     /// Steps the physics by the same time always: a pile whose steps grow and
@@ -93,17 +102,30 @@ extension Engine {
     @discardableResult
     func surround(_ solid: SolidWorld, _ volumes: [VolumeFrame], _ worlds: [Mat4], falling: Set<Int32>,
                   waiting: Bool, walker: Walk? = nil) -> (walker: Bool, ready: Bool) {
-        let walk = walker ?? self.walk
+        // Who flies is held by the ship.
+        let walk = (walker ?? self.walk).flatMap { $0.helm == nil ? $0 : nil }
         var anchors: [SolidWorld.Anchor] = []
         var watchers = [camera.preciseEye, camera.preciseTarget]
+        if let walk = self.walk { watchers = [walk.position] }
         if let walk {
             anchors.append(.init(at: walk.position + SIMD3<Double>(walk.up * 0.9), terrain: 8, reach: Walk.reach, walker: true))
             watchers = [walk.position]
         }
         // What sleeps far from everybody does without a body and ground.
+        // Unless something that moves could come to touch it.
+        let movers = solid.loose.values.filter { $0.awake && !$0.lost }.map { ($0.middle, $0.reach) }
         var live: [Int32] = []
-        for (id, thing) in solid.loose where !thing.lost {
+        for (id, thing) in solid.loose where !thing.lost && thing.aboard == nil {
+            if let ship = ships[id], ship.engines, thing.body != 0 {
+                // High up there is nothing to touch, and low down it is going on.
+                guard ship.height < 120 else { continue }
+                live.append(id)
+                anchors.append(.init(at: thing.middle + SIMD3<Double>(ship.velocity * 0.15), terrain: thing.reach + 1, reach: thing.reach + 3,
+                                     world: ship.world))
+                continue
+            }
             let seen = watchers.contains { Vec3($0 - thing.middle).length < Float(Self.looseSight + thing.reach) }
+                || (!thing.awake && movers.contains { Vec3($0.0 - thing.middle).length < Float($0.1 + thing.reach + 3) })
             if thing.awake || seen {
                 live.append(id)
                 anchors.append(.init(at: thing.middle, terrain: thing.reach + 0.6, reach: thing.reach + 2))
@@ -135,7 +157,7 @@ extension Engine {
         for (i, id) in live.enumerated() {
             if there(first + i) {
                 if solid.loose[id]!.body == 0 { embody(id, in: solid) }
-            } else if solid.loose[id]!.awake { ready = false }
+            } else if solid.loose[id]!.awake, !(ships[id].map { $0.engines && $0.height > 12 } ?? false) { ready = false }
         }
         return (walk == nil || there(0), ready)
     }
@@ -146,6 +168,16 @@ extension Engine {
         var xyz: [Float] = [], counts: [UInt32] = []
         for hull in thing.make.hulls {
             guard let data = meshData[hull.mesh] else { continue }
+            if hull.mesh == shipMesh {
+                for part in ShipModel.hulls {
+                    for p in part {
+                        let q = hull.at.transformPoint(p)
+                        xyz += [q.x, q.y, q.z]
+                    }
+                    counts.append(UInt32(part.count))
+                }
+                continue
+            }
             for p in data.positions {
                 let q = hull.at.transformPoint(p)
                 xyz += [q.x, q.y, q.z]
@@ -153,6 +185,8 @@ extension Engine {
             counts.append(UInt32(data.positions.count))
         }
         thing.body = lf_loose_add(solid.physics, xyz, counts, UInt32(counts.count), thing.make.density,
+                                  // A ship's floor holds what is in it when it stands on a slope.
+                                  isShip(id) ? 1.6 : 0.6,
                                   [thing.at.x, thing.at.y, thing.at.z],
                                   [thing.turn.x, thing.turn.y, thing.turn.z, thing.turn.w], thing.awake ? 1 : 0)
         var state = LFLoose()
@@ -197,8 +231,10 @@ extension Engine {
             if var known = solid.loose[id] {
                 if known.make == make, known.written == node.transform, known.dragged == dragged { continue }
                 let moved = known.written != node.transform
+                if moved, ships[id] != nil { ground(id, solid) }
                 if moved { (known.at, known.turn, known.written) = (worlds[i].position, worlds[i].turn, node.transform) }
                 known.middle += known.at - (solid.loose[id]!.at)
+                known.shown = known.at
                 known.awake = true
                 known.lost = false
                 known.dragged = dragged
@@ -227,7 +263,7 @@ extension Engine {
                 // It lies where it was put or saved: it wakes when the ground
                 // there is ready.
                 solid.loose[id] = Loose(make: make, at: at, turn: turn, written: node.transform, dragged: dragged, lost: box == nil,
-                                        middle: at + SIMD3<Double>(middle), reach: box.map { Double(($0.max - $0.min).length) / 2 } ?? 0)
+                                        shown: at, middle: at + SIMD3<Double>(middle), reach: box.map { Double(($0.max - $0.min).length) / 2 } ?? 0)
             }
         }
         return Set(root.keys)
@@ -271,10 +307,17 @@ extension Engine {
         for (id, thing) in solid.loose where thing.body != 0 && !thing.dragged {
             // A sleeper is asked now and then whether the water has come.
             guard thing.awake || (Int(id) + solid.frame) % 16 == 0 else { continue }
+            let volumes = ships[id] == nil ? volumes : self.volumes(of: id, volumes)
             let (up, gravity) = pull(at: thing.middle, volumes)
             // From its lowest: over the surface there is no water to be found.
-            let low = thing.reach + 0.1
-            let found = water(at: thing.middle - SIMD3<Double>(up) * low, volumes)
+            // Something large may reach through shallow water into its bed, where
+            // there is none either.
+            var low = thing.reach + 0.1
+            var found = water(at: thing.middle - SIMD3<Double>(up) * low, volumes)
+            while found == nil, low > 0.8 {
+                low -= max(0.7, thing.reach / 5)
+                found = water(at: thing.middle - SIMD3<Double>(up) * low, volumes)
+            }
             let depth = found.map { $0.depth - Float(low) } ?? -.infinity
             if !thing.awake {
                 let wet = max(depth, -Float(thing.reach)), was = max(thing.depth, -Float(thing.reach))
@@ -296,6 +339,12 @@ extension Engine {
                 pull.flow = (found.flow.x, found.flow.y, found.flow.z)
             }
             if let hold = walk?.hold, hold.node == id { carry(hold, &pull) }
+            if let ship = ships[id], ship.engines {
+                pull.driven = 1
+                pull.velocity = (ship.wish.x, ship.wish.y, ship.wish.z)
+                pull.eager = 1.6
+                pull.turn = (ship.turn.x, ship.turn.y, ship.turn.z, ship.turn.w)
+            }
             pulls.append(pull)
         }
         return pulls
@@ -317,6 +366,7 @@ extension Engine {
             thing.middle = SIMD3(state.middle.0, state.middle.1, state.middle.2)
             // Where it will be by the time this frame is about.
             let shown = thing.at + (thing.awake ? SIMD3<Double>(Vec3(state.velocity.0, state.velocity.1, state.velocity.2)) * solid.owed : .zero)
+            thing.shown = shown
             var next = scene.nodes[i].transform
             let parent = scene.nodes[i].parent
             if parent >= 0, let world = worldMatrix(of: parent), let inverse = world.inverse {
@@ -328,7 +378,7 @@ extension Engine {
             }
             scene.update(at: i) { $0.transform = next }
             thing.written = next
-            if fellOut(thing.middle, volumes) {
+            if fellOut(thing.middle, self.volumes(of: id, volumes)) {
                 thing.lost = true
                 thing.awake = false
                 thing.body = 0
@@ -337,6 +387,7 @@ extension Engine {
             solid.loose[id] = thing
             dirty = true
         }
+        followCargo(solid)
     }
 
     private func fellOut(_ p: SIMD3<Double>, _ volumes: [VolumeFrame]) -> Bool {
@@ -391,7 +442,8 @@ extension Engine {
     func dropPlace(tall: Float) -> Transform {
         let volumes = volumeFrames()
         if let walk {
-            let at = walk.head + SIMD3<Double>(walk.heading * 1.3)
+            // Something large, clear of them.
+            let at = walk.head + SIMD3<Double>(walk.heading * (tall > 1 ? 9 : 1.3) + walk.up * (tall > 1 ? 0.8 : 0))
             return Transform(position: Vec3(at), rotation: Construct.planetOrientation(up: walk.up))
         }
         var far = Double(camera.distance)

@@ -46,6 +46,8 @@ LFPhysics* lf_physics_create(void) {
   // Down is towards a planet's middle: whatever falls is pulled by itself.
   def.gravity = b3Vec3_zero;
   def.workerCount = 1;
+  // A ship between worlds is far faster than anything near the ground.
+  def.maximumLinearSpeed = 20000;
   return new LFPhysics{b3CreateWorld(&def)};
 }
 
@@ -131,7 +133,7 @@ float lf_physics_ray_loose(LFPhysics* physics, const double origin[3], const flo
   return r.hit ? r.fraction : 1.0f;
 }
 
-uint64_t lf_loose_add(LFPhysics* physics, const float* xyz, const uint32_t* counts, uint32_t hulls, float density,
+uint64_t lf_loose_add(LFPhysics* physics, const float* xyz, const uint32_t* counts, uint32_t hulls, float density, float friction,
                       const double position[3], const float rotation[4], uint32_t awake) {
   std::vector<b3HullData*> made;
   b3Vec3 lo{FLT_MAX, FLT_MAX, FLT_MAX}, hi{-FLT_MAX, -FLT_MAX, -FLT_MAX};
@@ -153,7 +155,7 @@ uint64_t lf_loose_add(LFPhysics* physics, const float* xyz, const uint32_t* coun
   const b3BodyId body = b3CreateBody(physics->world, &def);
   b3ShapeDef shape = b3DefaultShapeDef();
   shape.density = density;
-  shape.baseMaterial.friction = 0.6f;
+  shape.baseMaterial.friction = friction;
   shape.baseMaterial.restitution = 0.1f;
   for (b3HullData* hull : made) {
     b3CreateHullShape(body, &shape, hull);
@@ -180,6 +182,11 @@ void lf_loose_set_velocity(LFPhysics*, uint64_t body, const float velocity[3]) {
   b3Body_SetLinearVelocity(id, vec(velocity));
 }
 
+void lf_loose_set_spin(LFPhysics*, uint64_t body, const float spin[3]) {
+  const b3BodyId id = b3LoadBodyId(body);
+  if (b3Body_IsValid(id)) b3Body_SetAngularVelocity(id, vec(spin));
+}
+
 void lf_loose_wake(LFPhysics*, uint64_t body) {
   const b3BodyId id = b3LoadBodyId(body);
   if (b3Body_IsValid(id)) b3Body_SetAwake(id, true);
@@ -190,7 +197,7 @@ uint32_t lf_loose_get(LFPhysics* physics, uint64_t body, LFLoose* out) {
   const auto known = physics->loose.find(body);
   if (known == physics->loose.end() || !b3Body_IsValid(id)) return 0;
   const b3WorldTransform at = b3Body_GetTransform(id);
-  const b3Vec3 v = b3Body_GetLinearVelocity(id);
+  const b3Vec3 v = b3Body_GetLinearVelocity(id), w = b3Body_GetAngularVelocity(id);
   const b3Pos middle = b3OffsetPos(at.p, b3RotateVector(at.q, known->second.middle));
   *out = {{at.p.x, at.p.y, at.p.z},
           {at.q.v.x, at.q.v.y, at.q.v.z, at.q.s},
@@ -198,7 +205,8 @@ uint32_t lf_loose_get(LFPhysics* physics, uint64_t body, LFLoose* out) {
           b3Body_GetMass(id),
           b3Length(known->second.half),
           {middle.x, middle.y, middle.z},
-          b3Body_IsAwake(id) ? 1u : 0u};
+          b3Body_IsAwake(id) ? 1u : 0u,
+          {w.x, w.y, w.z}};
   return 1;
 }
 
@@ -247,6 +255,17 @@ void carry(b3BodyId id, const LFPhysics::Loose& it, const LFPull& pull) {
   b3Body_SetAngularVelocity(id, b3MulSV(2 * 10.0f, q.v));
 }
 
+// The same as its engines would, without working out what each of them does.
+void drive(b3BodyId id, const LFPull& pull, float dt) {
+  b3Body_SetAwake(id, true);
+  const b3Vec3 v = b3Body_GetLinearVelocity(id), w = b3Body_GetAngularVelocity(id);
+  const float share = 1 - expf(-pull.eager * dt);
+  b3Body_SetLinearVelocity(id, b3MulAdd(v, share, b3Sub(vec(pull.velocity), v)));
+  b3Quat q = b3MulQuat(quat(pull.turn), b3Conjugate(b3Body_GetTransform(id).q));
+  if (q.s < 0) q = {b3Neg(q.v), -q.s};
+  b3Body_SetAngularVelocity(id, b3MulAdd(w, 1 - expf(-10 * dt), b3Sub(b3MulSV(2 * 5.0f, q.v), w)));
+}
+
 } // namespace
 
 void lf_physics_step(LFPhysics* physics, const LFPull* pulls, uint32_t count, float dt) {
@@ -269,6 +288,8 @@ void lf_physics_step(LFPhysics* physics, const LFPull* pulls, uint32_t count, fl
     }
     if (it.carried) {
       carry(id, it, pull);
+    } else if (pull.driven) {
+      drive(id, pull, dt);
     } else if (b3Body_IsAwake(id)) {
       b3Body_ApplyForceToCenter(id, b3MulSV(b3Body_GetMass(id), vec(pull.gravity)), false);
       if (pull.wet) buoy(id, it, pull, dt);

@@ -314,6 +314,7 @@ final class ForgeSession: @unchecked Sendable {
             openLaptop(controllerId: controllerId)
         }
         link.onWalkAim = { [unowned self] in walkAim = $0 }
+        link.onShipStatus = { [unowned self] in shipStatus = $0 }
         link.onOpenHmi = { [unowned self] panelId in
             openHMIBuilder(panelId: panelId)
         }
@@ -572,6 +573,8 @@ final class ForgeSession: @unchecked Sendable {
 
     /// What the middle of the view is on (`WalkAim` in the IDL).
     private(set) var walkAim: UInt8 = 0
+    /// Of the ship that is flown, while `walkAim` says one is.
+    private(set) var shipStatus: ShipStatus?
     /// Whether the mouse looks about for the walker, with no pointer.
     private(set) var walkPointerHeld = false
     /// The pointer was asked for back (Tab), or another window took it: it

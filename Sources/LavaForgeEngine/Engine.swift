@@ -25,6 +25,7 @@ final class Engine: @unchecked Sendable {
     private(set) var meshData: [Int32: MeshData] = [:]
     let cubeMesh: Int32
     let crateMesh: Int32
+    let shipMesh: Int32
     let sphereMesh: Int32
     let planeMesh: Int32
     /// Cached asset mesh IDs by standardized file path, so loading a scene
@@ -1050,6 +1051,10 @@ final class Engine: @unchecked Sendable {
     var terrainEdits = 0
     /// While somebody walks, or something is loose.
     var solid: SolidWorld?
+    /// Those that fly or have flown (ShipController).
+    var ships: [Int32: Ship] = [:]
+    var shipPieces: [ShipModel.Piece: Int32] = [:]
+    var shipToldAt = 0.0
     var pipesTold: (volumes: [Int32: OpaquePointer], constructs: [Construct]) = ([:], [])
     /// The electricity (PowerController), and the turbines' rotors: how far
     /// round each is, and how fast it turns, in radians.
@@ -1162,7 +1167,9 @@ final class Engine: @unchecked Sendable {
         planeMesh = meshes.add("Plane", bounds: MeshData.plane.bounds!, source: .primitive(.plane))
         meshData[planeMesh] = MeshData.plane
         crateMesh = meshes.add("Crate", bounds: MeshData.crate.bounds!, source: .primitive(.crate))
+        shipMesh = meshes.add("Ship", bounds: ShipModel.paint.bounds!, source: .primitive(.ship))
         meshData[crateMesh] = MeshData.crate
+        meshData[shipMesh] = ShipModel.paint
         authored = DemoScene.make(cube: cubeMesh)
         scene = authored
         let envPort = ProcessInfo.processInfo.environment["LAVA_FORGE_AGENT_PORT"]
@@ -1780,6 +1787,12 @@ final class Engine: @unchecked Sendable {
                 mesh: crateMesh, color: Vec4(0.64, 0.47, 0.30, 1), roughness: 0.8
             )
             authored.update(id) { $0.loose = LooseBody() }
+        case 10: // Ship
+            id = authored.add(
+                uniqueName("Ship"), transform: dropPlace(tall: 3.4),
+                mesh: shipMesh, color: Vec4(0.86, 0.87, 0.88, 1), metallic: 0.2, roughness: 0.35
+            )
+            authored.update(id) { $0.loose = LooseBody() }
         case 9: // Moon
             id = authored.add(
                 uniqueName("Moon"), transform: Transform(position: placeForPlanet()),
@@ -2017,6 +2030,7 @@ final class Engine: @unchecked Sendable {
                 case .sphere: return sphereMesh
                 case .plane: return planeMesh
                 case .crate: return crateMesh
+                case .ship: return shipMesh
                 }
             case .asset(let rawPath, let index):
                 let resolvedURL = rawPath.hasPrefix("/")
@@ -3857,7 +3871,22 @@ final class Engine: @unchecked Sendable {
         let relative = hasPlanet
         let origin = relative ? camera.preciseEye : .zero
         let worlds = scene.worldMatrices()
-        let renderWorlds = relative ? worlds.map { $0.relative(to: origin) } : worlds
+        var renderWorlds = relative ? worlds.map { $0.relative(to: origin) } : worlds
+        if let solid, !solid.loose.isEmpty {
+            // From doubles: a float is millimetres coarse at the other worlds,
+            // which shakes a cabin one looks out of.
+            var hung: [Int32: Mat4] = [:]
+            for (i, node) in scene.nodes.enumerated() {
+                if let on = hung[node.parent] {
+                    renderWorlds[i] = on * node.transform.matrix
+                } else if node.parent < 0, let thing = solid.loose[node.id], !thing.lost, thing.written == node.transform {
+                    renderWorlds[i] = Mat4.translation(Vec3(thing.shown - origin)) * thing.turn.matrix * Mat4.scale(node.transform.scale)
+                } else {
+                    continue
+                }
+                hung[node.id] = renderWorlds[i]
+            }
+        }
         let viewProj = camera.projection(aspect: aspect, far: relative ? 262_144 : 5000)
             * (relative ? camera.relativeView : camera.view)
         var cam = LFCamera()
@@ -4059,6 +4088,7 @@ final class Engine: @unchecked Sendable {
         lf_renderer_set_frame_origin(renderer, [origin.x, origin.y, origin.z])
         appendConstructInstances(relative: relative, origin: origin, into: &instances)
         appendWalker(eye: origin, into: &instances)
+        appendShips(renderWorlds, eye: eye, into: &instances)
         var depthLines: [LFOverlayVertex] = []
         var topLines: [LFOverlayVertex] = []
         var overlayTris: [LFOverlayVertex] = []
@@ -4168,6 +4198,7 @@ final class Engine: @unchecked Sendable {
         var lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
         // First: the denoised shadows are the first few lights'.
         lights.insert(contentsOf: skyLights ?? [], at: 0)
+        appendShipLights(renderWorlds, eye: eye, into: &lights)
         appendLampLights(eye: camera.preciseEye, origin: origin, into: &lights)
         lights.withUnsafeBufferPointer { buf in
             lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))

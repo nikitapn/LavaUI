@@ -98,7 +98,10 @@ vec3 airAlong(vec3 p, vec3 d, float far, out vec3 through) {
 // known here.
 vec3 skySunlight(vec3 p, vec3 L) {
   float r = length(p), mu = dot(p, L) / r;
-  return airSunlight(max(r, skyFrame.w), max(mu, 0.0)) * smoothstep(-0.015, 0.05, mu);
+  // Far out it shines past the planet's edge, which has sunk well below level.
+  float out1 = smoothstep(1.1, 1.5, r / skyFrame.w);
+  float edge = -sqrt(max(1.0 - pow(min(skyFrame.w / r, 1.0), 2.0), 0.0)) * out1;
+  return airSunlight(max(r, skyFrame.w), max(mu, 0.0)) * smoothstep(-0.015, 0.05, mu - edge);
 }
 
 // Where in the tables a sun is whose height's sine is `mu`: closest together

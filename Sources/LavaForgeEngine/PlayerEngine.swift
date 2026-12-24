@@ -60,6 +60,7 @@ final class PlayerEngine: @unchecked Sendable {
     private var lampModels: [Int32: LavaLampModel] = [:]
     private let cubeMesh: Int32
     private let crateMesh: Int32
+    private let shipMesh: Int32
     private let sphereMesh: Int32
     private let planeMesh: Int32
 
@@ -87,6 +88,7 @@ final class PlayerEngine: @unchecked Sendable {
         sphereMesh = meshes.add("Sphere", bounds: MeshData.sphere.bounds!, source: .primitive(.sphere))
         planeMesh = meshes.add("Plane", bounds: MeshData.plane.bounds!, source: .primitive(.plane))
         crateMesh = meshes.add("Crate", bounds: MeshData.crate.bounds!, source: .primitive(.crate))
+        shipMesh = meshes.add("Ship", bounds: ShipModel.paint.bounds!, source: .primitive(.ship))
     }
 
     func start(
@@ -110,6 +112,7 @@ final class PlayerEngine: @unchecked Sendable {
             try upload(MeshData.sphere, as: sphereMesh, name: "Sphere")
             try upload(MeshData.plane, as: planeMesh, name: "Plane")
             try upload(MeshData.crate, as: crateMesh, name: "Crate")
+            try upload(ShipModel.paint, as: shipMesh, name: "Ship")
         }
 
         let url = URL(fileURLWithPath: scenePath).standardizedFileURL
@@ -130,6 +133,7 @@ final class PlayerEngine: @unchecked Sendable {
                 case .sphere: return sphereMesh
                 case .plane: return planeMesh
                 case .crate: return crateMesh
+                case .ship: return shipMesh
                 }
             case .asset(let rawPath, let index):
                 let resolvedURL = rawPath.hasPrefix("/")

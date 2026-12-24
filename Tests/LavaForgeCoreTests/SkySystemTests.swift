@@ -154,6 +154,20 @@ final class SkySystemTests: XCTestCase {
         XCTAssertEqual(s.bodies[2].node, 9)
     }
 
+    func testAShipKeepsItsCourseWhenItIsCarriedOver() {
+        var sky = sky
+        for speed in [0.0, 1, 40] {
+            sky.speed = speed
+            let p = SIMD3<Double>(30_000, 21_000, -44_000), v = SIMD3<Double>(-300, 900, 120), t = 4321.0
+            let there = sky.carried(velocity: v, at: p, from: 1, to: 2, at: t)
+            // Going on in one world's space or the other's comes to the same.
+            let here = sky.carried(p + v * 0.1, from: 1, to: 2, at: t + 0.1 * speed)
+            XCTAssertLessThan(length(sky.carried(p, from: 1, to: 2, at: t) + there * 0.1 - here), 0.05 * max(1, speed * speed))
+            let back = sky.carried(velocity: there, at: sky.carried(p, from: 1, to: 2, at: t), from: 2, to: 1, at: t)
+            XCTAssertLessThan(length(back - v), 0.05 * max(1, speed * speed))
+        }
+    }
+
     func testCarriedToAnotherWorldEverythingIsSeenWhereItWas() {
         let eye = SIMD3<Double>(30_000, 21_000, -44_000)
         for t in [0.0, 777, 98_765] {

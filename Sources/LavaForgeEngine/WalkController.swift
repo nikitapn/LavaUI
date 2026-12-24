@@ -58,6 +58,11 @@ final class Walk {
         var strained = 0.0
     }
     var hold: Hold?
+    /// The ship they fly (ShipController), where they look from it, and from
+    /// how far behind; nearer than 4 is from the helm.
+    var helm: Int32?
+    var helmLook = SIMD2<Float>.zero
+    var helmFar: Float = 15
     /// How far the arms are round it, 0...1.
     var holding: Float = 0
 
@@ -169,6 +174,10 @@ extension Engine {
     func advanceWalk(_ delta: Double, _ volumes: [VolumeFrame], ready: Bool) {
         guard let walk else { return }
         defer { aimWalk(walk) }
+        guard walk.helm == nil else {
+            walk.jump = false
+            return
+        }
         let flyKeys = walk.panel == nil ? self.flyKeys : []
         if walk.panel != nil { walk.jump = false }
         let (up, gravity) = pull(at: walk.position, volumes)
@@ -265,6 +274,7 @@ extension Engine {
 
     func turnWalk(dx: Float, dy: Float) {
         guard let walk else { return }
+        if walk.helm != nil { return steer(walk, dx: dx, dy: dy) }
         if walk.panel != nil { return moveWalkCursor(walk, dx: dx, dy: dy) }
         // Slower than a drag, which has only the width of the view.
         let turn: Float = walk.aiming ? 0.003 : 0.0055
@@ -276,6 +286,12 @@ extension Engine {
 
     func zoomWalk(_ notches: Float) {
         guard let walk else { return }
+        if walk.helm != nil {
+            let next = walk.helmFar * powf(0.88, notches)
+            walk.helmFar = walk.helmFar < 4 ? (notches < 0 ? 9 : 1) : next < 8.5 ? 1 : min(next, 60)
+            dirty = true
+            return
+        }
         // Nearer than this there is no room behind the head: look from it.
         let next = walk.distance * powf(0.88, notches)
         walk.distance = min(notches > 0 && next < 1 ? 0.05 : max(next, notches < 0 ? 1 : 0.05), 20)

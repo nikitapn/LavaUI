@@ -11,6 +11,8 @@ public enum PrimitiveKind: String, Codable, Equatable, Sendable, CaseIterable {
     case plane
     /// 0.6 m of planks, a frame round each side.
     case crate
+    /// The painted hull of a small ship (ShipModel).
+    case ship
 }
 
 /// Where a mesh in `MeshLibrary` came from, so `scene.json` can reference it
@@ -151,6 +153,7 @@ public struct MeshData: Equatable, Sendable {
         case .sphere: sphere
         case .plane: plane
         case .crate: crate
+        case .ship: ShipModel.paint
         }
     }
 }

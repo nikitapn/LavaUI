@@ -60,6 +60,31 @@ gravity.
   light is not coloured. Shadows keep some light to see by.
 - The water of the worlds one is not at goes on running, and keeps its lakes.
 
+## Ships
+
++ Add ▸ Ship puts one where the camera looks, or before the walker. Walk up the
+ramp to the helm and click. Space takes off; WASD, Space and C fly, the mouse
+turns, Q and E roll, Shift is faster. A click has it land by itself, and once it
+stands a click leaves the helm. The wheel goes to the view from the helm. Let go
+of everything and it stays where it is.
+
+- **A ship is a loose node** with the ship's mesh (`ShipModel`,
+  `PrimitiveKind.ship`): it is saved, moved and undone like a crate. Only its
+  engines are its own (`ShipController.swift`).
+- **It is flown by velocity**, not by forces (`LFPull.driven`): slower the
+  nearer the ground and what is ahead, up to 1 km/s, and 2.5 km/s with Shift.
+  Near the ground it comes level.
+- **Cargo.** Loose things in the cabin when it takes off keep their place in it,
+  without bodies, and are loose again once it has landed.
+- **Between worlds** it goes over where the camera would, when another surface is
+  nearer by a fifth (`crossOver`). Place, attitude, spin and velocity are carried
+  (`SkySystem.carried`), so that nothing jumps.
+- Whoever leaves in mid-air (Esc), or loads a scene saved in flight, finds
+  it on the ground: a ship nobody flies lands. In water it stops at the
+  surface and floats. One that fell over turns itself up again.
+- There is no fuel, damage or docking, nobody can walk about in one that flies,
+  and the game player shows only its painted hull.
+
 ## How it is drawn
 
 `lf_renderer_set_sky` fills the sky block of the lights buffer
@@ -89,8 +114,7 @@ viewport's shading menu has both, Studio and Sky.
 - Mountains throw no shadows further than ray-traced shadows reach, so a valley
   is lit until the sun is under the level horizon.
 - Without ray tracing the sun and moon cast no shadows.
-- Only the camera travels between worlds yet. Crates and walkers stay. That
-  comes with ships.
+- Only the camera and ships travel between worlds. What is thrown up falls back.
 - No world has clouds. Only the painted planets that are no place in the scene do.
 - Moons raise no tides, and the turning of the planet is not felt.
 

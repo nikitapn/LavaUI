@@ -43,7 +43,7 @@ extension Engine {
 
     /// How much nearer than its own another planet has to be for the camera to
     /// be carried over, so that it is not passed to and fro half way.
-    private static let nearer = 0.8
+    static let nearer = 0.8
 
     /// Keeps the camera with the planet whose surface is nearest, where they
     /// are in the sky, and carries it over when that is another one. Nothing

@@ -49,6 +49,8 @@ final class WalkerTests: XCTestCase {
         var loose: [UInt64] = []
         /// Held up by hand, and where.
         var held: (body: UInt64, at: V)?
+        /// Flown, and how fast up.
+        var flown: (body: UInt64, climb: Double)?
 
         /// A crate of `side` metres about its middle.
         @discardableResult
@@ -57,7 +59,7 @@ final class WalkerTests: XCTestCase {
             var xyz: [Float] = []
             for i in 0..<8 { xyz += [i & 1 == 0 ? -h : h, i & 2 == 0 ? -t : t, i & 4 == 0 ? -h : h] }
             let p = world(x, y, z)
-            loose.append(lf_loose_add(physics, xyz, [8], 1, density, [p.x, p.y, p.z], rotation, 1))
+            loose.append(lf_loose_add(physics, xyz, [8], 1, density, 0.6, [p.x, p.y, p.z], rotation, 1))
             return loose.last!
         }
 
@@ -74,6 +76,12 @@ final class WalkerTests: XCTestCase {
                 if let held, held.body == id {
                     pull.carried = 1
                     pull.hands = (held.at.x, held.at.y, held.at.z)
+                    pull.turn = (rotation[0], rotation[1], rotation[2], rotation[3])
+                }
+                if let flown, flown.body == id {
+                    pull.driven = 1
+                    pull.velocity = f(up * flown.climb)
+                    pull.eager = 1.6
                     pull.turn = (rotation[0], rotation[1], rotation[2], rotation[3])
                 }
                 return pull

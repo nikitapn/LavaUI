@@ -39,11 +39,13 @@ float lf_physics_ray_loose(LFPhysics *physics, const double origin[3], const flo
 /// Something that falls, is pushed about and floats, and sleeps once it lies
 /// still. Made of convex hulls round `counts[i]` points each, in the body's own
 /// space. `density` in kg/m3. Returns 0 for points with no room between them.
-uint64_t lf_loose_add(LFPhysics *physics, const float *xyz, const uint32_t *counts, uint32_t hulls, float density,
+uint64_t lf_loose_add(LFPhysics *physics, const float *xyz, const uint32_t *counts, uint32_t hulls, float density, float friction,
                       const double position[3], const float rotation[4], uint32_t awake);
 /// Puts it somewhere, still, and wakes it.
 void lf_loose_place(LFPhysics *physics, uint64_t body, const double position[3], const float rotation[4]);
 void lf_loose_set_velocity(LFPhysics *physics, uint64_t body, const float velocity[3]);
+/// Velocities as they are, for one that is moved from one space to another.
+void lf_loose_set_spin(LFPhysics *physics, uint64_t body, const float spin[3]);
 void lf_loose_wake(LFPhysics *physics, uint64_t body);
 
 typedef struct LFLoose {
@@ -54,6 +56,7 @@ typedef struct LFLoose {
   float    reach;    ///< no part of it is further from its middle, m
   double   middle[3];
   uint32_t awake;
+  float    spin[3];  ///< rad/s
 } LFLoose;
 /// Returns 0 for a body that is not there.
 uint32_t lf_loose_get(LFPhysics *physics, uint64_t body, LFLoose *out);
@@ -69,6 +72,11 @@ typedef struct LFPull {
   uint32_t carried;
   double   hands[3];
   float    turn[4];
+  /// Flown instead: its engines bring it to a velocity, by so much of the
+  /// difference a second, and to `turn`, whatever pulls at it.
+  uint32_t driven;
+  float    velocity[3];
+  float    eager;
 } LFPull;
 /// One step, of no more than 1/30 s. Sleeping bodies cost nothing in it and are
 /// not woken by their pull.

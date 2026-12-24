@@ -275,6 +275,15 @@ public struct SkySystem: Equatable, Codable, Sendable {
         return toSurface(toSystem(p, at: time, on: a) + (at[a] - at[b]), at: time, on: b)
     }
 
+    /// The velocity over there, m/s, of what goes at `v` past `p` here. The two
+    /// worlds turn and pass each other, `speed` seconds of theirs in one of the
+    /// clock's: so it is from where it was and will be a moment off.
+    public func carried(velocity v: SIMD3<Double>, at p: SIMD3<Double>, from a: Int, to b: Int, at time: Double) -> SIMD3<Double> {
+        let h = 1.0 / 64
+        let soon = carried(p + v * h, from: a, to: b, at: time + h * speed)
+        return (soon - carried(p - v * h, from: a, to: b, at: time - h * speed)) / (2 * h)
+    }
+
     private func toSystem(_ v: SIMD3<Double>, at time: Double, on body: Int) -> SIMD3<Double> {
         SIMD3(dot(toSurface(SIMD3(1, 0, 0), at: time, on: body), v), dot(toSurface(SIMD3(0, 1, 0), at: time, on: body), v),
               dot(toSurface(SIMD3(0, 0, 1), at: time, on: body), v))

@@ -368,6 +368,7 @@ private struct SceneTree: View {
                         addMenuItem("Sphere") { session.addNode(kind: 2) }
                         addMenuItem("Plane") { session.addNode(kind: 3) }
                         addMenuItem("Crate") { session.addNode(kind: 8) }
+                        addMenuItem("Ship") { session.addNode(kind: 10) }
                         addMenuItem("Group") { session.addNode(kind: 0) }
                         addMenuItem("Moon") { session.addNode(kind: 9) }
                         Divider()
@@ -827,12 +828,22 @@ private struct Viewport: View {
         }
         .overlay(alignment: .bottomLeading, inset: 10) {
             if session.isWalking {
-                Text(walkHint,
-                     color: Theme.current.textSecondary, lineLimit: 1)
-                    .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
-                    .background(Theme.current.panel.opacity(0.88))
-                    .cornerRadius(6)
-                    .agentId("walk-keys")
+                VStack(spacing: 4) {
+                    if let flight = flightLine {
+                        Text(flight,
+                         color: Theme.current.textSecondary, lineLimit: 1)
+                        .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                        .background(Theme.current.panel.opacity(0.88))
+                        .cornerRadius(6)
+                        .agentId("walk-keys")
+                    }
+                    Text(walkHint,
+                         color: Theme.current.textSecondary, lineLimit: 1)
+                        .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                        .background(Theme.current.panel.opacity(0.88))
+                        .cornerRadius(6)
+                        .agentId("walk-keys")
+                }
             } else if session.isFlying {
                 let speed = session.flySpeed
                 Text("Fly \(speed < 1 ? String(format: "%.1f", speed) : String(Int(speed))) u/s   Wheel or +/− speed   Z/X down/up   Q/E roll",
@@ -894,8 +905,8 @@ private struct Viewport: View {
         }
         .overlay(alignment: .center) {
             // Where the walker aims. On a touchscreen its own cursor does.
-            if session.walkPointerHeld, session.walkAim != 2 {
-                let usable = session.walkAim == 1 || session.walkAim == 4
+            if session.walkPointerHeld, session.walkAim != 2, session.walkAim < 6 {
+                let usable = [1, 4, 5].contains(session.walkAim)
                 Canvas(label: "aim", width: .pt(18), height: .pt(18)) { list, frame in
                     let r: Float = usable ? 7 : 3, x = frame.x + frame.w / 2, y = frame.y + frame.h / 2
                     func disc(_ r: Float, _ color: Color) {
@@ -929,11 +940,23 @@ private struct Viewport: View {
         }
     }
 
+    private var flightLine: String? {
+        guard session.walkAim >= 7, let s = session.shipStatus else { return nil }
+        let height = s.height < 1000 ? "\(Int(s.height)) m" : String(format: "%.1f km", s.height / 1000)
+        return "\(Int(s.speed.rounded())) m/s   \(height) over \(s.world)"
+    }
+
     private var walkHint: String {
         if !session.walkPointerHeld { return "Click the view to look about   WASD walk   Esc stop" }
         if session.walkAim == 2 { return "Click to press   Right-click to step back" }
         if session.walkAim == 3 { return "Click to put it down   Right-click to throw it" }
         if session.walkAim == 4 { return "Click to pick it up   WASD walk   Tab pointer   Esc stop" }
+        if session.walkAim == 5 { return "Click to take the helm   WASD walk   Tab pointer   Esc stop" }
+        if session.walkAim == 6 { return "Space take off   Click to leave the helm   Wheel view   Esc stop" }
+        if session.walkAim >= 7 {
+            return session.walkAim == 8 ? "Landing by itself   WASD fly on"
+                : "WASD Space C fly   Shift faster   Q E roll   Click to land"
+        }
         return "WASD walk   Shift run   Space jump   C dive   Click use   Tab pointer   Esc stop"
     }
 

@@ -136,7 +136,8 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - Physics is Box3D behind `Sources/CLavaForgePhysics`. Never include a Box3D
   header anywhere else: it is built for large worlds and its structs change
   size with that define. Walking is in `WalkController.swift`, what is solid in
-  `SolidWorld.swift` and what falls and floats in `LooseController.swift`
+  `SolidWorld.swift`, what falls and floats in `LooseController.swift` and
+  ships in `ShipController.swift`
   ([Walking](../forge-build-system.md#9-walking)). Step the world only by
   1/60 s (`stepLoose`): piles never sleep with steps that vary. The engine's agent command
   `walk` starts it, holds keys and says where the walker is.

@@ -128,6 +128,30 @@ final class LooseTests: XCTestCase {
         }
     }
 
+    func testAShipClimbsHoversAndSetsItselfDown() {
+        for planet in [false, true] {
+            let p = Place(planet: planet)
+            p.box([-20, -1, -20], [20, 0, 20])
+            let ship = p.crate(0, 1, 0, side: 4, tall: 2)
+            p.run(1)
+            p.flown = (ship, 10)
+            p.run(4)
+            let high = p.at(ship).y
+            XCTAssertGreaterThan(high, 25)
+            p.flown = (ship, 0)
+            p.run(5)
+            let still = p.at(ship).y
+            p.run(3)
+            XCTAssertEqual(p.at(ship).y, still, accuracy: 0.05)
+            p.flown = (ship, -4)
+            p.run(12)
+            XCTAssertEqual(p.at(ship).y, 1, accuracy: 0.1)
+            p.flown = nil
+            p.run(2)
+            XCTAssertEqual(p.state(ship).awake, 0)
+        }
+    }
+
     /// What a sleeping crowd costs: nothing to speak of.
     func testSleepersAreFree() {
         let p = Place(planet: true)

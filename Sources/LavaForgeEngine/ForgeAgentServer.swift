@@ -495,7 +495,8 @@ extension Engine {
 
         case "walk":
             // {active}, {keys: FlyKeys' mask}, {look: [dx, dy]}, {aim: the
-            // pointer is held}, {button: 0 left, 1 right: a click}, all optional;
+            // pointer is held}, {button: 0 left, 1 right: a click}, {zoom: the
+            // wheel, notches nearer}, all optional;
             // answers where the walker is.
             if let active = params["active"] as? Bool {
                 do { try setWalking(active) } catch { return ["ok": false, "error": "\(error)"] }
@@ -503,6 +504,7 @@ extension Engine {
             if let keys = params["keys"] as? Int { setFlyKeys(UInt16(truncatingIfNeeded: keys)) }
             if let look = params["look"] as? [Double], look.count == 2 { turnWalk(dx: Float(look[0]), dy: Float(look[1])) }
             if let aim = params["aim"] as? Bool { setWalkPointer(aim) }
+            if let notches = params["zoom"] as? NSNumber { zoomWalk(notches.floatValue) }
             if let button = params["button"] as? Int {
                 walkButton(UInt8(clamping: button), pressed: true)
                 walkButton(UInt8(clamping: button), pressed: false)
@@ -515,7 +517,10 @@ extension Engine {
                     "on_ground": walk.walker.on_ground != 0, "swimming": walk.swimming, "depth": Double(walk.depth),
                     "flow": [Double(walk.flow.x), Double(walk.flow.y), Double(walk.flow.z)], "camera_distance": Double(walk.room),
                     "blocks": walk.solid.blocks.count, "pieces": walk.solid.pieces.count, "nodes": walk.solid.nodes.count,
-                    "aim": Int(walk.aimed?.rawValue ?? 0), "carrying": Int(walk.hold?.node ?? -1), "standing_on_loose": walk.walker.standing != 0]
+                    "aim": Int(walk.aimed?.rawValue ?? 0), "carrying": Int(walk.hold?.node ?? -1), "standing_on_loose": walk.walker.standing != 0,
+                    "ship": walk.helm.flatMap { id in ships[id].map { s -> [String: Any] in
+                        ["node": Int(id), "engines": s.engines, "landing": s.landing, "height": s.height, "world": Int(s.world ?? -1),
+                         "velocity": [Double(s.velocity.x), Double(s.velocity.y), Double(s.velocity.z)], "cargo": s.cargo.map { Int($0.node) }] } } ?? [:]]
 
         case "frame_selected":
             guard scene[selected] != nil else { return ["ok": false, "error": "nothing selected"] }
@@ -582,8 +587,8 @@ extension Engine {
 
         case "add_node":
             let rawKind = (params["kind"] as? Int) ?? 1
-            guard (0...6).contains(rawKind) || rawKind == 8 || rawKind == 9 else {
-                return ["ok": false, "error": "kind \(rawKind) is not 0 group … 6 light, 8 crate, 9 moon"]
+            guard (0...6).contains(rawKind) || rawKind == 8 || rawKind == 9 || rawKind == 10 else {
+                return ["ok": false, "error": "kind \(rawKind) is not 0 group … 6 light, 8 crate, 9 moon, 10 ship"]
             }
             let kind = UInt8(rawKind)
             let parent = Int32((params["parent"] as? Int) ?? -1)
@@ -611,7 +616,7 @@ extension Engine {
                 setLoose(node: Int32(id), density: (params["density"] as? NSNumber)?.floatValue ?? LooseBody().density)
             }
             return ["ok": true, "loose": (solid?.loose ?? [:]).sorted { $0.key < $1.key }.map { id, t in
-                ["node": Int(id), "middle": [t.middle.x, t.middle.y, t.middle.z], "awake": t.awake, "mass": Double(t.mass),
+                ["node": Int(id), "middle": [t.middle.x, t.middle.y, t.middle.z], "awake": t.awake, "turn": [Double(t.turn.x), Double(t.turn.y), Double(t.turn.z), Double(t.turn.w)], "aboard": Int(t.aboard ?? -1), "mass": Double(t.mass),
                  "near": t.body != 0, "lost": t.lost, "depth": t.depth.isFinite ? Double(t.depth) : -1] as [String: Any]
             }]
 
