@@ -288,6 +288,45 @@ SERVER = pathlib.Path(ENGINE).with_name("LavaForgeServer")
 
 
 @unittest.skipUnless(SERVER.exists(), "there is no server")
+class UnderASky(unittest.TestCase):
+    """Day and night over a planet. The world is made here, for its size."""
+
+    def test_the_sun_comes_and_goes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "scene.json"
+            scene.write_text(json.dumps({"version": 1, "nodes": [{
+                "id": 1, "parent": -1, "name": "Planet",
+                "voxel": {"brickDepth": 11, "extent": 4096, "seed": 9}}]}))
+            engine = Engine()
+            try:
+                engine("load_scene", path=str(scene))
+                radius = engine("get_scene")["planet_radius"]
+                engine("set_orbit_camera", look_from=[radius * 1.2, 0, 0], target=[radius, 60, 0])
+                self.assertNotIn("sky", engine("get_settings"))
+                light = {}
+                for hour in (12, 0):
+                    engine("set_sky", hour=hour, day_minutes=30, speed=2)
+                    sky = engine("get_settings")["sky"]
+                    self.assertAlmostEqual((sky["hour"] - hour + 12) % 24 - 12, 0, delta=0.1)
+                    self.assertEqual((sky["day_minutes"], sky["speed"]), (30, 2))
+                    _, _, rows = engine.picture()
+                    light[hour] = sum(sum(pixel) for row in rows for pixel in row)
+                self.assertGreater(light[12], 3 * light[0])
+                before = engine("get_settings")["sky"]["time"]
+                time.sleep(1)
+                self.assertAlmostEqual(engine("get_settings")["sky"]["time"] - before, 2, delta=0.6)
+                # Paused it stands still, and another day keeps the hour.
+                engine("set_paused", paused=True)
+                hour = engine("get_settings")["sky"]["hour"]
+                engine("set_sky", day_minutes=100)
+                self.assertAlmostEqual(engine("get_settings")["sky"]["hour"], hour, delta=0.05)
+                self.assertFalse(engine.lines({"cmd": "set_sky", "speed": "fast"})[0]["ok"])
+                engine("set_sky", enabled=False)
+                self.assertNotIn("sky", engine("get_settings"))
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+
 class InOneWorld(unittest.TestCase):
     """Two engines and a server, as three machines would have it."""
 

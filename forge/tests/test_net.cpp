@@ -547,6 +547,35 @@ TEST_F(Net, TheLakesSinkForAll) {
   EXPECT_EQ(level(*c.world), level(*late.world));
 }
 
+/// Everybody has the same sun over them, also after it was set.
+TEST_F(Net, TheSkyIsTheSame) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({{}, LakePlanet::file(), 2048, 10}, error)) << error;
+  Sky sky = Sky::round(LakePlanet::kRadius, 9.81);
+  sky.speed = 30, sky.time = 1234;
+  ASSERT_TRUE(sim.setSky(sky, error)) << error;
+  sim.step();
+  Host::Options near;
+  near.spawn = LakePlanet::at(100.5, 60);
+  open(near);
+  Client& c = come(kRough, 81);
+  ASSERT_TRUE(all()) << c.world->failure();
+  run(300);
+  ASSERT_TRUE(c.world->sky());
+  EXPECT_EQ(c.world->sky()->bodies, sky.bodies);
+  // As late as all they see, and no later: some twenty ticks.
+  const auto late = [&](Remote& r) { return (sim.skyTime() - r.skyTime()) / (sim.sky()->speed / 60); };
+  EXPECT_GT(late(*c.world), 0);
+  EXPECT_LT(late(*c.world), 25);
+  sky.time = 9999, sky.speed = 0;
+  ASSERT_TRUE(sim.setSky(sky, error));
+  run(60);
+  EXPECT_EQ(c.world->skyTime(), 9999);
+  ASSERT_TRUE(sim.setSky({}, error));
+  run(60);
+  EXPECT_FALSE(c.world->sky());
+}
+
 /// So does a river that a pit swallows, and its bed below is dry for all.
 TEST_F(Net, TheRiverIsGoneForAll) {
   std::string error;
@@ -849,7 +878,7 @@ TEST_F(Net, NonsenseHurtsNobody) {
   Added many{1, {{{5, 1}, MeshSpec{{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}, {0, 1, 2}, {}}, {}, {}, {}}, {{6, 1}, LooseSpec::box({1, 1, 1}, 1, {}), LooseState{}, {}, {}}}};
   const std::vector<Bytes> downs = {written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
                                     written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{}}})), written(ToClient(Removed{1, {{5, 1}}})),
-                                    written(Fresh{1, 5, 0, 0, Gait{}}), written(ToClient(Levels{Bytes(9)})), written(ToClient(Rivers{Bytes(9)}))};
+                                    written(Fresh{1, 5, 0, 0, Gait{}}), written(ToClient(Levels{Bytes(9)})), written(ToClient(Rivers{Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)}))};
   const auto spoil = [&](Bytes b) {
     for (int k = int(dice() % 4); k > 0 && !b.empty(); --k) b[dice() % b.size()] = uint8_t(dice());
     if (dice() % 5 == 0) b.resize(dice() % (b.size() + 1));

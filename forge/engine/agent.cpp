@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <numbers>
 #include <glaze/glaze.hpp>
 #include <span>
 #include <stdexcept>
@@ -24,7 +25,8 @@ struct AgentAsk {
   std::optional<float> size, density, radius, distance, yaw, pitch, roll;
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit;
-  std::optional<bool> paused, active, on;
+  std::optional<bool> paused, active, on, enabled;
+  std::optional<double> day_minutes, tilt_degrees, speed, hour;
 };
 
 using Point = std::array<double, 3>;
@@ -58,6 +60,15 @@ struct AgentServer {
   double last_correction = 0, worst_correction = 0;
   uint64_t received = 0;
 };
+struct AgentBody {
+  std::string name;
+  Point direction{};
+  double degrees_wide = 0, phase = 0, sunlight = 0;
+};
+struct AgentSky {
+  double day_minutes = 0, tilt_degrees = 0, speed = 0, hour = 0, time = 0;
+  std::vector<AgentBody> bodies;
+};
 struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64;
@@ -69,6 +80,7 @@ struct AgentReply {
   std::optional<uint32_t> count, width, height, frames, ground_chunks;
   std::optional<AgentWater> water;
   std::optional<AgentServer> server;
+  std::optional<AgentSky> sky;
   std::optional<double> gravity, planet_radius, slowest_tick_ms, slowest_frame_ms;
   std::optional<Point> target, eye;
   std::optional<float> distance;
@@ -353,7 +365,22 @@ void Agent::handle(const std::string& line, Answer answer) {
         else out.error = error;
         answer(text(out));
       });
+    } else if (cmd == "set_sky") {
+      engine_.setSky(ask.enabled.value_or(true), {ask.day_minutes, ask.tilt_degrees, ask.speed});
+      if (ask.hour && ask.enabled.value_or(true)) engine_.setHour(*ask.hour);
     } else if (cmd == "get_settings") {
+      if (Shown* world = engine_.shown(); world && world->sky()) {
+        const Sky& sky = *world->sky();
+        const double time = world->skyTime(), degree = std::numbers::pi / 180;
+        AgentSky& s = reply.sky.emplace();
+        s.day_minutes = sky.dayLength / 60, s.tilt_degrees = sky.tilt / degree, s.speed = sky.speed, s.hour = engine_.hour().value_or(-1), s.time = time;
+        const Sky::State now = sky.state(time, engine_.camera().eye(), sky.home);
+        const auto add = [&](const Sky::Seen& b) {
+          s.bodies.push_back({sky.bodies[size_t(b.body)].name, point(b.direction), 2 * b.angularRadius / degree, b.phase(), b.sunlight});
+        };
+        add(now.sun);
+        for (const auto& b : now.others) add(b);
+      }
       if (engine_.view()) reply.device = engine_.view()->device(), reply.ground_chunks = engine_.view()->groundChunks();
       reply.paused = engine_.paused(), reply.frames = engine_.frames();
       const auto [tick, frame] = engine_.slowest();

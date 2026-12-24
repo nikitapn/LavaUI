@@ -150,6 +150,8 @@ void Remote::begin(const Welcome& w) {
   welcome_ = w;
   settings_ = {w.gravity, w.planetRadius};
   sea_ = w.sea;
+  if (w.sky && !w.sky->problem().empty()) return fail("The sky there makes no sense.");
+  sky_ = w.sky;
   now_ = double(w.tick);
   stage_ = Stage::Loading;
   if (!w.cuts && !w.levels) load();
@@ -319,6 +321,9 @@ void Remote::sure(const Bytes& bytes) {
     digs_.insert(digs_.end(), m->cuts.begin(), m->cuts.end());
   } else if (auto* change = std::get_if<Levels>(&*message)) {
     levels_.push_back(std::move(change->change));
+  } else if (auto* heavens = std::get_if<Heavens>(&*message)) {
+    if (heavens->sky && !heavens->sky->problem().empty()) return fail("The sky there makes no sense.");
+    sky_ = std::move(heavens->sky), next_.sky = true;
   } else if (auto* rivers = std::get_if<Rivers>(&*message)) {
     rivers_ = std::move(rivers->changes);
   } else if (const auto* m = std::get_if<You>(&*message)) {
@@ -639,6 +644,9 @@ WaterLook Remote::waterLook() { return stage_ == Stage::Playing && copy_->water 
 void Remote::lookFrom(DVec3 eye) {
   if (stage_ == Stage::Playing && copy_->water) copy_->water->lookFrom(eye);
 }
+/// As late as everything else that is seen.
+double Remote::skyTime(double between) const { return sky_ ? sky_->at(now_ - kBehind - 1 + between) : 0; }
+
 WaterReport Remote::water() const { return stage_ == Stage::Playing && copy_->water ? copy_->water->report() : WaterReport{}; }
 
 Shown::Hit Remote::cast(DVec3 origin, Vec3 ray) const {

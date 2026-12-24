@@ -17,7 +17,7 @@ This is built: [forge](../forge) with its tests for
 [lakes, sea and rivers](../forge/tests/test_lakes.cpp) of a planet, whose
 water is traded with the flood. A world is opened from an
 [editor's scene](../forge/tests/test_scene.cpp), and says what of it it
-leaves out: pipes, moving gates, programs, touchscreens, the sky, and
+leaves out: pipes, moving gates, programs, touchscreens, and
 meshes that are no boxes.
 
 It can be looked at (stage 3): [client](../forge/client) draws a world from
@@ -25,8 +25,10 @@ its `Changes`, and [engine](../forge/engine) is the program around it, with
 the [agent](../forge/engine/agent.cpp) and the peers of `forge.npidl`. The
 Swift app runs on it when `LAVA_FORGE_ENGINE` names it: walking, the camera,
 pause, reset and the numbers over the picture work, and what comes with a
-later stage says so. Parts are plain boxes until stage 6, and the sun stands
-still until stage 5. [Tests](../forge/tests/test_engine.py) drive the running
+later stage says so. Parts are plain boxes until stage 6. The
+[sky](../forge/include/forge/sky.hpp) is the first part of stage 5: its time
+follows from the tick, so guests are told of it once. One scene still has one
+world, and no ships. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
 Several can be in it (stage 4): [net](../forge/net) and

@@ -109,6 +109,18 @@ class Engine {
   void zoom(float notches);
   void lookAt(DVec3 target, float distance);
   Camera& camera() { return camera_; }
+
+  /// What of a sky is set. Nothing leaves it as it is.
+  struct SkySettings {
+    std::optional<double> dayMinutes, tiltDegrees, speed;
+  };
+  /// Gives the world a sky, or changes the one it has, whose hour stays; or
+  /// takes it away.
+  void setSky(bool enabled, const SkySettings& how);
+  /// Goes to the nearest time when it is that hour where the camera is.
+  void setHour(double hour);
+  /// By the sun where the camera is. Nothing without a sky.
+  std::optional<double> hour();
   /// From behind them, or their eyes at 0; nobody: the camera is let go of.
   void follow(EntityId player, float distance);
 

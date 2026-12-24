@@ -81,7 +81,7 @@ struct Scene {
   std::vector<Node> nodes;
   std::vector<Construct> constructs;
   std::vector<Cable> cables;
-  std::optional<glz::raw_json> sky;
+  std::optional<Sky> sky;
 };
 }  // namespace scenefile
 
@@ -156,7 +156,6 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
   };
   std::string error;
   Left left;
-  if (scene.sky) left("the sky");
 
   std::map<int32_t, const scenefile::Node*> nodes;
   const scenefile::Node* world = nullptr;
@@ -179,6 +178,10 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     ground = Ground::make(made, beside(voxel->file).string(), physics, error);
     if (!ground) return error;
     settings.planetRadius = ground->radius();
+    if (scene.sky && settings.planetRadius > 0) {
+      if (const std::string wrong = scene.sky->problem(); !wrong.empty()) return "the sky of the scene: " + wrong;
+      sky = std::move(scene.sky);
+    }
     for (const auto& s : voxel->springs) spring({{s.x, s.y, s.z}, s.flow});
   }
 

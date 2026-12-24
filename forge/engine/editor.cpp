@@ -150,7 +150,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     slowest = std::max(slowest, frame), passed += frame, ++frames;
     if (passed < 250) return;
     idl::ForgePerfStats s{};
-    s.frameMs = float(slowest), s.drawCpuMs = float(draw), s.fps = float(1000 * frames / passed), s.skyHour = -1;
+    s.frameMs = float(slowest), s.drawCpuMs = float(draw), s.fps = float(1000 * frames / passed), s.skyHour = float(engine.hour().value_or(-1));
     rusage used{};
     ::getrusage(RUSAGE_SELF, &used);
     const auto ms = [](const timeval& t) { return double(t.tv_sec) * 1e3 + double(t.tv_usec) / 1e3; };
@@ -194,6 +194,10 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     if (engine.shown()) {
       const WorldSettings& w = engine.shown()->settings();
       s.voxelGravity = w.gravity;
+      if (const auto& sky = engine.shown()->sky()) {
+        s.sky = {true, float(sky->dayLength / 60), float(sky->tilt * 180 / std::numbers::pi), float(sky->speed)};
+        s.studioLight = false;
+      }
       // The one thing there is to select, until scenes are edited here.
       idl::ForgeNode node;
       node.id = 0, node.parent = -1, node.name = engine.name(), node.shape = 0;
@@ -321,8 +325,12 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetVoxelMesher(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean) override { unable("Another mesher"); }
   void SetVoxelSeaLevel(int32_t, nprpc::flat::Boolean, float) override { unable("Editing a scene"); }
   void SetVoxelGravity(int32_t, float) override { unable("Editing a scene"); }
-  void SetSky(idl::flat::ForgeSky_Direct) override { later("A sky"); }
-  void SetSkyHour(float) override { unable("A sky"); }
+  void SetSky(idl::flat::ForgeSky_Direct sky) override {
+    tried([&] { engine.setSky(yes(sky.enabled()), {double(sky.dayMinutes()), double(sky.tiltDegrees()), double(sky.speed())}); });
+  }
+  void SetSkyHour(float hour) override {
+    tried([&] { engine.setHour(double(hour)); });
+  }
   void SetRayTracing(nprpc::flat::Boolean enabled) override {
     if (yes(enabled) != rayTracing) later("Switching ray tracing while it runs");
   }

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <glaze/glaze.hpp>
 #include <iterator>
+#include <numbers>
 #include <stdexcept>
 
 namespace forge {
@@ -364,6 +365,55 @@ void Engine::frame(double delta) {
   for (Wanted& w : pictures_) w.patience -= delta;
   if (view_ && width_ && (display_ || !pictures_.empty())) draw();
   slowFrame_ = std::max(slowFrame_, since(began));
+}
+
+// MARK: The sky
+
+void Engine::setSky(bool enabled, const SkySettings& how) {
+  Simulation& world = own();
+  std::string error;
+  std::optional<Sky> sky = world.sky();
+  if (!enabled) {
+    if (sky && !world.setSky(std::nullopt, error)) throw std::runtime_error(error);
+    if (display_) display_->sceneChanged();
+    return;
+  }
+  const WorldSettings& settings = world.settings();
+  if (!(settings.planetRadius > 0)) throw std::runtime_error("Only a planet has a sky.");
+  const auto known = hour();
+  if (sky) sky->time = world.skyTime();
+  else sky = Sky::round(settings.planetRadius, settings.gravity);
+  const auto within = [](std::optional<double> v, double now, double lo, double hi) {
+    if (v && !std::isfinite(*v)) throw std::runtime_error("That is not a number.");
+    return std::clamp(v.value_or(now), lo, hi);
+  };
+  constexpr double kDegree = std::numbers::pi / 180;
+  const double day = within(how.dayMinutes, sky->dayLength / 60, Sky::kShortestDay / 60, Sky::kLongestDay / 60) * 60;
+  sky->tilt = within(how.tiltDegrees, sky->tilt / kDegree, 0, 90) * kDegree;
+  sky->speed = within(how.speed, sky->speed, 0, Sky::kFastest);
+  // A new one begins in the morning.
+  if (!known || std::abs(day - sky->dayLength) > 0.5) {
+    sky->dayLength = day;
+    sky->time = sky->timeOfHour(known.value_or(9), camera_.eye(), sky->time, sky->home);
+  }
+  if (!world.setSky(std::move(sky), error)) throw std::runtime_error(error);
+  if (display_) display_->sceneChanged();
+}
+
+void Engine::setHour(double hour) {
+  Simulation& world = own();
+  std::optional<Sky> sky = world.sky();
+  if (!sky) throw std::runtime_error("There is no sky.");
+  if (!std::isfinite(hour)) throw std::runtime_error("That is no hour.");
+  sky->time = sky->timeOfHour(std::clamp(hour, 0.0, 24.0), camera_.eye(), world.skyTime() - 0.5 * sky->dayOn(sky->home), sky->home);
+  std::string error;
+  if (!world.setSky(std::move(sky), error)) throw std::runtime_error(error);
+}
+
+std::optional<double> Engine::hour() {
+  Shown* world = shown();
+  if (!world || !world->sky()) return std::nullopt;
+  return world->sky()->hour(world->skyTime(), camera_.eye(), world->sky()->home);
 }
 
 // MARK: The camera

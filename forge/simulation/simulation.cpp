@@ -468,6 +468,18 @@ std::vector<WaterTile> Simulation::sharedWater(uint64_t& since) const {
   return out;
 }
 
+const std::optional<Sky>& Simulation::sky() const { return world_->sky; }
+double Simulation::skyTime(double between) const { return world_->sky ? world_->sky->at(double(world_->tick) - 1 + between) : 0; }
+bool Simulation::setSky(std::optional<Sky> sky, std::string& error) {
+  if (sky && !(world_->settings.planetRadius > 0)) error = "only a planet has a sky";
+  else if (sky) error = sky->problem();
+  if (!error.empty()) return false;
+  if (sky) sky->since = world_->tick;
+  world_->sky = std::move(sky);
+  world_->next.sky = true;
+  return true;
+}
+
 std::vector<uint8_t> Simulation::sharedLevels() const {
   return world_->water ? world_->water->packedLevels() : std::vector<uint8_t>{};
 }

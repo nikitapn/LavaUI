@@ -79,6 +79,8 @@ class Remote : public Shown {
   std::shared_ptr<const LFCmsPlanet> planet() const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error) const override;
   std::optional<double> sea() const override { return sea_; }
+  const std::optional<Sky>& sky() const override { return sky_; }
+  double skyTime(double between = 1) const override;
   WaterLook waterLook() override;
   void lookFrom(DVec3 eye) override;
   WaterReport water() const override;
@@ -127,6 +129,7 @@ class Remote : public Shown {
 
   WorldSettings settings_;
   std::optional<double> sea_;
+  std::optional<Sky> sky_;
   Welcome welcome_;
   /// What was dug, and the levels of the lakes, as far as they came.
   Bytes parts_;

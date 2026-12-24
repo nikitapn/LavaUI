@@ -166,7 +166,7 @@ void Host::greet(Observer& o, const Hello& hello) {
   o.greeted = true;
 
   Welcome w{.tick = world_.tick(), .gravity = world_.settings().gravity, .planetRadius = world_.settings().planetRadius, .ground = false,
-            .recipe = recipe_, .planet = planet_, .extent = 0, .depth = 0, .seed = {}, .sea = world_.sea(), .spacing = {}, .cuts = 0, .levels = 0};
+            .recipe = recipe_, .planet = planet_, .extent = 0, .depth = 0, .seed = {}, .sea = world_.sea(), .sky = world_.sky(), .spacing = {}, .cuts = 0, .levels = 0};
   if (const auto water = world_.waterSettings()) w.spacing = water->spacing;
   Bytes cuts;
   if (const auto ground = world_.groundSpec()) {
@@ -370,6 +370,7 @@ void Host::after(const Changes& changes) {
   std::vector<Bytes> all;
   if (!changes.removed.empty()) all.push_back(written(ToClient(Removed{changes.tick, changes.removed})));
   if (!changes.cuts.empty()) all.push_back(written(ToClient(Cuts{changes.cuts})));
+  if (changes.sky) all.push_back(written(ToClient(Heavens{world_.sky()})));
   for (const Bytes& change : changes.levels) all.push_back(written(ToClient(Levels{change})));
   if (changes.tick % kRivers == 0)
     if (auto rivers = world_.sharedRivers(riversAt_)) all.push_back(written(ToClient(Rivers{std::move(*rivers)})));

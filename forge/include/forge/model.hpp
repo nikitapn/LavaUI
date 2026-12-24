@@ -171,6 +171,8 @@ struct Changes {
   std::vector<Cut> cuts;
   /// How high the lakes stand now, packed for who was told before.
   std::vector<std::vector<uint8_t>> levels;
+  /// There is another sky, or none any more.
+  bool sky = false;
   /// Saves that were asked for: empty when it went well, else the reason.
   std::vector<std::string> saves;
   /// Why the water stopped, on the tick it did.
@@ -178,7 +180,7 @@ struct Changes {
 
   void clear() {
     added.clear(), removed.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
-    machines.clear(), cuts.clear(), levels.clear(), saves.clear(), waterFailure.clear();
+    machines.clear(), cuts.clear(), levels.clear(), sky = false, saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

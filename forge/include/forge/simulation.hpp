@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "forge/compute.hpp"
+#include "forge/sky.hpp"
 #include "forge/model.hpp"
 
 struct LFCmsPlanet;
@@ -242,6 +243,11 @@ class Shown {
   virtual bool writeCuts(const std::filesystem::path& file, std::string& error) const = 0;
   /// How high the sea stands, m over the datum.
   virtual std::optional<double> sea() const = 0;
+  /// The one over it, or none: then the light stands still.
+  virtual const std::optional<Sky>& sky() const = 0;
+  /// What the time is in it, `between` 0 and 1 of the way from the tick before
+  /// to this one.
+  virtual double skyTime(double between = 1) const = 0;
   /// Nothing unless its compute is a renderer's.
   virtual WaterLook waterLook() = 0;
   /// Where it is looked at from: the water is finer there.
@@ -328,6 +334,10 @@ class Simulation : public Shown {
   std::shared_ptr<const LFCmsPlanet> planet() const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error) const override;
   std::optional<double> sea() const override;
+  const std::optional<Sky>& sky() const override;
+  double skyTime(double between = 1) const override;
+  /// Another one, whose `time` is now, or none. False when it cannot be.
+  bool setSky(std::optional<Sky> sky, std::string& error);
   WaterLook waterLook() override;
   /// What it was started with, when there is any.
   std::optional<WaterSettings> waterSettings() const;

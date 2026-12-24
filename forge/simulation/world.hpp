@@ -97,6 +97,7 @@ struct Cable {
 
 struct Simulation::World {
   WorldSettings settings;
+  std::optional<Sky> sky;
   LFPhysics* physics = lf_physics_create();
   entt::registry registry;
   Directory directory;

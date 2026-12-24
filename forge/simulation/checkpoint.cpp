@@ -99,6 +99,7 @@ struct Saved {
   Tick tick = 0;
   float gravity = 0;
   double planetRadius = 0;
+  std::optional<Sky> sky;
   std::optional<GroundFile> ground;
   std::optional<WaterFile> water;
   Directory::Saved ids;
@@ -196,6 +197,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   out.tick = tick - 1;  // this one has not begun
   out.gravity = settings.gravity;
   out.planetRadius = settings.planetRadius;
+  out.sky = sky;
   out.ids = directory.save();
   char why[256]{};
   if (ground) {
@@ -290,6 +292,10 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   tick = in.tick;
   serial = in.serial;
   settings = {in.gravity, in.planetRadius};
+  if (in.sky) {
+    if (const std::string wrong = in.sky->problem(); !wrong.empty()) return "world.json: its sky: " + wrong;
+    sky = std::move(in.sky);
+  }
   std::string error;
   if (in.ground) {
     const GroundSpec spec{to(folder, in.ground->recipe), to(folder, in.ground->planet), in.ground->extent, in.ground->depth, in.ground->seed};

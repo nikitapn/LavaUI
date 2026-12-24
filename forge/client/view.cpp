@@ -1,6 +1,7 @@
 #include "view.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <numbers>
 
 namespace forge {
@@ -77,7 +78,7 @@ bool View::show(Shown* world, DVec3 eye, std::string& error) {
   if (!(world_ = world)) return true;
   tick_ = world->tick();
   for (const EntityId id : world->everything()) meet(id);
-  // It stands still until there is a sky: an afternoon where one looks first.
+  // Without a sky it stands still: an afternoon where one looks first.
   const Vec3 top = up(eye), side = normalized(cross(top, std::abs(top.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
   sun_ = normalized(top * 0.75f + side * 0.55f + cross(side, top) * 0.35f);
   ground_ = GroundView::make(renderer_, *world, eye, 1000, error);
@@ -197,24 +198,80 @@ void View::person(const PersonLook& who, float t, DVec3 eye, std::vector<LFInsta
   part({-0.27f, 1.4f, 0}, s.holding ? reach : swing, {0, -0.28f, 0}, {0.11f, 0.6f, 0.12f}, kCoat);
 }
 
-std::optional<LFSky> View::sky(DVec3 eye, std::vector<LFLight>& lights) const {
+namespace {
+void put(float (&to)[3], DVec3 v) { to[0] = float(v.x), to[1] = float(v.y), to[2] = float(v.z); }
+/// Lights take sRGB.
+float srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1 / 2.4f) - 0.055f; }
+
+LFLight shines(DVec3 from, std::array<float, 3> color, float intensity, float radius) {
+  LFLight l{};
+  l.kind = LF_LIGHT_DIRECTIONAL;
+  l.position[0] = 1;  // of the sky, which colours it, and it sets
+  put(l.direction, from * -1.0);
+  for (size_t i = 0; i < 3; ++i) l.color[i] = srgb(color[i]);
+  l.intensity = intensity, l.radius = radius;
+  return l;
+}
+}  // namespace
+
+/// The sky over the planet and what shines in it: the sun, then the moon that
+/// shines most.
+std::optional<LFSky> View::sky(DVec3 eye, float between, std::vector<LFLight>& lights) const {
   const double radius = world_ ? world_->settings().planetRadius : 0;
   if (!(radius > 0)) return std::nullopt;
-  LFSky s{};
-  const Vec3 centre(eye * -1.0);
-  s.center[0] = centre.x, s.center[1] = centre.y, s.center[2] = centre.z;
-  s.radius = float(radius);
-  s.sun_direction[0] = sun_.x, s.sun_direction[1] = sun_.y, s.sun_direction[2] = sun_.z;
-  s.sun_angular_radius = 0.00465f, s.sun_shown = 1;
-  std::ranges::fill(s.sun_color, 1.0f);
-  s.to_system[0] = s.to_system[4] = s.to_system[8] = 1;
-  LFLight& sun = lights.emplace_back();
-  sun.kind = LF_LIGHT_DIRECTIONAL;
-  sun.position[0] = 1;  // of the sky, which colours it
-  sun.direction[0] = -sun_.x, sun.direction[1] = -sun_.y, sun.direction[2] = -sun_.z;
-  std::ranges::fill(sun.color, 1.0f);
-  sun.intensity = lf_sky_sun_strength(), sun.radius = 0.02f;
-  return s;
+  LFSky out{};
+  put(out.center, eye * -1.0);
+  out.radius = float(radius);
+  const auto& sky = world_->sky();
+  if (!sky) {
+    put(out.sun_direction, DVec3(sun_));
+    out.sun_angular_radius = 0.00465f, out.sun_shown = 1;
+    std::ranges::fill(out.sun_color, 1.0f);
+    out.to_system[0] = out.to_system[4] = out.to_system[8] = 1;
+    lights.push_back(shines(DVec3(sun_), {1, 1, 1}, lf_sky_sun_strength(), 0.02f));
+    return out;
+  }
+  const int host = sky->home;
+  const double time = world_->skyTime(between), away = length(eye), low = 1.1 * radius;
+  const Sky::State state = sky->state(time, eye, host);
+  put(out.sun_direction, state.sun.direction);
+  out.sun_angular_radius = float(state.sun.angularRadius);
+  std::ranges::copy(sky->bodies[0].color, out.sun_color);
+  out.sun_shown = float(state.sunShown);
+  for (size_t r = 0; r < 3; ++r)
+    out.to_system[3 * r] = float(state.toSystem[r].x), out.to_system[3 * r + 1] = float(state.toSystem[r].y),
+                      out.to_system[3 * r + 2] = float(state.toSystem[r].z);
+  // The nearest, when there are too many.
+  const size_t most = std::min<size_t>(state.others.size(), LF_MAX_SKY_BODIES);
+  for (const Sky::Seen& s : std::span(state.others).last(most)) {
+    LFSkyBody& b = out.bodies[out.body_count++];
+    put(b.direction, s.direction);
+    b.angular_radius = float(s.angularRadius);
+    std::ranges::copy(sky->bodies[size_t(s.body)].color, b.color);
+    b.sunlight = float(s.sunlight);
+    b.living = s.body == sky->home;
+    put(b.towards_sun, s.towardsSun);
+  }
+
+  // What shines on the planet is what does at its ground, also when that is
+  // seen from halfway to its moon.
+  const Sky::State there = away > low ? sky->state(time, eye * (low / away), host) : state;
+  lights.push_back(shines(there.sun.direction, sky->bodies[0].color, lf_sky_sun_strength() * float(there.sunShown), 0.02f));
+  // Moonlight, far stronger than it is, as nights here are to be played in.
+  const Sky::Seen* moon = nullptr;
+  float strength = 0.001f;
+  for (const Sky::Seen& s : there.others) {
+    const auto& c = sky->bodies[size_t(s.body)].color;
+    const double size = std::min(s.angularRadius / 0.019, 2.0);
+    const float is = 0.5f * float(std::pow(s.phase(), 1.5) * s.sunlight * size * size) * (c[0] + c[1] + c[2]) / 1.2f;
+    if (is > strength) strength = is, moon = &s;
+  }
+  if (moon) {
+    const auto& c = sky->bodies[size_t(moon->body)].color;
+    const float full = std::max(std::ranges::max(c), 0.01f);
+    lights.push_back(shines(moon->direction, {0.8f * c[0] / full, 0.9f * c[1] / full, 1.1f * c[2] / full}, strength, 0.03f));
+  }
+  return out;
 }
 
 int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
@@ -238,7 +295,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   for (const auto& [id, who] : people_)
     if (id != shot.self) person(who, shot.between, eye, instances);
 
-  const auto sky = this->sky(eye, lights);
+  const auto sky = this->sky(eye, shot.between, lights);
   std::vector<std::pair<double, const LampLook*>> lit;
   for (const auto& [id, lamp] : lamps_) {
     if (!lamp.glows) continue;

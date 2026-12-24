@@ -50,6 +50,7 @@ struct Welcome {
   int depth = 0;
   std::optional<uint32_t> seed;
   std::optional<double> sea;
+  std::optional<Sky> sky;
   /// The columns of the flood, m, when there is one.
   std::optional<double> spacing;
   /// How many bytes come next, in Parts: of what was dug, and then of how high
@@ -87,6 +88,10 @@ struct Levels {
 struct Rivers {
   Bytes changes;
 };
+/// Another one from now on, or none. While it goes on nothing is said of it.
+struct Heavens {
+  std::optional<Sky> sky;
+};
 /// Who they are.
 struct You {
   EntityId player;
@@ -98,8 +103,18 @@ struct Answer {
 };
 
 using ToServer = std::variant<Hello, Ready, Ask>;
-using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers>;
+using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers, Heavens>;
 
+template <class A>
+void io(A& a, Orbit& o) {
+  io(a, o.semiMajor), io(a, o.eccentricity), io(a, o.inclination), io(a, o.ascendingNode), io(a, o.periapsis), io(a, o.phase);
+}
+template <class A>
+void io(A& a, CelestialBody& b) {
+  io(a, b.name), io(a, b.parent), io(a, b.orbit), io(a, b.radius), io(a, b.mu), io(a, b.color[0]), io(a, b.color[1]), io(a, b.color[2]), io(a, b.node);
+}
+template <class A>
+void io(A& a, Sky& s) { io(a, s.bodies), io(a, s.home), io(a, s.dayLength), io(a, s.tilt), io(a, s.speed), io(a, s.time), io(a, s.since); }
 template <class A>
 void io(A& a, Hello& m) { io(a, m.version), io(a, m.name), io(a, m.key); }
 template <class A>
@@ -113,7 +128,7 @@ void io(A& a, Content& m) { io(a, m.name), io(a, m.bytes), io(a, m.hash); }
 template <class A>
 void io(A& a, Welcome& m) {
   io(a, m.tick), io(a, m.gravity), io(a, m.planetRadius), io(a, m.ground), io(a, m.recipe), io(a, m.planet), io(a, m.extent);
-  io(a, m.depth), io(a, m.seed), io(a, m.sea), io(a, m.spacing), io(a, m.cuts), io(a, m.levels);
+  io(a, m.depth), io(a, m.seed), io(a, m.sea), io(a, m.sky), io(a, m.spacing), io(a, m.cuts), io(a, m.levels);
 }
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
@@ -131,6 +146,8 @@ template <class A>
 void io(A& a, Levels& m) { io(a, m.change); }
 template <class A>
 void io(A& a, Rivers& m) { io(a, m.changes); }
+template <class A>
+void io(A& a, Heavens& m) { io(a, m.sky); }
 template <class A>
 void io(A& a, You& m) { io(a, m.player); }
 template <class A>

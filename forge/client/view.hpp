@@ -4,6 +4,7 @@
 // that a world which is somewhere else can be shown the same way.
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -77,7 +78,7 @@ class View {
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;
   void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
-  std::optional<LFSky> sky(DVec3 eye, std::vector<LFLight>& lights) const;
+  std::optional<LFSky> sky(DVec3 eye, float between, std::vector<LFLight>& lights) const;
   Vec3 up(DVec3 at) const;
 
   LFRenderer* renderer_;
