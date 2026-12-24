@@ -300,6 +300,13 @@ TEST_P(Flat, OnAPlanetItIsTheSame) {
   EXPECT_NEAR(w.added, 113, 15);
   EXPECT_NEAR(w.error, 0, 1e-6);
   EXPECT_EQ(w.drawings, 0u);
+
+  Folder folder;
+  sim->save(folder.path);
+  run(4);
+  const auto again = Simulation::load(folder.path, device(), error);
+  ASSERT_TRUE(again) << error;
+  EXPECT_NEAR(again->water().stored, sim->water().stored, 1);
 }
 
 }  // namespace

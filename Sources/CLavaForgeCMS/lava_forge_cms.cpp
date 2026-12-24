@@ -2080,7 +2080,11 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
 
         flood->exchangeCells.clear();
         flood->exchangeVolumes.clear();
-        for (const auto& [cell, v] : hw.takeExchange()) {
+        auto trades = hw.takeExchange();
+        // On their way when it was saved, and still owed to the lakes.
+        for (auto [cell, v] : flood->restored) trades[cell] += v;
+        flood->restored.clear();
+        for (const auto& [cell, v] : trades) {
           if (v == 0.0) continue;
           flood->exchangeCells.push_back(cell);
           flood->exchangeVolumes.push_back(v);
@@ -2458,6 +2462,20 @@ void lf_cms_rivers_wake(LFCmsRivers* rivers) {
   if (rivers) rivers->live.wake();
 }
 
+uint32_t lf_cms_rivers_save(const LFCmsRivers* rivers, uint32_t* out, uint32_t capacity) {
+  if (!rivers) return 0;
+  const auto words = rivers->live.save();
+  if (out) std::copy_n(words.begin(), std::min<size_t>(words.size(), capacity), out);
+  return u32(words.size());
+}
+int32_t lf_cms_rivers_load(LFCmsRivers* rivers, const LFCmsFlood* flood, const uint32_t* words, uint32_t count) {
+  if (!rivers || !flood || (count && !words) || !rivers->live.load({words, count})) return 0;
+  rivers->flood = flood->serial; // which has their water
+  rivers->due = rivers->live.active();
+  std::lock_guard lock(rivers->changesMutex);
+  rivers->changes = rivers->live.changes();
+  return 1;
+}
 uint32_t lf_cms_rivers_advance(LFCmsRivers* rivers, double seconds) {
   if (!rivers) return 0;
   const auto waves = rivers->live.advance(seconds);

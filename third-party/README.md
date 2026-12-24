@@ -1,9 +1,8 @@
 # Third-party checkouts
 
-This directory holds third-party git submodules (`glaze`, `hlslpp`, `stb`,
-`taskflow`, `tracy`, `unordered_dense`, `vma`, `yoga`) as well as source trees
+This directory holds third-party git submodules as well as source trees
 Lava builds or fetches without vendoring directly into the repo (`nprpc`,
-`wlroots`, `wasmkit-prebuilt`).
+`wlroots`, `wasmkit-prebuilt`, `llvm-opt-prebuilt`).
 
 To initialize all submodules:
 

@@ -21,6 +21,7 @@ void Simulation::World::rouse(entt::entity thing) {
 
 void Simulation::World::rest(entt::entity thing) {
   registry.remove<Awake>(thing);
+  registry.get<Loose>(thing).still = still(registry.get<Loose>(thing));
   if (!ground || registry.all_of<Pinned>(thing)) return;
   const Loose& loose = registry.get<Loose>(thing);
   const Pinned pinned{loose.middle, loose.reach + 0.1};

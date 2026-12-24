@@ -17,6 +17,7 @@
 #include "voxel/cms/rivers.hpp"
 
 #include <functional>
+#include <span>
 
 namespace cms {
 
@@ -62,6 +63,12 @@ public:
   // In and out have balanced for a while: simulating on changes nothing.
   bool steady() const { return calm_ >= 3; }
   void wake() { calm_ = 0, clock_ = 0; }
+
+  // All of it, for a save. A flood that comes back with its water needs its
+  // springs and drains again (update() is due), and nothing filled twice.
+  std::vector<u32> save() const;
+  // False, and unchanged, when it is of another network.
+  bool load(std::span<const u32> words);
 
   // Runs the waves below the drains, whether or not anything is live still.
   struct Waves {

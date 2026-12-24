@@ -32,6 +32,10 @@ struct Saved {
     uint8_t late = 0;
     bool gpu = false;
     double giveUpSeconds = 0, spacing = 0, filmSeconds = 0;
+    std::optional<double> sea;
+    std::vector<uint32_t> heldCells;
+    std::vector<double> heldVolumes;
+    std::vector<uint32_t> rivers;
   };
   struct LooseThing {
     std::vector<Vec3> hull;
@@ -137,7 +141,9 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   if (water) {
     const WaterSettings& s = water->settings();
     const WaterReport r = water->report();
-    out.water = {"water-" + std::to_string(serial) + ".water", 0, r.steps, uint8_t(s.late), r.onGpu, s.giveUpSeconds, s.spacing, s.filmSeconds};
+    out.water = {"water-" + std::to_string(serial) + ".water", 0, r.steps, uint8_t(s.late), r.onGpu, s.giveUpSeconds, s.spacing, s.filmSeconds, s.sea, {}, {}, {}};
+    if (const Lakes* lakes = water->lakes())
+      out.water->heldCells = lakes->heldCells(), out.water->heldVolumes = lakes->heldVolumes(), out.water->rivers = lakes->liveRivers();
     std::string error;
     out.water->end = water->save((folder / out.water->file).string(), (folder / out.ground->edits).string(), error);
     if (!out.water->end) return error;
@@ -231,7 +237,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   if (!good) return "world.json names something twice, or that cannot be";
 
   if (in.water) {
-    const WaterSettings s{LateWater(in.water->late), in.water->giveUpSeconds, in.water->spacing, in.water->filmSeconds};
+    const WaterSettings s{LateWater(in.water->late), in.water->giveUpSeconds, in.water->spacing, in.water->filmSeconds, in.water->sea};
     water = Water::make(*ground, std::move(compute), s, settings.gravity, error);
     if (!water) return error;
     // Its walls and pipes are there before it is, and so is whoever is in it.
@@ -243,9 +249,12 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     water->setSolids(solids());
     boxesChanged = false;
     water->watch(eyes);
-    if (!water->restore((folder / in.water->file).string(), in.water->end, (folder / in.ground->edits).string(), in.water->steps, error))
+    water->follow(true);
+    if (!water->restore((folder / in.water->file).string(), {in.water->end, in.water->steps, in.water->heldCells, in.water->heldVolumes, in.water->rivers},
+                        (folder / in.ground->edits).string(), error))
       return error;
   }
+  for (const auto [e, l] : registry.view<Loose>(entt::exclude<Awake>).each()) l.still = still(l);
   // The lamps were lit, and nobody has to hear of it again.
   if (!machines.empty()) electrify();
   next.clear();

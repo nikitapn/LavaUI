@@ -47,6 +47,9 @@ struct WaterSettings {
   double spacing = 1;
   /// Moving films thinner than a puddle dry up after so long; 0: never.
   double filmSeconds = 0;
+  /// How high the sea stands on a planet, m over its datum. With it a baked
+  /// planet has its lakes and rivers, and no other ground has any.
+  std::optional<double> sea{};
 };
 
 struct LooseSpec {
@@ -99,6 +102,13 @@ struct WaterReport {
   double stored = 0;
   /// What the balance is off by; rounding, and nothing else.
   double error = 0;
+  /// What lakes, sea and rivers gave the flood; the lakes' side of it, which
+  /// leaves out the rivers; what is in the lakes, and what their own balance
+  /// is off by.
+  double exchanged = 0;
+  double fromLakes = 0;
+  double inLakes = 0;
+  double lakesError = 0;
   /// Meshes and grids made to look at: none, in a world without a picture.
   uint64_t drawings = 0;
 };
@@ -158,6 +168,8 @@ class Simulation {
   std::optional<MachineState> machine(EntityId id) const;
   /// How high the terrain is under or over `at`, along up: m from it.
   std::optional<double> ground(DVec3 at) const;
+  /// How high the water stands over `at`, whoever's it is; none in the dry.
+  std::optional<double> waterOver(DVec3 at) const;
   WaterReport water() const;
   const Work& work() const;
 

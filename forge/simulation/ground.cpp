@@ -22,7 +22,7 @@ std::unique_ptr<Ground> Ground::make(const GroundSpec& spec, const std::string& 
   // Without a camera (focal length 0): nothing is cut for a view.
   const bool made = there && lf_cms_generate_sources(ground->volume_, planet, recipe, spec.extent, spec.depth, 0, 0, 0, 0, 1,
                                                      edits.empty() ? nullptr : edits.c_str(), why, sizeof why) == 0;
-  lf_cms_planet_destroy(planet);
+  ground->planet_ = planet;
   lf_cms_recipe_destroy(recipe);
   if (made) return ground;
   error = why[0] ? why : "a ground needs a recipe or a planet";
@@ -32,6 +32,7 @@ std::unique_ptr<Ground> Ground::make(const GroundSpec& spec, const std::string& 
 Ground::~Ground() {
   for (auto& [key, block] : blocks_) empty(block);
   lf_cms_destroy(volume_);
+  lf_cms_planet_destroy(planet_);
 }
 
 template <class F>

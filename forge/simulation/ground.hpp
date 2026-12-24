@@ -20,6 +20,8 @@ class Ground {
   Ground& operator=(const Ground&) = delete;
 
   LFCmsVolume* volume() const { return volume_; }
+  /// Null when it is made from a recipe alone.
+  const LFCmsPlanet* planet() const { return planet_; }
   const GroundSpec& spec() const { return spec_; }
   /// 0 when it is flat.
   double radius() const { return lf_cms_planet_radius(volume_); }
@@ -61,6 +63,7 @@ class Ground {
   GroundSpec spec_;
   LFPhysics* physics_;
   LFCmsVolume* volume_;
+  LFCmsPlanet* planet_ = nullptr;
   // In order, so that a world made again gives its bodies the same ids.
   std::map<Key, Block> blocks_;
 };

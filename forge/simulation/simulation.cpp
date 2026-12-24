@@ -328,6 +328,11 @@ std::optional<double> Simulation::ground(DVec3 at) const {
   return std::nullopt;
 }
 
+std::optional<double> Simulation::waterOver(DVec3 at) const {
+  const auto wet = world_->water ? world_->water->at(at) : std::nullopt;
+  return wet ? std::optional(wet->over) : std::nullopt;
+}
+
 WaterReport Simulation::water() const { return world_->water ? world_->water->report() : WaterReport{}; }
 
 }  // namespace forge

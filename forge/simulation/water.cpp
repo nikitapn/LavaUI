@@ -29,12 +29,42 @@ std::unique_ptr<Water> Water::make(Ground& ground, std::shared_ptr<Compute> comp
   lf_cms_flood_set_lifetime(water->flood_, settings.filmSeconds);
   lf_cms_flood_set_aging(water->flood_, settings.filmSeconds > 0);
   water->report_.onGpu = gpu;
+  if (settings.sea && ground.planet()) {
+    water->lakes_ = Lakes::make(ground, *settings.sea, error);
+    if (!water->lakes_) return nullptr;
+    lf_cms_flood_set_water(water->flood_, water->lakes_->levels());
+  }
   return water;
 }
 
-Water::~Water() { lf_cms_flood_destroy(flood_); }
+Water::~Water() {
+  lf_cms_flood_destroy(flood_);
+  lakes_.reset();
+}
+
+void Water::disturbed() {
+  resting_ = steady_ = false;
+  if (lakes_) lf_cms_rivers_wake(lakes_->rivers());
+}
+
+bool Water::follow(bool wait) {
+  if (!lakes_) return true;
+  if (!lakes_->follow(wait || settings_.late == LateWater::Wait)) return false;
+  if (lakes_->riverTouched()) disturbed();
+  return true;
+}
+
+void Water::opened(const Ground::Box& box) {
+  const float lo[3] = {float(box.lo.x), float(box.lo.y), float(box.lo.z)}, hi[3] = {float(box.hi.x), float(box.hi.y), float(box.hi.z)};
+  if (lakes_) lf_cms_flood_activate(flood_, lo, hi);
+}
 
 Water::Turn Water::collect(std::string& failure) {
+  if (!lakesFailure_.empty()) {
+    failure = std::exchange(lakesFailure_, {});
+    failed_ = true;
+    return Turn::Failed;
+  }
   if (!out_) return Turn::Nothing;
   const double spent = std::chrono::duration<double>(std::chrono::steady_clock::now() - since_).count();
   const double left = std::max(0.0, settings_.giveUpSeconds - spent);
@@ -63,6 +93,7 @@ void Water::read() {
   report_.added = st.added;
   report_.stored = st.stored;
   report_.error = st.error;
+  report_.exchanged = st.exchanged;
   report_.drawings = lf_cms_flood_drawings(flood_);
 
   turbines_.clear();
@@ -77,27 +108,46 @@ void Water::read() {
   for (uint32_t i = 0; i < n; ++i, boxes += 6)
     awake_.push_back({{boxes[0], boxes[1], boxes[2]}, {boxes[3], boxes[4], boxes[5]}});
   // Splashes in the air are bricks that do not sleep.
-  resting_ = n == 0 && st.bricks == st.sleeping_bricks && !turning && !fed_;
+  resting_ = live_ ? steady_ && !fed_ : n == 0 && st.bricks == st.sleeping_bricks && !turning && !fed_;
+
+  if (!lakes_) return;
+  const uint32_t* cells = nullptr;
+  const double* volumes = nullptr;
+  const uint32_t traded = lf_cms_flood_exchange(flood_, &cells, &volumes);
+  lakes_->trade({cells, traded}, {volumes, traded});
+  if (const int32_t held = lf_cms_flood_held(flood_, &cells, &volumes); held >= 0)
+    lakes_->hold({cells, size_t(held)}, {volumes, size_t(held)});
+}
+
+WaterReport Water::report() const {
+  WaterReport r = report_;
+  r.resting = resting_;
+  if (lakes_) {
+    r.fromLakes = lakes_->given();
+    r.inLakes = lakes_->stored();
+    r.lakesError = lakes_->error();
+  }
+  return r;
 }
 
 void Water::setSprings(std::span<const LFCmsSpring> springs) {
   lf_cms_flood_set_springs(flood_, springs.data(), uint32_t(springs.size()));
   fed_ = !springs.empty();
-  resting_ = false;
+  disturbed();
 }
 
 void Water::setPipes(const Pipes& pipes) {
   lf_cms_flood_set_pipes(flood_, pipes.nodes.data(), uint32_t(pipes.nodes.size()), pipes.edges.data(), uint32_t(pipes.edges.size()));
-  resting_ = false;
+  disturbed();
 }
 
 void Water::setSolids(std::span<const LFCmsSolid> solids) {
-  if (lf_cms_set_solids(ground_.volume(), solids.data(), uint32_t(solids.size()))) resting_ = false;
+  if (lf_cms_set_solids(ground_.volume(), solids.data(), uint32_t(solids.size()))) disturbed();
 }
 
 void Water::pour(DVec3 at, float radius) {
   lf_cms_flood_pour(flood_, float(at.x), float(at.y), float(at.z), radius);
-  resting_ = false;
+  disturbed();
 }
 
 void Water::watch(std::span<const DVec3> points) {
@@ -109,23 +159,58 @@ void Water::watch(std::span<const DVec3> points) {
 
 void Water::launch(bool still) {
   if (failed_ || out_) return;
+  if (lakes_ && !still) {
+    std::string failure;
+    switch (lakes_->turn(report_.steps, settings_.late == LateWater::Wait, settings_.giveUpSeconds, failure)) {
+      case Lakes::Turn::New:
+        lf_cms_flood_set_water(flood_, lakes_->levels());
+        shifted_ = true;
+        // From its own trades alone, a flood at rest has nothing to do.
+        if (lakes_->groundChanged()) disturbed();
+        break;
+      case Lakes::Turn::Failed: lakesFailure_ = failure; break;
+      case Lakes::Turn::Nothing:
+      case Lakes::Turn::Late: break;
+    }
+    // The rivers below a dam run dry, or full again, in their own time.
+    const uint32_t waves = lf_cms_rivers_advance(lakes_->rivers(), 0.05);
+    const uint32_t now = lf_cms_rivers_run(lakes_->rivers(), flood_);
+    live_ = now & LF_CMS_RIVERS_LIVE;
+    steady_ = now & LF_CMS_RIVERS_STEADY;
+    if ((waves | now) & (LF_CMS_RIVERS_REDRAW | LF_CMS_RIVERS_WAVES)) shifted_ = true;
+    if (waves & LF_CMS_RIVERS_WAKE) steady_ = false;
+    if (now & LF_CMS_RIVERS_REDRAW) resting_ = false;
+    else if (live_) resting_ = steady_ && !fed_;
+  }
   still_ = still || resting_;
   if (still_ && !still && !unseen_) {
     ++report_.steps;  // its time goes on
     return;
   }
-  out_ = lf_cms_flood_step(flood_, still_ ? 0 : 1, 0, 0, 0) == 1;
-  if (still_ && !still) ++report_.steps;
+  const int32_t sent = lf_cms_flood_step(flood_, still_ ? 0 : 1, 0, 0, 0);
+  out_ = sent == 1;
+  if (sent == 0) resting_ = true;  // it was never wet
+  if (!still && (still_ || sent == 0)) ++report_.steps;
   since_ = std::chrono::steady_clock::now();
 }
 
 std::optional<Water::At> Water::at(DVec3 p) const {
   const float at[3] = {float(p.x), float(p.y), float(p.z)};
   LFCmsWaterAt found{};
-  if (lf_cms_flood_water_at(flood_, at, &found) != 1) return std::nullopt;
+  const int32_t known = lf_cms_flood_water_at(flood_, at, &found);
+  std::optional<At> best;
+  if (lakes_)
+    if (const auto resting = lakes_->at(p, known >= 0)) best = At{resting->over, resting->flow};
+  if (known != 1) return best;
   const double radius = ground_.radius();
-  const double height = radius > 0 ? length(p) - radius : p.y;
-  return At{found.surface - height, {found.velocity[0], found.velocity[1], found.velocity[2]}};
+  const double over = found.surface - (radius > 0 ? length(p) - radius : p.y);
+  if (!best || over > best->over) best = At{over, {found.velocity[0], found.velocity[1], found.velocity[2]}};
+  return best;
+}
+
+std::optional<Water::At> Water::still(DVec3 p) const {
+  const auto at = lakes_ ? lakes_->at(p) : std::nullopt;
+  return at ? std::optional(At{at->over, at->flow}) : std::nullopt;
 }
 
 bool Water::knows(DVec3 p) const {
@@ -142,27 +227,45 @@ Water::Through Water::turbine(uint32_t edge) const {
 
 uint64_t Water::save(const std::string& file, const std::string& edits, std::string& error) const {
   char why[256]{};
-  const uint64_t end = lf_cms_checkpoint_save(file.c_str(), 0, edits.c_str(), nullptr, flood_, nullptr, nullptr, 0, why, sizeof why);
+  const auto owed = lakes_ ? lakes_->owed() : std::pair<std::vector<uint32_t>, std::vector<double>>{};
+  const uint64_t end = lf_cms_checkpoint_save(file.c_str(), 0, edits.c_str(), lakes_ ? lakes_->levels() : nullptr, flood_,
+                                              owed.first.data(), owed.second.data(), uint32_t(owed.first.size()), why, sizeof why);
   if (!end) error = why;
   return end;
 }
 
-bool Water::restore(const std::string& file, uint64_t end, const std::string& edits, uint64_t steps, std::string& error) {
+bool Water::restore(const std::string& file, const Restored& from, const std::string& edits, std::string& error) {
   char why[256]{};
-  LFCmsCheckpoint* save = lf_cms_checkpoint_open(file.c_str(), end, edits.c_str(), nullptr, 0, 0, settings_.spacing,
+  LFCmsCheckpoint* save = lf_cms_checkpoint_open(file.c_str(), from.end, edits.c_str(), lakes_ ? ground_.planet() : nullptr,
+                                                 settings_.sea.value_or(0), 0, settings_.spacing,
                                                  settings_.filmSeconds, compute_ != nullptr, why, sizeof why);
   if (!save) {
     error = why;
     return false;
   }
+  if (lakes_) {
+    lakes_->hold(from.heldCells, from.heldVolumes);
+    LFCmsWater* levels = lf_cms_checkpoint_take_water(save);
+    if (!levels || !lakes_->resume(levels, error)) {
+      if (!levels) error = "the save has no lakes";
+      lf_cms_checkpoint_destroy(save);
+      return false;
+    }
+    lf_cms_flood_set_water(flood_, lakes_->levels());
+  }
   lf_cms_checkpoint_attach(save, flood_);
+  if (lakes_ && !lf_cms_rivers_load(lakes_->rivers(), flood_, from.rivers.data(), uint32_t(from.rivers.size()))) {
+    error = "the save is of other rivers";
+    lf_cms_checkpoint_destroy(save);
+    return false;
+  }
   lf_cms_checkpoint_destroy(save);
   // What it looks like has to be there before anybody moves in it.
   launch(true);
   if (!out_) return true;  // never wet
   lf_cms_flood_wait(flood_, settings_.giveUpSeconds);
   if (collect(error) != Turn::Taken) return false;
-  report_.steps = steps;
+  report_.steps = from.steps;
   resting_ = false;
   return true;
 }

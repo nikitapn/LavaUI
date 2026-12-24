@@ -274,6 +274,12 @@ enum {
   LF_CMS_RIVERS_WAVES = 16, ///< only the mesh with `waves` is
 };
 uint32_t lf_cms_rivers_run(LFCmsRivers *rivers, LFCmsFlood *flood);
+/// What is live of the rivers and what is missing below, for a save: how many
+/// words that takes, and up to `capacity` of them.
+uint32_t lf_cms_rivers_save(const LFCmsRivers* rivers, uint32_t* out, uint32_t capacity);
+/// From one, once the rivers have followed the volume and `flood` has its
+/// saved water, which is not filled in again. 0: of other rivers.
+int32_t lf_cms_rivers_load(LFCmsRivers* rivers, const LFCmsFlood* flood, const uint32_t* words, uint32_t count);
 /// Runs the river below a dam dry, or full again, as a wave that takes its
 /// time to the sea. Call every tick, also while the flood rests or is gone.
 /// LF_CMS_RIVERS_REDRAW or _WAVES, and _WAKE.

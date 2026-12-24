@@ -512,6 +512,6 @@ void WaterPages::checkHybrid(double spacing, bool planet) const {
   require(version == 1u);
   const double savedSpacing = in.number();
   const bool savedPlanet = in.get<u8>() != 0;
-  require(std::abs(savedSpacing - spacing) <= 1e-6 && savedPlanet == planet);
+  require(std::abs(savedSpacing - spacing) <= 1e-6 && (savedPlanet || !planet));
 }
 } // namespace cms

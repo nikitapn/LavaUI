@@ -1,6 +1,8 @@
 #include "voxel/cms/live_rivers.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <utility>
 
@@ -397,6 +399,98 @@ bool LiveRivers::observe(const Readings& r, const Edited& edited) {
       return true;
     }) > 0;
   return due;
+}
+
+std::vector<u32> LiveRivers::save() const {
+  std::vector<u32> out;
+  const auto put = [&](const auto& v) {
+    static_assert(sizeof v % 4 == 0);
+    const auto words = std::bit_cast<std::array<u32, sizeof v / 4>>(v);
+    out.insert(out.end(), words.begin(), words.end());
+  };
+  const auto point = [&](const vec3& p) { put(float(p.x)), put(float(p.y)), put(float(p.z)); };
+  put(u32(1)), put(u32(network_.reaches().size())), put(u32(network_.sections().size()));
+  put(u32(stretches_.size()));
+  for (const Stretch& s : stretches_) {
+    put(u32(s.balls.size()));
+    for (const Ball& b : s.balls) put(b.centre[0]), put(b.centre[1]), put(b.centre[2]), put(b.radius);
+    put(u32(s.edits.size()));
+    for (const auto& [lo, hi] : s.edits) point(lo), point(hi);
+  }
+  put(u32(live_.size()));
+  for (const Run& r : live_) put(r.reach), put(r.first), put(r.last), put(u32(r.drains));
+  put(u32(sources_.size()));
+  for (const Source& s : sources_) put(s.reach), put(s.section), put(s.flow), put(s.level), put(s.lost), put(s.over);
+  put(u32(drains_.size()));
+  for (const Drain& d : drains_) put(d.reach), put(d.section), put(d.flow), put(d.arriving), put(d.lost);
+  put(u32(waves_.size()));
+  for (const u32 k : waves_) {
+    put(k);
+    const auto& r = network_.reaches()[k];
+    for (u32 i = 0; i < r.count; ++i) put(lost_[r.first + i]);
+  }
+  return out;
+}
+
+bool LiveRivers::load(std::span<const u32> words) {
+  const auto& reaches = network_.reaches();
+  LiveRivers in(network_);
+  bool good = true;
+  const auto get = [&]<class T>(T& v) {
+    std::array<u32, sizeof(T) / 4> raw{};
+    if (words.size() < raw.size()) return void(good = false);
+    std::copy_n(words.begin(), raw.size(), raw.begin());
+    words = words.subspan(raw.size());
+    v = std::bit_cast<T>(raw);
+  };
+  const auto count = [&] {
+    u32 n = 0;
+    get(n);
+    good &= n <= words.size(); // each takes a word and more
+    return good ? n : 0;
+  };
+  const auto point = [&](vec3& p) {
+    float x = 0, y = 0, z = 0;
+    get(x), get(y), get(z);
+    p = vec3(x, y, z);
+  };
+  const auto known = [&](u32 reach, u32 section) { good = good && reach < reaches.size() && section < reaches[reach].count; };
+  u32 version = 0, rivers = 0, sections = 0;
+  get(version), get(rivers), get(sections);
+  if (!good || version != 1 || rivers != reaches.size() || sections != network_.sections().size()) return false;
+  in.stretches_.resize(count());
+  for (Stretch& s : in.stretches_) {
+    s.balls.resize(count());
+    for (Ball& b : s.balls) get(b.centre[0]), get(b.centre[1]), get(b.centre[2]), get(b.radius);
+    s.edits.resize(count());
+    for (auto& [lo, hi] : s.edits) point(lo), point(hi);
+  }
+  in.live_.resize(count());
+  for (Run& r : in.live_) {
+    u32 drains = 0;
+    get(r.reach), get(r.first), get(r.last), get(drains);
+    r.drains = drains;
+    known(r.reach, r.last);
+    good &= r.first <= r.last;
+  }
+  in.sources_.resize(count());
+  for (Source& s : in.sources_) get(s.reach), get(s.section), get(s.flow), get(s.level), get(s.lost), get(s.over), known(s.reach, s.section);
+  in.drains_.resize(count());
+  for (Drain& d : in.drains_) get(d.reach), get(d.section), get(d.flow), get(d.arriving), get(d.lost), known(d.reach, d.section);
+  in.waves_.resize(count());
+  for (u32& k : in.waves_) {
+    get(k), known(k, 0);
+    for (u32 i = 0; good && i < reaches[k].count; ++i) get(in.lost_[reaches[k].first + i]);
+  }
+  if (!good || !words.empty()) return false;
+  stretches_ = std::move(in.stretches_), live_ = std::move(in.live_);
+  sources_ = std::move(in.sources_), drains_ = std::move(in.drains_);
+  waves_ = std::move(in.waves_), lost_ = std::move(in.lost_);
+  drawn_ = lost_;
+  tilesThen_.clear();
+  moving_ = redraw_ = true;
+  wake();
+  return true;
 }
 
 RiverChanges LiveRivers::changes() const {

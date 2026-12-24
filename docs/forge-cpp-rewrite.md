@@ -13,9 +13,10 @@ crate and the world steps exactly once.
 
 This is built: [forge](../forge) with its tests for
 [players](../forge/tests/test_players.cpp) (stage 1 below) and
-[terrain, water and power](../forge/tests/test_world.cpp). Of stage 2 the
-lakes, sea and rivers of a planet, whose water is traded with the flood,
-and reading a scene file are still to come.
+[terrain, water and power](../forge/tests/test_world.cpp) and the
+[lakes, sea and rivers](../forge/tests/test_lakes.cpp) of a planet, whose
+water is traded with the flood. Of stage 2 reading a scene file is still to
+come.
 
 This is the target architecture. The Swift engine remains the working
 implementation today. Other new target names, interfaces and library choices

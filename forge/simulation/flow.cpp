@@ -25,6 +25,24 @@ std::pair<float, Vec3> Simulation::World::sea(const Loose& loose) const {
   return {std::max(float(wet->over - down), -loose.reach), wet->flow};
 }
 
+float Simulation::World::still(const Loose& loose) const {
+  if (!water) return -loose.reach;
+  const double down = std::min(double(loose.reach), 1.2);
+  const auto wet = water->still(loose.middle - DVec3(up(loose.middle)) * down);
+  return wet ? std::max(float(wet->over - down), -loose.reach) : -loose.reach;
+}
+
+/// Lakes rose or fell. Nobody says where, so all that sleep are asked: once in
+/// a while, and only then.
+void Simulation::World::askSleepers() {
+  std::vector<entt::entity> rise;
+  for (const auto [e, loose] : registry.view<Loose>(entt::exclude<Awake>).each()) {
+    ++work.sleepersAsked;
+    if (std::abs(still(loose) - loose.still) > kLap) rise.push_back(e);
+  }
+  for (const entt::entity e : rise) rouse(e);
+}
+
 /// Where a step of the water is due, takes in the one that is out.
 void Simulation::World::takeWater() {
   if (!water || waterStopped || tick % kWaterEvery) return;
@@ -43,7 +61,7 @@ void Simulation::World::takeWater() {
   }
   std::ranges::sort(lapped);
   lapped.erase(std::ranges::unique(lapped).begin(), lapped.end());
-  work.sleepersAsked = uint32_t(lapped.size());
+  work.sleepersAsked += uint32_t(lapped.size());
   std::erase_if(lapped, [this](entt::entity e) {
     const Loose& loose = registry.get<Loose>(e);
     if (!water->knows(loose.middle)) return false;
@@ -58,14 +76,24 @@ void Simulation::World::takeWater() {
 /// Changes the ground while nothing reads it, and sends out the next step.
 void Simulation::World::giveWater() {
   if (water && (tick % kWaterEvery || water->out())) return;
+  if (water && !waterStopped && unfollowed) {
+    // A step cannot start before, nor can anything be dug.
+    if (!water->follow()) return;
+    unfollowed = false;
+  }
   for (const Cut& cut : cuts) {
     const Ground::Box box = ground->cut(cut.at, cut.radius, cut.add);
     rouseIn(box);
-    if (water) water->disturbed();
+    if (water) water->disturbed(), water->opened(box);
+    unfollowed = true;
   }
   cuts.clear();
   if (!water || waterStopped) return;
-  if (std::exchange(boxesChanged, false)) water->setSolids(solids());
+  if (std::exchange(boxesChanged, false)) water->setSolids(solids()), unfollowed = true;
+  if (unfollowed) {
+    if (!water->follow()) return;
+    unfollowed = false;
+  }
   if (std::exchange(springsChanged, false)) {
     std::vector<LFCmsSpring> springs;
     for (const auto [e, s] : registry.view<Spring>().each())
@@ -83,6 +111,9 @@ void Simulation::World::giveWater() {
     if (registry.valid(e) && !registry.all_of<Awake>(e)) eyes.push_back(registry.get<Loose>(e).middle);
   water->watch(eyes);
   water->launch();
+  // A wave down a dry river shifts it all the time.
+  shifted |= water->shifted();
+  if (shifted && tick % (10 * kWaterEvery) == 0) askSleepers(), shifted = false;
 }
 
 std::vector<LFCmsSolid> Simulation::World::solids() const {

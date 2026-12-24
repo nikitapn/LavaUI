@@ -73,7 +73,7 @@ endif
 # EnTT is the simulation's own business: nobody else gets its headers.
 forge_simulation_lib = static_library(
   'forge_simulation',
-  'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/ground.cpp', 'simulation/loose.cpp',
+  'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/loose.cpp',
   'simulation/players.cpp', 'simulation/power.cpp', 'simulation/simulation.cpp', 'simulation/water.cpp',
   cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include'],
   include_directories: forge_physics_inc,
@@ -85,8 +85,10 @@ forge_simulation_dep = declare_dependency(link_with: forge_simulation_lib, depen
 
 if forge_gtest_dep.found()
   test('forge_simulation_tests', executable(
-    'forge_simulation_tests', 'tests/test_players.cpp', 'tests/test_power.cpp', 'tests/test_world.cpp',
-    cpp_args: '-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"',
+    'forge_simulation_tests', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp', 'tests/test_world.cpp',
+    # To bake small planets.
+    cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'] + cms_third_party_args,
+    include_directories: cms_inc,
     dependencies: [forge_simulation_dep, forge_gtest_dep],
     override_options: ['warning_level=3'],
   ))

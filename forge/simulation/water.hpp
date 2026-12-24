@@ -7,6 +7,7 @@
 #include <string>
 
 #include "ground.hpp"
+#include "lakes.hpp"
 
 namespace forge {
 
@@ -34,13 +35,20 @@ class Water {
     Failed,
   };
   Turn collect(std::string& failure);
+  /// Between steps, after the ground changed: the lakes and rivers follow it.
+  /// False while they are at it.
+  bool follow(bool wait = false);
+  /// The levels of the lakes, or the rivers, are not what they were.
+  bool shifted() { return std::exchange(shifted_, false); }
+  /// What was dug at may open a lake from below.
+  void opened(const Ground::Box& box);
 
   /// Only between steps.
   void setSprings(std::span<const LFCmsSpring> springs);
   void setPipes(const Pipes& pipes);
   void setSolids(std::span<const LFCmsSolid> solids);
   void pour(DVec3 at, float radius);
-  void disturbed() { resting_ = false; }
+  void disturbed();
   /// Where somebody or something wants to know of the water from the next
   /// step on.
   void watch(std::span<const DVec3> points);
@@ -54,6 +62,8 @@ class Water {
   };
   /// None in the dry. The same for all that ask between two steps.
   std::optional<At> at(DVec3 p) const;
+  /// Of the lakes and rivers alone.
+  std::optional<At> still(DVec3 p) const;
   /// Whether it can say so: it only looks where it was told to.
   bool knows(DVec3 p) const;
   /// A step is out: the ground must stay as it is.
@@ -64,16 +74,19 @@ class Water {
   Through turbine(uint32_t edge) const;
   /// Boxes round what moves.
   std::span<const Ground::Box> awake() const { return awake_; }
-  WaterReport report() const {
-    WaterReport r = report_;
-    r.resting = resting_;
-    return r;
-  }
+  WaterReport report() const;
   const WaterSettings& settings() const { return settings_; }
 
   /// Between steps. Where in the file it ends, 0 when it failed.
   uint64_t save(const std::string& file, const std::string& edits, std::string& error) const;
-  bool restore(const std::string& file, uint64_t end, const std::string& edits, uint64_t steps, std::string& error);
+  struct Restored {
+    uint64_t end, steps;
+    std::vector<uint32_t> heldCells;
+    std::vector<double> heldVolumes;
+    std::vector<uint32_t> rivers;
+  };
+  bool restore(const std::string& file, const Restored& from, const std::string& edits, std::string& error);
+  const Lakes* lakes() const { return lakes_.get(); }
 
  private:
   Water(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings)
@@ -83,14 +96,18 @@ class Water {
   Ground& ground_;
   std::shared_ptr<Compute> compute_;
   WaterSettings settings_;
+  std::unique_ptr<Lakes> lakes_;
   LFCmsFlood* flood_ = nullptr;
   bool out_ = false, still_ = false, failed_ = false;
   std::chrono::steady_clock::time_point since_;
   // Nothing moves and nothing was asked for: no step is worth making.
   bool resting_ = false, fed_ = false, unseen_ = false;
+  /// Rivers run through it: whether any does, and all as they will go on.
+  bool live_ = false, steady_ = false, shifted_ = false;
   std::map<uint32_t, Through> turbines_;
   std::vector<Ground::Box> awake_;
   WaterReport report_;
+  std::string lakesFailure_;
 };
 
 }  // namespace forge

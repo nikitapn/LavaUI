@@ -10,6 +10,32 @@ static_assert(sizeof(DVec3) == 3 * sizeof(double));
 static_assert(sizeof(Quat) == 4 * sizeof(float));
 static_assert(std::is_aggregate_v<Vec3> && std::is_aggregate_v<DVec3> && std::is_aggregate_v<Quat>);
 
+template <class T>
+consteval bool vectorConstants() {
+  constexpr Vec<T> x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+  auto v = 3 * x;
+  v += 4 * y;
+  if (length(v) != 5 || dot(v, y) != 4 || cross(x, y) != z) return false;
+  v -= 3 * x;
+  return normalized(v) == y && v / 4 == y && normalized(x - x) == Vec<T>{};
+}
+static_assert(vectorConstants<float>() && vectorConstants<double>());
+static_assert(Ray{{1e10, 0, 0}, {-1, 0, 0}}.at(0.25).x == 1e10 - 0.25);
+static_assert(normalized(Quat{0, 0, 0, 0}) == Quat{});
+
+TEST(Math, ConstantAndSimdRotationsAgree) {
+  constexpr Vec3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+  constexpr Quat q = fromAxes(x, z, -y) * fromAxes(y, -x, z);
+  static_assert(length(q.turn(x) - z) < 1e-6f);
+  static_assert(length(q.inverse().turn(z) - x) < 1e-6f);
+  static_assert(fromAxes(x, -y, -z).turn(y) == -y);
+  static_assert(fromAxes(-x, y, -z).turn(z) == -z);
+  static_assert(fromAxes(-x, -y, z).turn(x) == -x);
+  const Vec3 v{2, -3, 4};
+  constexpr Vec3 expected = q.turn({2, -3, 4});
+  EXPECT_LT(length((fromAxes(x, z, -y) * fromAxes(y, -x, z)).turn(v) - expected), 2e-6f);
+}
+
 TEST(Math, VectorArithmetic) {
   const Vec3 a{2, -3, 4}, b{5, 6, 7};
   EXPECT_EQ(dot(a, b), 20);
