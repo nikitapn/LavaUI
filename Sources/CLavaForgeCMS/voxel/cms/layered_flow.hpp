@@ -538,7 +538,8 @@ private:
   struct Opening { float sill, lintel; };
   struct Wall { float lo = 0, hi = 0, at = 0; };
   u32 openings(const vec3& a, const vec3& b, float sill, float lintel, Opening out[kMaxPortals], Wall& wall) const;
-  void rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1);
+  // `keepFlux`: only a neighbour is new, and what runs in the tile runs on.
+  void rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1, bool keepFlux = false);
   void rebuildPortals(u32 id);
   void rebuildBoundaryRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1,
                             std::vector<std::pair<u32, i64>>* deferredTrades = nullptr);

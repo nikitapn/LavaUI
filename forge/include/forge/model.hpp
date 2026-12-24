@@ -3,6 +3,7 @@
 // what can be asked of it, and what it answers. Plain values: they are kept,
 // compared and, later, sent. No handle of a registry, a solver or a GPU.
 #include <cstdint>
+#include <string>
 #include <variant>
 #include <vector>
 
@@ -53,7 +54,12 @@ struct Lift {
 struct LetGo {
   bool throwing = false;
 };
-using Action = std::variant<Lift, LetGo>;
+/// Turns a machine on or off, by hand.
+struct Switch {
+  EntityId machine;
+  bool on = true;
+};
+using Action = std::variant<Lift, LetGo, Switch>;
 
 struct Request {
   EntityId player;
@@ -102,11 +108,23 @@ struct PlayerState {
   Vec3 heading{0, 0, 1};
   float pitch = 0;
   bool onGround = false;
+  bool swimming = false;
   /// The loose thing underfoot, and the one in the hands.
   EntityId standing;
   EntityId holding;
   uint32_t input = 0;
   friend constexpr bool operator==(const PlayerState&, const PlayerState&) = default;
+};
+
+struct MachineState {
+  bool on = true;
+  /// A turbine's water: m3/s through it, and how far it falls, m.
+  float flow = 0;
+  float head = 0;
+  /// Its volts over what it is made for, and what it makes or draws, W.
+  float level = 0;
+  float watts = 0;
+  friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
 };
 
 /// What one tick changed. A thing that lies still is not in it.
@@ -131,9 +149,15 @@ struct Changes {
   std::vector<Hold> holds;
   std::vector<Of<LooseState>> loose;
   std::vector<Of<PlayerState>> players;
+  std::vector<Of<MachineState>> machines;
+  /// Saves that were asked for: empty when it went well, else the reason.
+  std::vector<std::string> saves;
+  /// Why the water stopped, on the tick it did.
+  std::string waterFailure;
 
   void clear() {
     added.clear(), removed.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
+    machines.clear(), saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

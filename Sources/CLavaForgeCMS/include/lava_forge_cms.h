@@ -300,6 +300,21 @@ int32_t lf_cms_water_at(const LFCmsWater *water, const float pos[3], LFCmsWaterA
 /// substeps run on the device lf_cms_set_shared_gpu_context gave the volume,
 /// if it has one (W6), else on the CPU.
 LFCmsFlood *lf_cms_flood_create(LFCmsVolume *vol, double spacing, int32_t use_gpu);
+/// Hybrid water, whatever the environment says. With `gpu` both its solvers
+/// run there, or it is NULL with a reason in `error`: a world never goes on
+/// with another solver than it began with.
+LFCmsFlood *lf_cms_flood_create_hybrid(LFCmsVolume *vol, double spacing, int32_t gpu, char *error, size_t capacity);
+/// Off, a hybrid flood's steps make nothing to look at: no mesh, no grid.
+/// Set it between steps.
+void lf_cms_flood_set_drawn(LFCmsFlood *flood, int32_t enabled);
+/// How many meshes and grids its steps have made.
+uint64_t lf_cms_flood_drawings(const LFCmsFlood *flood);
+/// Waits for the step in flight, no longer than so many seconds. 1 when
+/// there is none any more; lf_cms_flood_poll then says how it went.
+int32_t lf_cms_flood_wait(LFCmsFlood *flood, double seconds);
+/// Boxes round a hybrid flood's water that moves, six floats each (low
+/// corner, high corner) in the volume's frame. Borrowed until the next step.
+uint32_t lf_cms_flood_awake_boxes(const LFCmsFlood *flood, const float **out);
 /// W7. The scene publishes the edit path, water path and returned end
 /// offset together. Zero means the append failed. A previous root remains
 /// readable even after a later append or interrupted scene publication.
@@ -366,7 +381,7 @@ int32_t lf_cms_flood_step(LFCmsFlood *flood, uint32_t ticks, float focus_x, floa
 /// 1 when the copy no longer reaches far enough and the flood rests: ask for
 /// a step of 0 ticks. A flood that was paged out left a copy of everything.
 int32_t lf_cms_flood_watch(LFCmsFlood *flood, const float *points, uint32_t count);
-/// The flood's water at `pos` in the last copy: 1 water, 0 the flood's own
+/// The flood's water at `pos` in the copy of the last step polled: 1 water, 0 the flood's own
 /// ground but dry, -1 none of its ground: ask the lakes and rivers.
 /// Never waits.
 int32_t lf_cms_flood_water_at(LFCmsFlood *flood, const float pos[3], LFCmsWaterAt *out);
@@ -680,6 +695,20 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
 int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
                                        void *device, void *queue, uint32_t queue_family,
                                        void *queue_mutex, void *allocator);
+
+/// A device to run water on without a renderer. `name` (may be NULL) picks
+/// the first whose name contains it, else a discrete GPU is preferred. NULL
+/// with a reason in `error` when there is none, or only one in software.
+/// It must outlive the volumes that use it.
+typedef struct LFCmsDevice LFCmsDevice;
+LFCmsDevice *lf_cms_device_create(const char *name, char *error, size_t error_capacity);
+void lf_cms_device_destroy(LFCmsDevice *device);
+const char *lf_cms_device_name(const LFCmsDevice *device);
+/// For the volume's water only: its terrain is not meshed there.
+void lf_cms_use_device(LFCmsVolume *vol, LFCmsDevice *device);
+/// Off, the volume never makes a mesh to look at, whatever is generated or
+/// edited. Call it before the volume has terrain.
+void lf_cms_set_meshed(LFCmsVolume *vol, int32_t enabled);
 
 /// Switches between CPU `BrickMesher` (`0`) and Vulkan compute `GpuBrickMesher`
 /// (`1`). Falls back to CPU if no Vulkan context has been provided.

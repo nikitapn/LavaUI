@@ -37,6 +37,29 @@ class Directory {
     if (++slot.generation != 0) free_.push_back(id.index);
   }
 
+  /// All it takes to give out the same ids again.
+  struct Saved {
+    std::vector<uint32_t> generations;
+    std::vector<uint32_t> free;
+  };
+  Saved save() const {
+    Saved out{{}, free_};
+    for (const Slot& slot : slots_) out.generations.push_back(slot.generation);
+    return out;
+  }
+  void restore(const Saved& saved) {
+    slots_.clear();
+    for (const uint32_t generation : saved.generations) slots_.push_back({entt::null, generation});
+    free_ = saved.free;
+  }
+  /// Gives an entity the id it had. False when that is not to be had.
+  bool put(EntityId id, entt::entity entity) {
+    if (!id || id.index >= slots_.size() || slots_[id.index].generation != id.generation || slots_[id.index].entity != entt::null)
+      return false;
+    slots_[id.index].entity = entity;
+    return true;
+  }
+
  private:
   struct Slot {
     entt::entity entity = entt::null;

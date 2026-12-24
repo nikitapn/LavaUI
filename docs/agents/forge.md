@@ -10,7 +10,8 @@ New gameplay waits for it: the Swift engine only gets fixes.
 
 The C++ runtime is in [forge](../../forge): `include/forge/model.hpp` (ids,
 requests, changes) and `simulation.hpp` (the world), with EnTT, Box3D and
-handles kept inside `simulation/`. Its tests need no GPU, window or Swift:
+handles kept inside `simulation/`. Its tests need no window or Swift, and
+skip what wants a GPU without one:
 
 ```bash
 ninja -C build forge/forge_simulation_tests && build/forge/forge_simulation_tests

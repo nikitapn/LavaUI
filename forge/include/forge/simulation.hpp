@@ -3,18 +3,50 @@
 // ticks, and says what changed. Whoever runs it keeps the time; it draws
 // nothing and sends nothing. All calls are made from one thread, and what is
 // added or taken away between two ticks shows up in the next one's changes.
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 
+#include "forge/compute.hpp"
 #include "forge/model.hpp"
 
 namespace forge {
 
 struct WorldSettings {
   float gravity = 9.81f;
-  /// Down is towards the origin when there is a radius, else along -Y.
+  /// Down is towards the origin when there is a radius, else along -Y. A
+  /// ground that is a planet brings its own.
   double planetRadius = 0;
+};
+
+/// Terrain: made from a recipe or a baked planet, and what was dug since.
+struct GroundSpec {
+  std::filesystem::path recipe;
+  std::filesystem::path planet;
+  /// Half the size of the cube it is in, m, and how often that is halved.
+  float extent = 16384;
+  int depth = 13;
+};
+
+/// What the world does when a step of the water is not done in time.
+enum class LateWater : uint8_t {
+  /// Waits: nothing goes on without it. For a server.
+  Wait,
+  /// Goes on with the water as it was, which runs slower for a moment. For a
+  /// player's own machine, which draws on the same GPU.
+  Lag,
+};
+
+struct WaterSettings {
+  LateWater late = LateWater::Wait;
+  /// A step that takes longer than this has failed, and the water stops.
+  double giveUpSeconds = 60;
+  /// Metres of a column's side.
+  double spacing = 1;
+  /// Moving films thinner than a puddle dry up after so long; 0: never.
+  double filmSeconds = 0;
 };
 
 struct LooseSpec {
@@ -29,11 +61,46 @@ struct LooseSpec {
   static LooseSpec box(Vec3 size, float density, DVec3 at);
 };
 
+/// Stands on the ground at `pose`, its bore along Z: water goes from -Z to +Z.
+struct TurbineSpec {
+  Pose pose;
+  /// It fills this much of a wall, a metre of it below the ground.
+  Vec3 size{3, 3, 1};
+  float bore = 1.32f;    ///< m
+  float height = 0.86f;  ///< of the bore's middle
+  float volts = 400;
+  float maxWatts = 50000;
+  float efficiency = 0.85f;
+};
+
+struct LampSpec {
+  DVec3 at;
+  float volts = 400;
+  float watts = 500;
+};
+
 /// Counts of what the last tick touched: what lies still should not be in it.
 struct Work {
   uint32_t physicsSteps = 0;
   uint32_t pulled = 0;
   uint32_t moved = 0;
+  uint32_t blocksMade = 0;
+  uint32_t sleepersAsked = 0;
+};
+
+/// The water as of its last step that counts, in m3 where it is an amount.
+struct WaterReport {
+  /// Steps of 50 ms that were taken in, and ticks that found one not done.
+  uint64_t steps = 0;
+  uint64_t late = 0;
+  bool resting = false;
+  bool onGpu = false;
+  double added = 0;
+  double stored = 0;
+  /// What the balance is off by; rounding, and nothing else.
+  double error = 0;
+  /// Meshes and grids made to look at: none, in a world without a picture.
+  uint64_t drawings = 0;
 };
 
 class Simulation {
@@ -43,16 +110,32 @@ class Simulation {
   Simulation(const Simulation&) = delete;
   Simulation& operator=(const Simulation&) = delete;
 
+  /// Both once, before the first tick. False with a reason in `error`.
+  bool setGround(const GroundSpec& ground, std::string& error);
+  /// Without `compute` on the CPU, which has no splashes: for tests. Never
+  /// one instead of the other by itself.
+  bool startWater(std::shared_ptr<Compute> compute, const WaterSettings& settings, std::string& error);
+
   /// Something that stays where it is: triangles, counter-clockwise from
   /// their front.
   EntityId addSolid(std::span<const Vec3> vertices, std::span<const uint32_t> indices, const Pose& at = {});
-  /// A box round its own middle, `half` to each side.
+  /// A box round its own middle, `half` to each side. It holds water.
   EntityId addSolidBox(DVec3 half, const Pose& at);
   /// Nothing when the shape has no room in it.
   EntityId addLoose(const LooseSpec& spec);
+  EntityId addSpring(DVec3 at, float cubicMetresPerSecond);
+  EntityId addTurbine(const TurbineSpec& spec);
+  EntityId addLamp(const LampSpec& spec);
+  /// Between two machines, `metres` long.
+  EntityId addCable(EntityId a, EntityId b, float metres);
   EntityId join(DVec3 at, Vec3 heading = {0, 0, 1});
   /// False for an id of something that is gone. A player lets go of everything.
   bool remove(EntityId id);
+
+  /// With the water's next step, as it must not run while the ground changes.
+  void dig(DVec3 at, float radius);
+  void fill(DVec3 at, float radius);
+  void pour(DVec3 at, float radius);
 
   /// What a player holds down from the next tick on. Older than what is known
   /// already, it is left out.
@@ -62,9 +145,20 @@ class Simulation {
   /// The answer is good until the next call.
   const Changes& step(std::span<const Request> requests = {});
 
+  /// Writes the world into a folder at the next tick where all of it agrees;
+  /// Changes::saves says how it went. What was saved there before stays good
+  /// until all of this is written.
+  void save(const std::filesystem::path& folder);
+  static std::unique_ptr<Simulation> load(const std::filesystem::path& folder, std::shared_ptr<Compute> compute,
+                                          std::string& error);
+
   Tick tick() const;
   std::optional<LooseState> loose(EntityId id) const;
   std::optional<PlayerState> player(EntityId id) const;
+  std::optional<MachineState> machine(EntityId id) const;
+  /// How high the terrain is under or over `at`, along up: m from it.
+  std::optional<double> ground(DVec3 at) const;
+  WaterReport water() const;
   const Work& work() const;
 
  private:

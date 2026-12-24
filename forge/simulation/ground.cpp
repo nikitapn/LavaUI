@@ -1,0 +1,141 @@
+#include "ground.hpp"
+
+#include <algorithm>
+#include <vector>
+
+namespace forge {
+
+namespace {
+/// Blocks that nothing needs are kept this long, in case it comes back.
+constexpr Tick kKept = 20 * kTickRate;
+/// Made ahead of need, a tick.
+constexpr uint32_t kAhead = 2;
+}  // namespace
+
+std::unique_ptr<Ground> Ground::make(const GroundSpec& spec, const std::string& edits, LFPhysics* physics, std::string& error) {
+  std::unique_ptr<Ground> ground(new Ground(spec, physics));
+  lf_cms_set_meshed(ground->volume_, 0);
+  char why[256]{};
+  LFCmsPlanet* planet = spec.planet.empty() ? nullptr : lf_cms_planet_load(spec.planet.c_str(), why, sizeof why);
+  LFCmsRecipe* recipe = spec.recipe.empty() ? nullptr : lf_cms_recipe_load(spec.recipe.c_str(), why, sizeof why);
+  const bool there = (planet || spec.planet.empty()) && (recipe || spec.recipe.empty()) && (planet || recipe);
+  // Without a camera (focal length 0): nothing is cut for a view.
+  const bool made = there && lf_cms_generate_sources(ground->volume_, planet, recipe, spec.extent, spec.depth, 0, 0, 0, 0, 1,
+                                                     edits.empty() ? nullptr : edits.c_str(), why, sizeof why) == 0;
+  lf_cms_planet_destroy(planet);
+  lf_cms_recipe_destroy(recipe);
+  if (made) return ground;
+  error = why[0] ? why : "a ground needs a recipe or a planet";
+  return nullptr;
+}
+
+Ground::~Ground() {
+  for (auto& [key, block] : blocks_) empty(block);
+  lf_cms_destroy(volume_);
+}
+
+template <class F>
+void Ground::within(DVec3 at, double reach, F&& f) const {
+  const auto block = [this](DVec3 p) {
+    const float q[3] = {float(p.x), float(p.y), float(p.z)};
+    int32_t out[3];
+    lf_cms_collision_block_at(volume_, q, out);
+    return Key{out[0], out[1], out[2]};
+  };
+  const DVec3 r{reach, reach, reach};
+  const Key lo = block(at - r), hi = block(at + r);
+  for (int32_t x = lo.x; x <= hi.x; ++x)
+    for (int32_t y = lo.y; y <= hi.y; ++y)
+      for (int32_t z = lo.z; z <= hi.z; ++z) f(Key{x, y, z});
+}
+
+void Ground::empty(Block& block) {
+  if (block.body) lf_physics_remove(physics_, block.body);
+  lf_physics_mesh_destroy(block.mesh);
+  block.body = 0;
+  block.mesh = nullptr;
+}
+
+void Ground::fill(Key key, Block& block) {
+  empty(block);
+  const int32_t at[3] = {key.x, key.y, key.z};
+  LFCmsCollisionMesh* made = nullptr;
+  if (!lf_cms_collision_block(volume_, at, 1, &made) || !made) return;
+  const float* xyz;
+  const uint32_t* indices;
+  uint32_t vertices, count;
+  lf_cms_collision_mesh_data(made, &xyz, &vertices, &indices, &count);
+  block.mesh = lf_physics_mesh_create(xyz, 3 * sizeof(float), vertices, indices, count);
+  lf_cms_collision_mesh_destroy(made);
+  if (!block.mesh) return;
+  float corner[3];
+  lf_cms_collision_block_corner(volume_, at, corner);
+  const double place[3] = {corner[0], corner[1], corner[2]};
+  const float turn[4] = {0, 0, 0, 1};
+  block.body = lf_physics_add(physics_, block.mesh, place, turn);
+}
+
+uint32_t Ground::surround(std::span<const Anchor> anchors, Tick tick) {
+  uint32_t made = 0;
+  for (const Anchor& a : anchors)
+    within(a.at, a.need, [&](Key key) {
+      const auto [it, fresh] = blocks_.try_emplace(key);
+      it->second.used = tick;
+      if (fresh) fill(key, it->second), ++made;
+    });
+  uint32_t ahead = 0;
+  for (const Anchor& a : anchors) {
+    if (a.soon <= a.need) continue;
+    within(a.at, a.soon, [&](Key key) {
+      const auto it = blocks_.find(key);
+      if (it != blocks_.end()) {
+        it->second.used = tick;
+      } else if (ahead < kAhead) {
+        Block& block = blocks_[key];
+        block.used = tick;
+        fill(key, block), ++ahead;
+      }
+    });
+  }
+  if (tick % kTickRate == 0)
+    std::erase_if(blocks_, [&](auto& known) {
+      if (known.second.pins || known.second.used + kKept > tick) return false;
+      empty(known.second);
+      return true;
+    });
+  return made + ahead;
+}
+
+void Ground::pin(DVec3 at, double reach) {
+  within(at, reach, [&](Key key) {
+    const auto [it, fresh] = blocks_.try_emplace(key);
+    if (fresh) fill(key, it->second);
+    ++it->second.pins;
+  });
+}
+
+void Ground::unpin(DVec3 at, double reach) {
+  within(at, reach, [&](Key key) {
+    const auto it = blocks_.find(key);
+    if (it != blocks_.end() && it->second.pins) --it->second.pins;
+  });
+}
+
+Ground::Box Ground::cut(DVec3 at, float radius, bool add) {
+  lf_cms_apply_sphere(volume_, float(at.x), float(at.y), float(at.z), radius, add, LF_CMS_MAT_ROCK, 0);
+  // The triangles reach a cell past what changed.
+  const double cell = lf_cms_collision_block_size(volume_) / 16, reach = radius + 2 * cell;
+  within(at, reach, [&](Key key) {
+    const auto it = blocks_.find(key);
+    if (it != blocks_.end()) fill(key, it->second);
+  });
+  const DVec3 r{reach, reach, reach};
+  return {at - r, at + r};
+}
+
+bool Ground::solid(DVec3 at) const {
+  const float p[3] = {float(at.x), float(at.y), float(at.z)};
+  return lf_cms_solid_at(volume_, p) != 0;
+}
+
+}  // namespace forge

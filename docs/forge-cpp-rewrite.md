@@ -11,8 +11,11 @@ headless C++ test. Both ask for the crate on the same tick. The first
 valid request wins, both players get a result, disconnect releases the
 crate and the world steps exactly once.
 
-This is built: [forge](../forge) and its
-[tests](../forge/tests/test_players.cpp), stage 1 below.
+This is built: [forge](../forge) with its tests for
+[players](../forge/tests/test_players.cpp) (stage 1 below) and
+[terrain, water and power](../forge/tests/test_world.cpp). Of stage 2 the
+lakes, sea and rivers of a planet, whose water is traded with the flood,
+and reading a scene file are still to come.
 
 This is the target architecture. The Swift engine remains the working
 implementation today. Other new target names, interfaces and library choices

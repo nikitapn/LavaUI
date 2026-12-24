@@ -30,6 +30,13 @@ joining a dedicated game needs no local copy of the full water solver.
 
 ## 1. Boot without graphics
 
+The library has this now: `lf_cms_device_create`, `lf_cms_use_device`,
+`lf_cms_set_meshed`, `lf_cms_flood_create_hybrid` (both solvers on the GPU
+or none) and, for section 2, `lf_cms_flood_set_drawn`. A step's water view
+counts from `lf_cms_flood_poll` on, not from when its worker is done.
+[Simulation](../forge/include/forge/simulation.hpp) uses them. The
+executable is still to come.
+
 Use the [C++ runtime](forge-cpp-rewrite.md) targets `ForgeSimulation`
 and `LavaForgeServer`. The library depends on `ForgeModel`, `CLavaForgeCMS`,
 `CLavaForgePhysics` and the PLC runtime. It owns the integer tick. The

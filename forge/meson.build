@@ -52,23 +52,41 @@ stvm_lib = static_library(
 )
 stvm_dep = declare_dependency(link_with: stvm_lib, include_directories: include_directories('../stvm/include'))
 
-forge_model_dep = declare_dependency(include_directories: include_directories('include'))
+forge_model_dep = declare_dependency(
+  include_directories: include_directories('include'),
+  compile_args: ['-isystem', forge_root / 'third-party/hlslpp/include'],
+)
+
+forge_gtest_dep = dependency('gtest', main: true, required: false)
+if forge_gtest_dep.found()
+  test('forge_math_tests', executable(
+    'forge_math_tests', 'tests/test_math.cpp',
+    dependencies: [forge_model_dep, forge_gtest_dep],
+    override_options: ['warning_level=3'],
+  ))
+endif
+
+if not vulkan_dep.found()
+  subdir_done()
+endif
 
 # EnTT is the simulation's own business: nobody else gets its headers.
 forge_simulation_lib = static_library(
-  'forge_simulation', 'simulation/simulation.cpp',
-  cpp_args: ['-isystem', forge_root / 'third-party/entt/src'],
+  'forge_simulation',
+  'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/ground.cpp', 'simulation/loose.cpp',
+  'simulation/players.cpp', 'simulation/power.cpp', 'simulation/simulation.cpp', 'simulation/water.cpp',
+  cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include'],
   include_directories: forge_physics_inc,
   link_with: forge_physics_lib,
-  dependencies: [forge_model_dep, stvm_dep],
+  dependencies: [forge_model_dep, stvm_dep, cms_dep],
   override_options: ['warning_level=3'],
 )
 forge_simulation_dep = declare_dependency(link_with: forge_simulation_lib, dependencies: forge_model_dep)
 
-forge_gtest_dep = dependency('gtest', main: true, required: false)
 if forge_gtest_dep.found()
   test('forge_simulation_tests', executable(
-    'forge_simulation_tests', 'tests/test_players.cpp',
+    'forge_simulation_tests', 'tests/test_players.cpp', 'tests/test_power.cpp', 'tests/test_world.cpp',
+    cpp_args: '-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"',
     dependencies: [forge_simulation_dep, forge_gtest_dep],
     override_options: ['warning_level=3'],
   ))

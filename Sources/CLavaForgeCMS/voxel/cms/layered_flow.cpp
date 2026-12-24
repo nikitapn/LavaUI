@@ -633,7 +633,7 @@ u32 LayeredFlow::openings(const vec3& a, const vec3& b, float sill, float lintel
   return count;
 }
 
-void LayeredFlow::rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1) {
+void LayeredFlow::rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1, bool keepFlux) {
   auto& t = tiles_[id];
   const double h = t.spacing;
   lx0 = std::clamp(lx0, 0, kTileSide - 1);
@@ -657,6 +657,8 @@ void LayeredFlow::rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1
         }
 
         Portal* out = &t.portals[(axis * kTileCols + cA) * kMaxPortals];
+        std::array<Portal, kMaxPortals> had;
+        std::copy(out, out + kMaxPortals, had.begin());
         for (u32 p = 0; p < kMaxPortals; ++p) out[p] = Portal{};
         if (nbTile == kNone) continue;
 
@@ -710,6 +712,10 @@ void LayeredFlow::rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1
                 P.lintelY = hi;
                 P.aperture = aperture;
                 P.fluxQ = 0.0f;
+                if (keepFlux)
+                  for (const Portal& old : had)
+                    if ((old.flags & kPortalValid) && old.layerA == P.layerA && old.layerB == P.layerB && old.sillY == P.sillY)
+                      P.fluxQ = old.fluxQ;
               }
             }
           }
@@ -2295,8 +2301,14 @@ void LayeredFlow::ensureHalos() {
   std::vector<PortalJob> pList;
   pList.reserve(pJobs.size());
   for (const auto& [id, job] : pJobs) pList.push_back(job);
+  // Loaded water runs already when it gets its dry neighbours, as a save has
+  // only the wet tiles; two of them at once span the whole tile.
+  std::vector<u32> onDevice;
+  for (const auto& job : pList)
+    if (gpu_ && tiles_[job.id].deviceOnly && (tiles_[job.id].hasWater || tiles_[job.id].cpuHadWater)) onDevice.push_back(job.id);
+  if (!onDevice.empty()) gpu_->download(*this, onDevice);
   parallelFor(pList.size(), [&](size_t i) {
-    rebuildPortalsRange(pList[i].id, pList[i].lx0, pList[i].lz0, pList[i].lx1, pList[i].lz1);
+    rebuildPortalsRange(pList[i].id, pList[i].lx0, pList[i].lz0, pList[i].lx1, pList[i].lz1, true);
   });
   if (!seamTiles.empty()) rebuildSeams(&seamTiles);
 }

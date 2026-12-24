@@ -202,6 +202,23 @@ uint64_t lf_loose_tag(LFPhysics*, uint64_t body) {
   return body && b3Body_IsValid(id) ? uint64_t(reinterpret_cast<uintptr_t>(b3Body_GetUserData(id))) : 0;
 }
 
+uint32_t lf_loose_touching(LFPhysics* physics, const double lo[3], const double hi[3], uint64_t* tags, uint32_t capacity) {
+  struct Found {
+    uint64_t* tags;
+    uint32_t capacity, n = 0;
+  } found{tags, capacity};
+  const b3AABB box = {{float(lo[0]), float(lo[1]), float(lo[2])}, {float(hi[0]), float(hi[1]), float(hi[2])}};
+  b3World_OverlapAABB(physics->world, box, b3DefaultQueryFilter(), [](b3ShapeId shape, void* context) {
+    auto& f = *static_cast<Found*>(context);
+    const b3BodyId body = b3Shape_GetBody(shape);
+    if (b3Body_GetType(body) != b3_dynamicBody) return true;
+    if (f.n < f.capacity) f.tags[f.n] = uint64_t(reinterpret_cast<uintptr_t>(b3Body_GetUserData(body)));
+    ++f.n;
+    return true;
+  }, &found);
+  return found.n;
+}
+
 uint32_t lf_physics_moved(LFPhysics* physics, LFMoved* out, uint32_t capacity) {
   const b3BodyEvents events = b3World_GetBodyEvents(physics->world);
   uint32_t n = 0;

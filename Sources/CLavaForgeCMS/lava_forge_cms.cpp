@@ -5,6 +5,7 @@
 #include <mutex>
 #include "lava_forge_cms.h"
 #include "voxel/cms/collision_mesh.hpp"
+#include "voxel/cms/compute_device.hpp"
 #include "voxel/cms/water_view.hpp"
 #include "voxel/cms/biome.hpp"
 #include "voxel/cms/brick_mesh.hpp"
@@ -421,6 +422,8 @@ struct LFCmsVolume {
   }
 
   bool generated = false;
+  // Whether anybody looks at the terrain (lf_cms_set_meshed).
+  bool meshed = true;
   // What the water follows (lf_cms_ground_follow): an epoch, unique across
   // volumes, taken whenever the field is replaced (generate, bake, load),
   // and the bounds of every geometry edit and undo since.
@@ -528,7 +531,7 @@ struct LFCmsVolume {
       ZoneScopedN("CMS prepare chunks");
       nextChunks.clear();
       fn();
-      syncChunks();
+      if (meshed) syncChunks();
     };
     if (asynchronous) {
       try {
@@ -589,6 +592,7 @@ struct LFCmsVolume {
   }
 
   void rebuild() {
+    if (!meshed) return;
     ZoneScopedN("CMS rebuild all");
     brickChunks.clear();
     if (gpuActive()) gpuMesher->rebuild(field);
@@ -600,6 +604,7 @@ struct LFCmsVolume {
 
   void updateRegion(vec3 lo, vec3 hi, bool remesh) {
     schedule([this, lo, hi, remesh] {
+      if (!meshed) return;
       ZoneScopedN("CMS update region");
       if (remesh || field.generated()) {
         if (gpuActive()) gpuMesher->update(field, lo, hi);
@@ -1283,6 +1288,9 @@ struct LFCmsFlood {
   std::optional<cms::LiveRivers::Orders> riverOrders;
   cms::LiveRivers::Readings riverReadings;
   std::optional<cms::WaterPages> cold;
+  // `cold` came from a file and no step has run yet: its columns will be made
+  // from the ground and the structures as they are by then.
+  bool loaded = false;
   cms::HashMap<u32,double> restored;
   u64 tick = 0;
   bool aging = false; // engine thread only, copied into each job
@@ -1295,6 +1303,9 @@ struct LFCmsFlood {
   std::vector<LFCmsWaterIsland> islands;
   std::vector<LFCmsDebugLine> tileLines;
   bool debugTiles = false;
+  std::vector<std::array<float, 6>> awakeBoxes;
+  bool drawn = true; // lf_cms_flood_set_drawn
+  std::atomic<u64> drawings{0};
   // Whether the last step published a surface (lf_cms_flood_republished),
   // and the focus it was made for: a still flood is not meshed again until
   // something moves or the eye does (the map and the level of detail follow it).
@@ -1320,6 +1331,9 @@ struct LFCmsFlood {
   std::mutex viewMutex;
   std::vector<vec3> watched;
   std::shared_ptr<const cms::WaterView> view;
+  // A step's copy, until it is polled: all that ask between two polls get
+  // the same water, however early the step is done.
+  std::optional<std::shared_ptr<const cms::WaterView>> nextView;
   int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
   // The lakes and sea standing over the volume (lf_cms_flood_set_water),
@@ -1465,6 +1479,7 @@ void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
     f->pipes = std::move(save->pipes);
   }
   f->cold = std::move(save->archive);
+  f->loaded = true;
   f->tick = save->tick;
   f->pours = std::move(save->pours);
   f->activations = std::move(save->activations);
@@ -1634,42 +1649,86 @@ LFCmsCheckpoint* lf_cms_checkpoint_open(const char* path, u64 end, const char* e
   }
 }
 
-LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gpu) {
-  ZoneScopedN("CMS flood create");
-  if (!vol || !(spacing > 0)) return nullptr;
+static std::unique_ptr<LFCmsFlood> newFlood(LFCmsVolume* vol) {
   vol->finish();
   if (!vol->terrainError.empty() || vol->field.empty()) return nullptr;
   auto flood = std::make_unique<LFCmsFlood>();
   flood->vol = vol;
   flood->epoch = vol->fieldEpoch;
   flood->edits = flood->checkedEdits = vol->editLog.size(); // its ground has them
+  return flood;
+}
+
+static void makeHybrid(LFCmsFlood& flood, double spacing, bool gpu) {
+  LFCmsVolume* vol = flood.vol;
+  cms::HybridWater::Settings hs;
+  hs.spacing = spacing;
+  hs.mpmDx = float(std::clamp(0.5 * spacing, 0.25, 1.0));
+  // Calm water takes fewer, longer steps; LAVA_FORGE_WATER_LOCAL_STEPS=0
+  // steps it all alike, to compare.
+  const char* localSteps = std::getenv("LAVA_FORGE_WATER_LOCAL_STEPS");
+  hs.localSteps = !(localSteps && localSteps[0] == '0');
+  hs.planet = vol->field.isPlanet();
+  hs.planetRadius = vol->field.planetRadius();
+  const float ext = vol->field.extent();
+  if (hs.planet && hs.planetRadius > 0.0) {
+    // Elevations are metres above datum radius, never +/-extent through the core.
+    hs.scanMinY = std::max(-0.5 * hs.planetRadius, -256.0);
+    hs.scanMaxY = std::max(double(ext) - hs.planetRadius, 256.0);
+  } else {
+    hs.scanMinY = -double(ext);
+    hs.scanMaxY = double(ext);
+  }
+  const cms::ComputeContext* ctx = (gpu && vol->compute) ? &*vol->compute : nullptr;
+  flood.hybrid = std::make_unique<cms::HybridWater>([vol](const vec3& p) { return vol->field.sample(p); }, hs, ctx);
+  flood.hybrid->setSolids(vol->solids);
+  std::fprintf(stderr,
+               "[cms] hybrid water v2 active (2.5D SWE + Bounded MLS-MPM, spacing=%.2f m, %s, %s R=%.0f)\n",
+               spacing, ctx ? "GPU" : "CPU", hs.planet ? "planet" : "flat", hs.planetRadius);
+}
+
+LFCmsFlood* lf_cms_flood_create_hybrid(LFCmsVolume* vol, double spacing, int32_t gpu, char* error, size_t capacity) {
+  try {
+    if (!vol || !(spacing > 0)) throw std::invalid_argument("missing voxel volume");
+    if (gpu && !vol->compute) throw std::runtime_error("the volume has no device for its water");
+    auto flood = newFlood(vol);
+    if (!flood) throw std::runtime_error(vol->terrainError.empty() ? "no terrain for the water" : vol->terrainError);
+    makeHybrid(*flood, spacing, gpu != 0);
+    if (gpu && (!flood->hybrid->gpuSwe() || !flood->hybrid->mpm()))
+      throw std::runtime_error("the device does not run both water solvers");
+    return flood.release();
+  } catch (const std::exception& e) {
+    writeError(error, capacity, e.what());
+    return nullptr;
+  }
+}
+
+void lf_cms_flood_set_drawn(LFCmsFlood* flood, int32_t enabled) {
+  if (flood && !flood->busy()) flood->drawn = enabled != 0;
+}
+
+uint64_t lf_cms_flood_drawings(const LFCmsFlood* flood) { return flood ? flood->drawings.load() : 0; }
+
+int32_t lf_cms_flood_wait(LFCmsFlood* flood, double seconds) {
+  if (!flood || !flood->job.valid()) return 1;
+  return flood->job.wait_for(std::chrono::duration<double>(std::max(seconds, 0.0))) == std::future_status::ready;
+}
+
+uint32_t lf_cms_flood_awake_boxes(const LFCmsFlood* flood, const float** out) {
+  if (out) *out = nullptr;
+  if (!flood || flood->busy() || flood->awakeBoxes.empty()) return 0;
+  if (out) *out = flood->awakeBoxes.front().data();
+  return uint32_t(flood->awakeBoxes.size());
+}
+
+LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gpu) {
+  ZoneScopedN("CMS flood create");
+  if (!vol || !(spacing > 0)) return nullptr;
+  auto flood = newFlood(vol);
+  if (!flood) return nullptr;
   const char* hybridEnv = std::getenv("LAVA_FORGE_HYBRID_WATER");
   if (hybridEnv && hybridEnv[0] == '1') {
-    cms::HybridWater::Settings hs;
-    hs.spacing = spacing;
-    hs.mpmDx = float(std::clamp(0.5 * spacing, 0.25, 1.0));
-    // Calm water takes fewer, longer steps; LAVA_FORGE_WATER_LOCAL_STEPS=0
-    // steps it all alike, to compare.
-    const char* localSteps = std::getenv("LAVA_FORGE_WATER_LOCAL_STEPS");
-    hs.localSteps = !(localSteps && localSteps[0] == '0');
-    hs.planet = vol->field.isPlanet();
-    hs.planetRadius = vol->field.planetRadius();
-    const float ext = vol->field.extent();
-    if (hs.planet && hs.planetRadius > 0.0) {
-      // Elevations are metres above datum radius, never +/-extent through the core.
-      hs.scanMinY = std::max(-0.5 * hs.planetRadius, -256.0);
-      hs.scanMaxY = std::max(double(ext) - hs.planetRadius, 256.0);
-    } else {
-      hs.scanMinY = -double(ext);
-      hs.scanMaxY = double(ext);
-    }
-    const cms::ComputeContext* ctx = (use_gpu && vol->compute) ? &*vol->compute : nullptr;
-    flood->hybrid = std::make_unique<cms::HybridWater>(
-        [vol](const vec3& p) { return vol->field.sample(p); }, hs, ctx);
-    flood->hybrid->setSolids(vol->solids);
-    std::fprintf(stderr,
-                 "[cms] hybrid water v2 active (2.5D SWE + Bounded MLS-MPM, spacing=%.2f m, %s, %s R=%.0f)\n",
-                 spacing, ctx ? "GPU" : "CPU", hs.planet ? "planet" : "flat", hs.planetRadius);
+    makeHybrid(*flood, spacing, use_gpu != 0);
     return flood.release();
   }
   cms::VolumeFlow::Settings settings;
@@ -1776,7 +1835,7 @@ static void writeWater(LFCmsWaterAt* out, float surface, float floor, const vec3
 
 int32_t lf_cms_flood_watch(LFCmsFlood* flood, const float* points, uint32_t count) {
   if (!flood || !flood->hybrid) return 0;
-  const bool resting = !flood->busy() && !flood->cold && flood->wet;
+  const bool resting = !flood->job.valid() && !flood->busy() && !flood->cold && flood->wet;
   std::lock_guard lock(flood->viewMutex);
   flood->watched.clear();
   bool reaches = true;
@@ -1871,6 +1930,9 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   } else {
     regions.assign(vol->editLog.begin() + std::min(flood->edits, vol->editLog.size()), vol->editLog.end());
   }
+  // Making the columns of a hybrid flood again would stop the water in them:
+  // round every dam, as those are set after the save is read.
+  if (std::exchange(flood->loaded, false) && flood->hybrid) regions.clear();
   flood->edits = vol->editLog.size();
   flood->wet = true;
   auto pours = std::exchange(flood->pours, {});
@@ -1997,13 +2059,13 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         {
           std::lock_guard lock(flood->viewMutex);
           watched = flood->watched;
-          if (watched.empty()) flood->view = nullptr;
+          if (watched.empty()) flood->nextView.emplace();
         }
         if (!watched.empty()) {
           ZoneScopedN("CMS water view");
           auto view = cms::WaterView::near(hw.swe(), watched);
           std::lock_guard lock(flood->viewMutex);
-          flood->view = std::move(view);
+          flood->nextView = std::move(view);
         }
         if (springs.size() > sceneSprings) {
           auto& r = flood->riverReadings;
@@ -2047,7 +2109,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         const bool still = now.activeSweTiles == 0 && now.mpmParticles == 0 && flood->published &&
                            double(hlslpp::length(focus - flood->publishedFocus)) < 8.0;
         flood->republished = !still;
-        if (!still) {
+        if (!still && flood->drawn) {
+          ++flood->drawings;
           if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED)
             flood->draw = hw.buildDraw(focus, flood->graphicsFamily);
           if (flood->draw) {
@@ -2116,7 +2179,15 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           const auto put = [](float* dst, const vec3& v) {
             dst[0] = float(v.x), dst[1] = float(v.y), dst[2] = float(v.z);
           };
-          const auto islands = hw.swe().islands(debugTiles ? &tiles : nullptr);
+          const auto islands = hw.swe().islands(&tiles);
+          flood->awakeBoxes.clear();
+          for (const auto& td : tiles) {
+            if (td.activity == cms::LayeredFlow::kTileAsleep) continue;
+            vec3 lo = td.corners[0], hi = lo;
+            for (const auto& c : td.corners) lo = hlslpp::min(lo, c), hi = hlslpp::max(hi, c);
+            flood->awakeBoxes.push_back({float(lo.x), float(lo.y), float(lo.z), float(hi.x), float(hi.y), float(hi.z)});
+          }
+          if (!debugTiles) tiles.clear();
           flood->islands.clear();
           for (const auto& is : islands) {
             LFCmsWaterIsland w{};
@@ -2449,6 +2520,11 @@ int32_t lf_cms_flood_poll(LFCmsFlood* flood, char* error, size_t error_capacity)
   if (!flood || !flood->job.valid() || flood->busy()) return 0;
   ZoneScopedN("CMS flood poll");
   flood->job = {};
+  {
+    std::lock_guard lock(flood->viewMutex);
+    if (flood->nextView) flood->view = std::move(*flood->nextView);
+    flood->nextView.reset();
+  }
   if (!flood->failure.empty()) {
     writeError(error, error_capacity, flood->failure.c_str());
     return -1;
@@ -2985,6 +3061,43 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
     if (rebuild) vol->rebuildAll();
     return 0;
   }
+}
+
+struct LFCmsDevice {
+  cms::HeadlessDevice device;
+  std::mutex queue;
+};
+
+LFCmsDevice* lf_cms_device_create(const char* name, char* error, size_t capacity) {
+  auto made = std::unique_ptr<LFCmsDevice>(new LFCmsDevice{cms::HeadlessDevice({.name = name ? name : ""}), {}});
+  if (!made->device.ok()) {
+    writeError(error, capacity, "no Vulkan device with compute");
+    return nullptr;
+  }
+  VkPhysicalDeviceProperties props;
+  vkGetPhysicalDeviceProperties(made->device.context().physical, &props);
+  if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+    writeError(error, capacity, (std::string("only a device in software: ") + props.deviceName).c_str());
+    return nullptr;
+  }
+  return made.release();
+}
+
+void lf_cms_device_destroy(LFCmsDevice* device) { delete device; }
+
+const char* lf_cms_device_name(const LFCmsDevice* device) { return device ? device->device.name().c_str() : ""; }
+
+void lf_cms_use_device(LFCmsVolume* vol, LFCmsDevice* device) {
+  if (!vol || !device) return;
+  vol->finish();
+  vol->compute = device->device.context();
+  vol->compute->queueMutex = &device->queue;
+}
+
+void lf_cms_set_meshed(LFCmsVolume* vol, int32_t enabled) {
+  if (!vol) return;
+  vol->finish();
+  vol->meshed = enabled != 0;
 }
 
 void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu) {

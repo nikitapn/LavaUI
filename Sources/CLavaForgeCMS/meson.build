@@ -2,7 +2,7 @@ gtest_dep = dependency('gtest', required: false)
 gmock_dep = dependency('gmock', required: false)
 vulkan_dep = dependency('vulkan', required: false)
 
-if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
+if vulkan_dep.found()
   zstd_dep = dependency('libzstd')
   xxhash_dep = dependency('libxxhash', version: '>=0.8.0')
   # Root meson.build sets `subproject_dir: 'third-party'` for wlroots.wrap,
@@ -64,6 +64,22 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     '../CLavaVma/vma_impl.cpp',
   ]
 
+  # The Forge runtime (forge/) links it, and the tests and tools here.
+  cms_lib = static_library(
+    'forge_cms', cms_sources,
+    cpp_args: cms_third_party_args,
+    include_directories: cms_inc,
+    dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],
+    override_options: ['optimization=2'],
+  )
+  cms_dep = declare_dependency(
+    link_with: cms_lib,
+    include_directories: include_directories('include'),
+    dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],
+  )
+endif
+
+if vulkan_dep.found() and gtest_dep.found() and gmock_dep.found()
   cms_test_exe = executable(
     'cms_tests',
     [
@@ -97,7 +113,8 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_hybrid_water.cpp',
       'tests/test_pipe_network.cpp',
       'tests/test_collision_mesh.cpp',
-    ] + cms_sources,
+    ],
+    link_with: cms_lib,
     cpp_args: cms_third_party_args + ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, gtest_dep, gmock_dep, dependency('threads')],
@@ -119,7 +136,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
   executable(
     'cms_descent',
     'tests/bench_descent.cpp',
-    objects: cms_test_exe.extract_objects(cms_sources),
+    link_with: cms_lib,
     include_directories: cms_inc,
     cpp_args: cms_third_party_args,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],
@@ -130,13 +147,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
   executable(
     'planet_bake',
     'tools/planet_bake.cpp',
-    objects: cms_test_exe.extract_objects('voxel/cms/planet_asset.cpp', 'voxel/cms/page_cache.cpp',
-                                          'voxel/cms/erosion.cpp', 'voxel/cms/parallel.cpp',
-                                          'voxel/cms/erosion_tile.cpp', 'voxel/cms/erosion_refine.cpp',
-                                          'voxel/cms/gpu_erosion.cpp',
-                                          'voxel/cms/gpu_buffer.cpp',
-                                          '../CLavaVma/vma_impl.cpp',
-                                          'voxel/cms/compute_device.cpp'),
+    link_with: cms_lib,
     include_directories: cms_inc,
     cpp_args: cms_third_party_args,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],

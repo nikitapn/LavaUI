@@ -600,7 +600,8 @@ void HybridWater::advance(u32 ticks) {
   stats_.sleepingSweTiles = ss.sleepingTiles;
   stats_.wetColumns = ss.wetColumns;
   stats_.mpmParticles = mpm_ ? mpm_->stats().activeParticles : 0;
-  stats_.mpmBricks = mpm_ ? mpm_->stats().activeBricks : 0;
+  // Without particles it does not run, and still counts its last run's bricks.
+  stats_.mpmBricks = mpm_ && mpm_->particleCount() > 0 ? mpm_->stats().activeBricks : 0;
   stats_.substeps = totalSubsteps;
   stats_.maxSpeed = std::max(ss.maxSpeed, mpm_ ? double(mpm_->stats().maxSpeed) : 0.0);
   stats_.sweMs = sweMsSum / float(ticks);

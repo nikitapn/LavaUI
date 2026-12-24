@@ -86,6 +86,11 @@ typedef struct LFPull {
 /// not woken by their pull.
 void lf_physics_step(LFPhysics *physics, const LFPull *pulls, uint32_t count, float seconds);
 
+/// The tags of the loose bodies whose boxes touch one, asleep or not. Returns
+/// how many there are, one of several hulls more than once; no more than
+/// `capacity` of them are written.
+uint32_t lf_loose_touching(LFPhysics *physics, const double lo[3], const double hi[3], uint64_t *tags, uint32_t capacity);
+
 typedef struct LFMoved {
   uint64_t tag;
   LFLoose  state;  ///< not awake: it fell asleep in this step
