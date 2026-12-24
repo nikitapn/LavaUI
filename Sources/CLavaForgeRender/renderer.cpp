@@ -216,6 +216,33 @@ int lf_renderer_allocate_target(LFRenderer *r, uint32_t target,
   return 0;
 }
 
+int32_t lf_renderer_allocate_picture(LFRenderer *r, uint32_t picture, uint32_t size,
+                                     char *error, size_t error_capacity) {
+  if (picture >= LF_MAX_PICTURES || size == 0) {
+    say(error, error_capacity, "invalid picture %u", picture);
+    return -1;
+  }
+  RenderTarget &t = r->targets[LF_TARGET_PICTURES + picture];
+  if (t.width == size && !t.buffers.empty()) return t.slot;
+  r->destroyTarget(t);
+  t.picture = true;
+  t.width = t.height = size;
+  bool ok = r->createDepth(t, error, error_capacity);
+  t.buffers.resize(LF_PICTURE_BUFFERS);
+  for (Buffer &b : t.buffers) ok = ok && r->createCommands(t, b, error, error_capacity);
+  if (ok && t.slot < 0) {
+    t.slot = r->textures.addExternalView(t.hdrResolved.view, size, size, error, error_capacity);
+    ok = t.slot >= 0;
+  } else if (ok) {
+    ok = r->textures.updateExternalView(t.slot, t.hdrResolved.view, size, size);
+  }
+  if (!ok) {
+    r->destroyTarget(t);
+    return -1;
+  }
+  return t.slot;
+}
+
 void lf_renderer_release_target(LFRenderer *r, uint32_t target) {
   if (target >= kMaxTargets) return;
   r->destroyTarget(r->targets[target]);
@@ -373,6 +400,8 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   }
   b.submitted = true;
   if (target == 0) LF_FRAME_MARK;
+  // Read on this queue by a later submit, which its barriers order.
+  if (t.picture) return -1;
 
   if (b.done) {
     VkSemaphoreGetFdInfoKHR get{

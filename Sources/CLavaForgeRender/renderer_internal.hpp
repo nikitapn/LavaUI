@@ -93,8 +93,9 @@ constexpr VkImageUsageFlags kColorUsage =
   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 // Descriptor sets: one per buffer, per render target.
 constexpr uint32_t kMaxSets = 8;
-// Simultaneous render targets: 0 = main editor viewport, 1 = camera preview.
-constexpr uint32_t kMaxTargets = 2;
+// Simultaneous render targets: 0 = main editor viewport, 1 = camera preview,
+// then the pictures for the sky.
+constexpr uint32_t kMaxTargets = LF_TARGET_PICTURES + LF_MAX_PICTURES;
 // Metaball volumes alive at once, each with a descriptor set of its own.
 constexpr uint32_t kMaxVolumes = 32;
 // Desired bindless texture table capacity (clamped to device limits).
@@ -149,7 +150,7 @@ struct GpuSky {
   float zenith[64] = {};
   float toward[64] = {};
   float away[64] = {};
-  float bodies[12 * LF_MAX_SKY_BODIES] = {};
+  float bodies[16 * LF_MAX_SKY_BODIES] = {};
 };
 static_assert(sizeof(GpuSky) % 16 == 0 && LF_MAX_SKY_BODIES == 8, "sky_fields.glsl");
 /// All zero, no sky, when it has no radius.
@@ -526,6 +527,11 @@ struct RenderTarget {
 
   std::vector<Buffer> buffers;
   uint32_t width = 0, height = 0;
+
+  /// A picture for the sky: not exported, and its `hdrResolved` is what is
+  /// wanted, in this slot of the texture table. The slot outlives the images.
+  bool picture = false;
+  int32_t slot = -1;
 };
 
 }  // namespace lf
@@ -702,7 +708,11 @@ struct LFRenderer {
   /// post-processing and shadow targets. Recreated on every target resize.
   bool createScene(RenderTarget &t, char *error, size_t cap);
 
+  /// The image a frame is shown from and what draws it; a picture only has
+  /// the latter.
   bool createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap);
+  bool createExport(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap);
+  bool createCommands(RenderTarget &t, Buffer &b, char *error, size_t cap);
 
   /// Copies the rendered RGBA8 pixels of `t` (buffer `b`) to `outRgba`.
   bool readbackTarget(RenderTarget &t, Buffer &b, std::vector<uint8_t> &outRgba,

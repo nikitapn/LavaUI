@@ -92,6 +92,9 @@ final class Engine: @unchecked Sendable {
         var loadFailed = false
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
+    /// Pixels wide each picture of another world is (WorldPictures.swift).
+    private var pictureSizes: [Int: UInt32] = [:]
+    var detailEyes: [Int32: SIMD3<Double>] = [:]
     /// Sendable because a PlanetAsset answers reads from any thread (its
     /// tile cache locks), as generation's workers already rely on.
     private final class Planet: @unchecked Sendable {
@@ -3728,6 +3731,127 @@ final class Engine: @unchecked Sendable {
         return nil
     }
 
+    /// The sea, lakes, rivers and floods of a planet whose place from the eye
+    /// at `eye` is `world`, or a flat volume's flood.
+    private func oceanFrame(for node: SceneNode, world w: Mat4, eye: Vec3, planetRadius: Float, seaLevel: Float?) -> LFOcean {
+        let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
+        var o = LFOcean()
+        copy([w.c3.x, w.c3.y, w.c3.z], into: &o.center)
+        o.radius = (planetRadius + (seaLevel ?? 0)) * scale
+        o.no_sea = seaLevel == nil ? 1 : 0
+        o.flat = planetRadius > 0 ? 0 : 1
+        copy([0.02, 0.085, 0.11], into: &o.color)
+        o.clarity = 1
+        o.sea_level = seaLevel ?? 0
+        o.scale = scale
+        o.gravity = node.voxel?.surfaceGravity ?? VoxelConfig.earthGravity
+        // Rows of the world-to-planet rotation: the world
+        // matrix's columns, unscaled.
+        let axes = [Vec3(w.c0.x, w.c0.y, w.c0.z), Vec3(w.c1.x, w.c1.y, w.c1.z),
+                    Vec3(w.c2.x, w.c2.y, w.c2.z)].map { $0.normalized }
+        copy(axes.flatMap { [$0.x, $0.y, $0.z] }, into: &o.to_local)
+        if let flood = floods[node.id] {
+            o.flood = flood.mesh
+            if flood.grid >= 0 {
+                o.flood_grid = flood.grid
+                o.flood_origin = flood.info.origin
+                o.flood_cells = flood.info.cells
+                o.flood_tiles = flood.info.tiles
+                o.flood_spacing = flood.info.spacing
+            }
+        }
+        if let seaLevel, let map = waterMap(for: node, seaLevel: seaLevel, volume: cmsVolumes[node.id]?.vol) {
+            o.water_map = map.texture
+            o.water_map_cells = map.cells
+            o.water_layers = map.layers
+            o.lakes = map.lakes
+            o.water_progress = map.progress(at: ProcessInfo.processInfo.systemUptime)
+            if o.water_progress < 1 { dirty = true }
+        }
+        // None show from farther than they are drawn.
+        if let seaLevel, let localEye = w.inverse?.transformPoint(eye), localEye.length < planetRadius + 3 * Self.riverReach {
+            let meshes = riverMeshes(for: node, seaLevel: seaLevel, eye: localEye)
+            o.rivers = meshes.rest
+            o.river_waves = meshes.waves
+            o.river_reach = Self.riverReach * scale
+        }
+        o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))
+        return o
+    }
+
+    /// Its chunks to draw. `model` is where one is by its origin: the absolute
+    /// node and chunk translations combined in double before rounding.
+    private func groundInstances(of node: SceneNode, chunks: [CmsMesh], material: UInt32, planetRadius: Float,
+                                 seaLevel: Float?, selected: Bool, model: (Vec3) -> Mat4) -> [LFInstance] {
+        chunks.map { chunk in
+            var instance = LFInstance()
+            copy(model(chunk.origin).floats, into: &instance.model)
+            copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
+            copy([chunk.origin.x, chunk.origin.y, chunk.origin.z], into: &instance.voxel_origin)
+            instance.voxel_planet_radius = planetRadius
+            instance.voxel_airless = node.voxel?.isMoon == true ? 1 : 0
+            if let seaLevel {
+                instance.voxel_ocean = 1
+                instance.voxel_sea_level = seaLevel
+            }
+            instance.mesh = chunk.handle
+            instance.checker = node.checker
+            instance.selected = selected ? 1 : 0
+            instance.emissive = node.emissive
+            instance.metallic = node.metallic
+            instance.roughness = node.roughness
+            instance.material = material
+            return instance
+        }
+    }
+
+    /// Draws a world the camera is not at, as it is from the eye, for the sky
+    /// to show: the same ground, water, light and air as when the camera is
+    /// there. Returns how the sky finds the picture, or nil without one.
+    /// Leaves the renderer with that world's sky, ocean and lights.
+    private func drawPicture(_ index: Int, of view: WorldView, world: Mat4, chunks: [CmsMesh], renderer: OpaquePointer) -> WorldPicture? {
+        let node = view.node
+        guard !chunks.isEmpty, let entry = cmsVolumes[node.id] else { return nil }
+        var error = [CChar](repeating: 0, count: 256)
+        let size = view.pictureSize(was: pictureSizes[index] ?? 0, pixel: pixelAngle)
+        let texture = lf_renderer_allocate_picture(renderer, UInt32(index), size, &error, error.count)
+        guard texture >= 0 else {
+            if pictureSizes[index] != 0 { log("no picture of a world in the sky: \(cText(error))") }
+            pictureSizes[index] = 0
+            return nil
+        }
+        pictureSizes[index] = size
+        let radius = Float(lf_cms_planet_radius(entry.vol)), place = world.relative(to: view.eye)
+        guard let look = skyLook(over: node, world: place, from: view.place) else { return nil }
+        var sky = look.sky
+        sky.only_air = 1
+        sky.sun_shown = look.sunShown
+        lf_renderer_set_sky(renderer, &sky)
+        look.lights.withUnsafeBufferPointer { lf_renderer_set_lights(renderer, $0.baseAddress, UInt32($0.count)) }
+        let seaLevel = node.voxel?.seaLevel
+        if seaLevel != nil || floods[node.id] != nil {
+            var ocean = oceanFrame(for: node, world: place, eye: .zero, planetRadius: radius, seaLevel: seaLevel)
+            lf_renderer_set_ocean(renderer, &ocean)
+        } else {
+            lf_renderer_set_ocean(renderer, nil)
+        }
+        // What is built on it is where the scene has it, as its ground is.
+        lf_renderer_set_frame_origin(renderer, [view.eye.x, view.eye.y, view.eye.z])
+        var cam = LFCamera()
+        copy(view.projection.floats, into: &cam.view_proj)
+        copy([0, 0, 0, 0], into: &cam.clear)
+        copy([0, 0, 0, 1], into: &cam.eye)
+        let material = textures.materialHandle(for: node, renderer: renderer, overrides: scripts.textures.overrides(for: node.id))
+        let ground = groundInstances(of: node, chunks: chunks, material: material, planetRadius: radius,
+                                     seaLevel: seaLevel ?? (floods[node.id] == nil ? nil : 0), selected: false) {
+            world.relative(to: view.eye, localOrigin: $0)
+        }
+        let buffer = UInt32(frameNumber % UInt64(LF_PICTURE_BUFFERS))
+        guard lf_renderer_draw_target(renderer, LF_TARGET_PICTURES + UInt32(index), buffer, &cam, ground, UInt32(ground.count),
+                                      nil, 0, 0, nil, 0, 0, nil, 0) != -2 else { return nil }
+        return WorldPicture(texture: UInt32(texture) + 1, right: view.right, half: view.half)
+    }
+
     private func draw(_ renderer: OpaquePointer, into index: UInt32) {
         let aspect = Float(width) / Float(max(height, 1))
         let relative = hasPlanet
@@ -3747,8 +3871,8 @@ final class Engine: @unchecked Sendable {
         }
 
         let eye = relative ? Vec3.zero : camera.eye
-        let skyLights = drawnSky(renderWorlds: renderWorlds)
-        if skyLights == nil { lf_renderer_set_sky(renderer, nil) }
+        var look = skyLook(renderWorlds: renderWorlds)
+        let skyLights = look?.lights
         let ambientScale: Float = studioLight || skyLights != nil ? 1.0 : 0.04
         copy([eye.x, eye.y, eye.z, ambientScale], into: &cam.eye)
 
@@ -3774,6 +3898,8 @@ final class Engine: @unchecked Sendable {
         // the sky are drawn as that and not where the scene has them.
         let skyOver = skyLights == nil ? nil : skyHost?.id
         let here = skyOver ?? world(at: camera.preciseEye, volumeFrames())?.volume.id
+        let views = skyOver == nil ? [:] : worldViews(worlds: worlds)
+        var elsewhere: [(view: WorldView, world: Mat4, chunks: [CmsMesh])] = []
         for (i, node) in scene.nodes.enumerated() {
             let world = renderWorlds[i]
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
@@ -3863,7 +3989,8 @@ final class Engine: @unchecked Sendable {
                 }
                 if let entry = cmsVolumes[node.id], entry.viewLod, entry.uniformLevel < 0,
                    let inv = world.inverse {
-                    let localEye = inv.transformPoint(eye)
+                    // Another world is seen from where the camera is in its sky.
+                    let localEye = views[node.id].map { detailEye(for: node.id, at: $0) } ?? inv.transformPoint(eye)
                     let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
                     // Mesh the next view while staging the published one.
                     // The worker cannot replace those buffers until we poll,
@@ -3873,6 +4000,7 @@ final class Engine: @unchecked Sendable {
                                                 entry.lodFocal(focalPx, eye: localEye), entry.pixelError)
                     }
                 }
+                if let view = views[node.id] { elsewhere.append((view, worlds[i], chunkHandles)) }
                 guard !chunkHandles.isEmpty, !isElsewhere(node.id, from: skyOver) else { continue }
                 let matHandle = textures.materialHandle(for: node, renderer: renderer,
                                                    overrides: scripts.textures.overrides(for: node.id))
@@ -3885,77 +4013,15 @@ final class Engine: @unchecked Sendable {
                 // up is the frame's +y (LFOcean.flat).
                 let seaLevel = planetRadius > 0 ? node.voxel?.seaLevel : nil
                 if ocean == nil, planetRadius <= 0 || here == nil || node.id == here, (planetRadius > 0 && seaLevel != nil) || floods[node.id] != nil {
-                    let w = renderWorlds[i]
-                    let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
-                    var o = LFOcean()
-                    copy([w.c3.x, w.c3.y, w.c3.z], into: &o.center)
-                    o.radius = (planetRadius + (seaLevel ?? 0)) * scale
-                    o.no_sea = seaLevel == nil ? 1 : 0
-                    o.flat = planetRadius > 0 ? 0 : 1
-                    copy([0.02, 0.085, 0.11], into: &o.color)
-                    o.clarity = 1
-                    o.sea_level = seaLevel ?? 0
-                    o.scale = scale
-                    o.gravity = node.voxel?.surfaceGravity ?? VoxelConfig.earthGravity
-                    // Rows of the world-to-planet rotation: the world
-                    // matrix's columns, unscaled.
-                    let axes = [Vec3(w.c0.x, w.c0.y, w.c0.z), Vec3(w.c1.x, w.c1.y, w.c1.z),
-                                Vec3(w.c2.x, w.c2.y, w.c2.z)].map { $0.normalized }
-                    copy(axes.flatMap { [$0.x, $0.y, $0.z] }, into: &o.to_local)
-                    if let flood = floods[node.id] {
-                        o.flood = flood.mesh
-                        if flood.grid >= 0 {
-                            o.flood_grid = flood.grid
-                            o.flood_origin = flood.info.origin
-                            o.flood_cells = flood.info.cells
-                            o.flood_tiles = flood.info.tiles
-                            o.flood_spacing = flood.info.spacing
-                        }
-                    }
-                    if let seaLevel, let map = waterMap(for: node, seaLevel: seaLevel, volume: cmsVolumes[node.id]?.vol) {
-                        o.water_map = map.texture
-                        o.water_map_cells = map.cells
-                        o.water_layers = map.layers
-                        o.lakes = map.lakes
-                        o.water_progress = map.progress(at: ProcessInfo.processInfo.systemUptime)
-                        if o.water_progress < 1 { dirty = true }
-                    }
-                    if let seaLevel, let localEye = w.inverse?.transformPoint(eye) {
-                        let meshes = riverMeshes(for: node, seaLevel: seaLevel, eye: localEye)
-                        o.rivers = meshes.rest
-                        o.river_waves = meshes.waves
-                        o.river_reach = Self.riverReach * scale
-                    }
-                    o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))
-                    ocean = o
+                    ocean = oceanFrame(for: node, world: world, eye: eye, planetRadius: planetRadius, seaLevel: seaLevel)
                     oceanNode = node.id
                 }
-                for chunk in chunkHandles {
-                    var instance = LFInstance()
-                    // Combine the absolute node and chunk translations in
-                    // double before rounding the final, eye-relative model.
-                    let model = relative ? worlds[i].relative(to: origin, localOrigin: chunk.origin)
-                                         : world * Mat4.translation(chunk.origin)
-                    copy(model.floats, into: &instance.model)
-                    copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
-                    copy([chunk.origin.x, chunk.origin.y, chunk.origin.z], into: &instance.voxel_origin)
-                    instance.voxel_planet_radius = planetRadius
-                    instance.voxel_airless = node.voxel?.isMoon == true ? 1 : 0
+                instances += groundInstances(
+                    of: node, chunks: chunkHandles, material: matHandle, planetRadius: planetRadius,
                     // The planet whose frame the ocean carries, sea or not:
                     // its ground can stand in volumetric water.
-                    if seaLevel != nil || oceanNode == node.id {
-                        instance.voxel_ocean = 1
-                        instance.voxel_sea_level = seaLevel ?? 0
-                    }
-                    instance.mesh = chunk.handle
-                    instance.checker = node.checker
-                    instance.selected = lit.contains(node.id) ? 1 : 0
-                    instance.emissive = node.emissive
-                    instance.metallic = node.metallic
-                    instance.roughness = node.roughness
-                    instance.material = matHandle
-                    instances.append(instance)
-                }
+                    seaLevel: seaLevel ?? (oceanNode == node.id ? 0 : nil), selected: lit.contains(node.id)
+                ) { relative ? worlds[i].relative(to: origin, localOrigin: $0) : world * Mat4.translation($0) }
                 continue
             }
             guard node.mesh >= 0, let handle = meshHandles[node.mesh] else { continue }
@@ -3979,6 +4045,17 @@ final class Engine: @unchecked Sendable {
             instances.append(instance)
         }
         traceZone("Engine: sync parts") { syncParts(renderer) }
+        // The widest have pictures of their own; the rest are painted.
+        let shown = elsewhere.filter { previewCamera >= 0 || $0.view.isSeen(by: camera, aspect: aspect) }
+            .sorted { $0.view.half > $1.view.half }.prefix(Int(LF_MAX_PICTURES))
+        for (k, other) in shown.enumerated() {
+            traceZone("Engine: picture of a world") {
+                if let picture = drawPicture(k, of: other.view, world: other.world, chunks: other.chunks, renderer: renderer) {
+                    look?.show(picture, of: other.view.body)
+                }
+            }
+        }
+        if var sky = look?.sky { lf_renderer_set_sky(renderer, &sky) } else { lf_renderer_set_sky(renderer, nil) }
         lf_renderer_set_frame_origin(renderer, [origin.x, origin.y, origin.z])
         appendConstructInstances(relative: relative, origin: origin, into: &instances)
         appendWalker(eye: origin, into: &instances)

@@ -22,7 +22,8 @@ extension Engine {
     /// The planet the sky is over: the one the camera is at.
     var skyHost: SceneNode? {
         if let id = camera.world, skyBody(of: id) != nil { return scene[id] }
-        if let near = nearestPlanet(), skyBody(of: near.node.id) != nil { return near.node }
+        // After a jump: what it looks at, from however far.
+        if let near = nearestPlanet(to: camera.preciseTarget), skyBody(of: near.node.id) != nil { return near.node }
         return skyHome
     }
 
@@ -49,12 +50,13 @@ extension Engine {
     /// jumps in view: both skies are the same one.
     func followCamera() {
         guard let sky = scene.sky, !studioLight else {
-            // Without a sky the worlds are where the scene has them.
-            if let near = nearestPlanet(), near.radii < 3 { camera.world = near.node.id }
+            // Without a sky the worlds are where the scene has them. Only close
+            // to one, or Studio light on and off would move a camera far out.
+            if let near = nearestPlanet(), near.radii < 1.5 { camera.world = near.node.id }
             return
         }
         if camera.world.flatMap(skyBody(of:)) == nil {
-            camera.world = nearestPlanet().flatMap { skyBody(of: $0.node.id) == nil ? nil : $0.node.id }
+            camera.world = nearestPlanet(to: camera.preciseTarget).flatMap { skyBody(of: $0.node.id) == nil ? nil : $0.node.id }
         }
         guard walk == nil, let host = skyHost, let from = skyBody(of: host.id), let world = worldMatrix(of: host.id) else { return }
         let eye = skyPlace(host)
@@ -134,7 +136,7 @@ extension Engine {
     }
 
     /// Metres, also before its ground is there.
-    private func planetRadius(_ node: SceneNode) -> Double {
+    func planetRadius(_ node: SceneNode) -> Double {
         let made = cmsVolumes[node.id].map { Double(lf_cms_planet_radius($0.vol)) } ?? 0
         return made > 0 ? made : node.voxel?.seedRadius ?? 0
     }
@@ -150,7 +152,7 @@ extension Engine {
 
     /// The camera, in that planet's own space; its radius on +x until there
     /// is a camera near it.
-    private func skyPlace(_ host: SceneNode) -> SIMD3<Double> {
+    func skyPlace(_ host: SceneNode) -> SIMD3<Double> {
         guard let world = worldMatrix(of: host.id) else { return SIMD3(1, 0, 0) }
         let to = camera.preciseEye - SIMD3<Double>(Vec3(world.c3.x, world.c3.y, world.c3.z))
         func along(_ c: Vec4) -> Double {
@@ -229,14 +231,24 @@ extension Engine {
         dirty = true
     }
 
-    /// Tells the renderer what is in the sky, and returns the lights of it: the
-    /// sun, then the moon that shines most. Nil when there is no sky to draw.
-    func drawnSky(renderWorlds: [Mat4]) -> [LFLight]? {
-        guard !studioLight, let sky = scene.sky, let host = skyHost, let i = scene.index(of: host.id) else { return nil }
+    /// The sky where the camera is. Nil when there is none to draw.
+    func skyLook(renderWorlds: [Mat4]) -> SkyLook? {
+        guard !studioLight, let host = skyHost, let i = scene.index(of: host.id) else { return nil }
+        return skyLook(over: host, world: renderWorlds[i], from: skyPlace(host))
+    }
+
+    /// The sky over a planet that is at `world` from the eye, itself at `place`
+    /// in the planet's own space, and the lights of it: the sun, then the moon
+    /// that shines most.
+    func skyLook(over host: SceneNode, world w: Mat4, from place: SIMD3<Double>) -> SkyLook? {
+        guard let sky = scene.sky else { return nil }
         let radius = cmsVolumes[host.id].map { Float(lf_cms_planet_radius($0.vol)) } ?? 0
         guard radius > 0 else { return nil }
-        let state = sky.state(at: skyTime, from: skyPlace(host), on: skyBody(of: host.id))
-        let w = renderWorlds[i]
+        let state = sky.state(at: skyTime, from: place, on: skyBody(of: host.id))
+        // What shines on the planet is what does at its ground, also when that
+        // is seen from halfway to its moon.
+        let away = (place * place).sum().squareRoot(), low = 1.1 * Double(radius)
+        let there = away > low ? sky.state(at: skyTime, from: place * (low / away), on: skyBody(of: host.id)) : state
         let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
         let axes = [w.c0, w.c1, w.c2].map { SIMD3<Double>(Vec3($0.x, $0.y, $0.z).normalized) }
         func toWorld(_ v: SIMD3<Double>) -> [Float] {
@@ -272,7 +284,6 @@ extension Engine {
                 bodies[k] = b
             }
         }
-        lf_renderer_set_sky(renderer, &out)
 
         func light(from direction: SIMD3<Double>, color: [Float], intensity: Float, radius: Float) -> LFLight {
             var l = LFLight()
@@ -287,10 +298,10 @@ extension Engine {
             l.radius = radius
             return l
         }
-        var lights = [light(from: state.sun.direction, color: sky.bodies[0].color,
-                            intensity: lf_sky_sun_strength() * Float(state.sunShown), radius: 0.02)]
+        var lights = [light(from: there.sun.direction, color: sky.bodies[0].color,
+                            intensity: lf_sky_sun_strength() * Float(there.sunShown), radius: 0.02)]
         // Moonlight, far stronger than it is, as nights here are to be played in.
-        let moon = state.others.map { s -> (SkySystem.Seen, Float) in
+        let moon = there.others.map { s -> (SkySystem.Seen, Float) in
             let c = sky.bodies[s.body].color
             let size = min(s.angularRadius / 0.019, 2)
             let shines = pow(s.phase, 1.5) * s.sunlight * size * size
@@ -301,6 +312,6 @@ extension Engine {
             lights.append(light(from: s.direction, color: [0.8 * c[0] / most, 0.9 * c[1] / most, 1.1 * c[2] / most],
                                 intensity: strength, radius: 0.03))
         }
-        return lights
+        return SkyLook(sky: out, lights: lights, sunShown: Float(there.sunShown), bodies: seen.map(\.body))
     }
 }

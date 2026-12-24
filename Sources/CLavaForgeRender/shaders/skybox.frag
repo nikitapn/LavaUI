@@ -16,6 +16,10 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
   vec3 dir = normalize(vDir);
+  if (skyAir.z < 0.0) {
+    outColor = skyAirOnly(pc.eye.xyz - skyFrame.xyz, dir);
+    return;
+  }
   vec3 col = skyOn() ? skySeen(pc.eye.xyz - skyFrame.xyz, dir) : textureLod(skyboxCube, dir, 0.0).rgb;
   outColor = vec4(hdrEncode(col), 1.0);
 }

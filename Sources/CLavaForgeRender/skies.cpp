@@ -89,18 +89,20 @@ void fillSky(GpuSky &out, const LFSky &sky) {
   out.sun[3] = std::max(sky.sun_angular_radius, 1e-4f);
   out.color[3] = std::clamp(sky.sun_shown, 0.0f, 1.0f);
   const uint32_t count = std::min<uint32_t>(sky.body_count, LF_MAX_SKY_BODIES);
-  out.air[2] = float(count);
+  out.air[2] = sky.only_air ? -1.0f : float(count);
   for (uint32_t i = 0; i < count; ++i) {
     const LFSkyBody &b = sky.bodies[i];
-    float *at = out.bodies + 12 * i;
+    float *at = out.bodies + 16 * i;
     for (int k = 0; k < 3; ++k) {
+      at[12 + k] = b.right[k];
       at[k] = b.direction[k];
       at[4 + k] = b.color[k];
       at[8 + k] = b.towards_sun[k];
     }
     at[3] = b.angular_radius;
     at[7] = b.sunlight;
-    at[11] = b.living ? 1.0f : 0.0f;
+    at[11] = b.picture ? 1.0f + float(b.picture) : b.living ? 1.0f : 0.0f;
+    at[15] = b.picture_half;
   }
   // The tables only depend on the air, whose height is a share of the radius,
   // and the sun's colour.

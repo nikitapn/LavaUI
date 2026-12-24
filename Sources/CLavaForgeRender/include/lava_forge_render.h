@@ -266,6 +266,19 @@ int lf_renderer_allocate_target(LFRenderer *renderer, uint32_t target,
 /// a camera preview window).
 void lf_renderer_release_target(LFRenderer *renderer, uint32_t target);
 
+/// Render targets from this one on are pictures, up to LF_MAX_PICTURES:
+/// square, never exported, read by the sky of the frames after them.
+#define LF_TARGET_PICTURES 2u
+#define LF_MAX_PICTURES 3u
+#define LF_PICTURE_BUFFERS 3u
+
+/// Makes picture `picture` `size` pixels wide, unless it is, and returns its
+/// texture, or -1. Draw it with lf_renderer_draw_target and a clear alpha of
+/// 0, into buffers 0 to LF_PICTURE_BUFFERS - 1 in turn. Another size waits
+/// for the GPU.
+int32_t lf_renderer_allocate_picture(LFRenderer *renderer, uint32_t picture, uint32_t size,
+                                     char *error, size_t error_capacity);
+
 /// Convenience wrapper for `lf_renderer_allocate_target` on target 0.
 int lf_renderer_allocate(LFRenderer *renderer, uint32_t width, uint32_t height,
                          uint32_t count, LFBufferInfo *out,
@@ -508,6 +521,13 @@ typedef struct {
   float towards_sun[3];
   /// Non-zero for one with air, seas and clouds.
   uint32_t living;
+  /// A picture of it to show instead (lf_renderer_allocate_picture), drawn
+  /// from the eye with the body's direction ahead: 1 and its texture, or 0
+  /// for none. Then `right` is the picture's right, at right angles to
+  /// `direction`, and `picture_half` the tangent of half its field of view.
+  uint32_t picture;
+  float right[3];
+  float picture_half;
 } LFSkyBody;
 
 /// A planet's air and what is beyond it. It is drawn behind everything and
@@ -528,6 +548,9 @@ typedef struct {
   float sun_shown;
   /// Rows of the turn from the world's axes to those the stars stand still in.
   float to_system[9];
+  /// Non-zero for the sky of a picture: only the air is drawn, and what is
+  /// behind it is left to show through.
+  uint32_t only_air;
   /// Farthest first.
   uint32_t body_count;
   LFSkyBody bodies[LF_MAX_SKY_BODIES];

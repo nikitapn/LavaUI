@@ -182,6 +182,51 @@ vec3 skyStars(vec3 s, float pixel) {
   return col;
 }
 
+// A world in the sky as it is, from the picture drawn of it (skyAirOnly), and
+// how much of what is behind it hides. A small one is drawn larger than it
+// shows, its ground being finer than a pixel, and averaged here.
+vec4 skyPictured(vec3 d, vec4 ahead4, vec4 side, int picture, float pixel) {
+  vec3 ahead = ahead4.xyz;
+  float z = dot(d, ahead);
+  if (z <= 0.0) return vec4(0.0);
+  vec2 at = vec2(dot(d, side.xyz), -dot(d, cross(side.xyz, ahead))) / (z * side.w);
+  if (max(abs(at.x), abs(at.y)) >= 1.0) return vec4(0.0);
+  float across = 0.5 * pixel / side.w; // a pixel, of the picture's width
+  int taps = clamp(int(ceil(0.5 * across * float(textureSize(textures[nonuniformEXT(picture)], 0).x))), 1, 4);
+  vec4 c = vec4(0.0);
+  for (int y = 0; y < taps; ++y)
+    for (int x = 0; x < taps; ++x)
+      c += textureLod(textures[nonuniformEXT(picture)],
+                      0.5 + 0.5 * at + ((vec2(x, y) + 0.5) / float(taps) - 0.5) * across, 0.0);
+  c /= float(taps * taps);
+  if (c.a < 0.002) return vec4(0.0);
+  // A moon high up is brighter than its dust is by day: an eye adapts to it.
+  float gain = mix(2.0, 1.0, smoothstep(0.018, 0.040, ahead4.w));
+  return vec4(hdrDecode(c.rgb / c.a) * gain, min(c.a, 1.0));
+}
+
+// The planet itself, where its ground is not drawn: far off the edge of what
+// is, or from under it. False where there is only sky.
+bool skyGround(vec3 p, vec3 d, inout vec3 far) {
+  float r0 = length(p), b = dot(p, d);
+  float low = r0 * r0 - b * b;
+  if (b >= 0.0 || low >= skyFrame.w * skyFrame.w) return false;
+  vec3 n = normalize(p + d * max(-b - sqrt(skyFrame.w * skyFrame.w - low), 0.0));
+  far = skyEnvironment(n * skyFrame.w, -n, 1.0);
+  return true;
+}
+
+// For a picture: the planet's air with nothing behind it, encoded and
+// premultiplied by how much of that it hides.
+vec4 skyAirOnly(vec3 p, vec3 d) {
+  vec3 through, far = vec3(0.0);
+  vec3 air = airAlong(p, d, 1e30, through);
+  bool ground = skyGround(p, d, far);
+  vec3 col = air + far * through + kNightGlow * 0.05 * (1.0 - through);
+  float hides = ground ? 1.0 : 1.0 - dot(through, vec3(1.0 / 3.0));
+  return hides > 1e-4 ? vec4(hdrEncode(col / hides) * hides, hides) : vec4(0.0);
+}
+
 // Everything in the direction `d` seen from `p`.
 vec3 skySeen(vec3 p, vec3 d) {
   float pixel = max(length(dFdx(d)), length(dFdy(d)));
@@ -201,7 +246,12 @@ vec3 skySeen(vec3 p, vec3 d) {
 
   int count = min(int(skyAir.z + 0.5), 8);
   for (int i = 0; i < count; ++i) {
-    vec4 at = skyBodies[3 * i], light = skyBodies[3 * i + 1], sun = skyBodies[3 * i + 2];
+    vec4 at = skyBodies[4 * i], light = skyBodies[4 * i + 1], sun = skyBodies[4 * i + 2];
+    if (sun.w > 1.5) {
+      vec4 there = skyPictured(d, at, skyBodies[4 * i + 3], int(sun.w + 0.5) - 2, pixel);
+      far = mix(far, there.rgb, there.a);
+      continue;
+    }
     // Never narrower than a pixel, only fainter.
     float size = max(at.w, 0.75 * pixel);
     float angle = 2.0 * asin(min(0.5 * length(d - at.xyz), 1.0));
@@ -238,14 +288,7 @@ vec3 skySeen(vec3 p, vec3 d) {
     }
     far = mix(far, col, cover);
   }
-  // The planet itself, where its ground is not drawn: far off the edge of
-  // what is, or from under it.
-  float r0 = length(p), b = dot(p, d);
-  float low = r0 * r0 - b * b;
-  if (b < 0.0 && low < skyFrame.w * skyFrame.w) {
-    vec3 n = normalize(p + d * max(-b - sqrt(skyFrame.w * skyFrame.w - low), 0.0));
-    far = skyEnvironment(n * skyFrame.w, -n, 1.0);
-  }
+  skyGround(p, d, far);
   // The glow is the air's, so none of it is out in space.
   return air + far * through + kNightGlow * 0.05 * (1.0 - through);
 }

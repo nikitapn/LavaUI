@@ -155,7 +155,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     }
   }
   gpu.writeSampler(t.sceneSet, 0, sampler, t.scene.view);
-  if (!post.createTarget(t.post, t.width, t.height, t.hdrResolved.view, error, cap)) {
+  if (!t.picture && !post.createTarget(t.post, t.width, t.height, t.hdrResolved.view, error, cap)) {
     return false;
   }
   if (shadows.built()) {
@@ -163,7 +163,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     for (Buffer &b : t.buffers) shadows.bindScene(t.shadow, b.set);
   }
 
-  if (exportViaCopy) {
+  if (exportViaCopy && !t.picture) {
     VkImageCreateInfo compImgInfo = info;
     compImgInfo.format = kColorFormat;
     compImgInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -186,6 +186,10 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
 }
 
 bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
+  return createExport(t, b, out, error, cap) && createCommands(t, b, error, cap);
+}
+
+bool LFRenderer::createExport(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
   // When exporting a linear dma-buf cross-GPU (e.g. NVIDIA -> AMD RADV),
   // NVIDIA aligns linear rowPitch to 128 bytes while AMD RADV requires
   // 256-byte alignment. Passing an explicit 256-byte aligned rowPitch lets
@@ -320,7 +324,10 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
       return false;
     }
   }
+  return true;
+}
 
+bool LFRenderer::createCommands(RenderTarget &t, Buffer &b, char *error, size_t cap) {
   VkCommandBufferAllocateInfo cmdInfo{
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
     .commandPool = gpu.pool,
@@ -371,7 +378,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   };
   vkUpdateDescriptorSets(gpu.device, 2, bufferWrites, 0, nullptr);
   shadows.bindScene(t.shadow, b.set);
-  if (gpu.canExportFence) {
+  if (gpu.canExportFence && !t.picture) {
     VkExportSemaphoreCreateInfo exportable{
       .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
       .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,

@@ -42,6 +42,14 @@ gravity.
   is nearer by a fifth, `followCamera` carries it over into that one's space,
   with the same view of the same sky. So one can fly from a moon home. Setting
   `target`, as framing does, is a jump: the planet nearest there takes it.
+- **The scene's other worlds are seen as they are.** Each of the three widest in
+  view is drawn first into a picture of its own (`WorldPictures.swift`,
+  `lf_renderer_allocate_picture`), from where the camera is in that world's
+  space, by the same shaders and with its own light, sea and air. The sky shows
+  the picture where the world is (`skyPictured`), behind the air here. So being
+  carried over changes nothing in view. Its detail is chosen for that distance
+  (`detailEye`). A small one is drawn larger and averaged, and is shown up to
+  twice as bright, which has worn off by the time one is carried over.
 - **What is selected on another world** has no arrows, for it is not where the
   scene has it. A ring marks its world in the sky.
 - **The sky from a moon** is `SkySystem.state(at:from:on:)`. A moon always turns
@@ -70,7 +78,7 @@ gravity.
   them as the sky's: the air colours them and they set. They come first in the
   list, as only the first few lights have denoised shadows.
 - **Nights** are far brighter than real ones, both starlight (`kNightGlow`) and
-  moonlight (`drawnSky`), so that there is something to see by.
+  moonlight (`skyLook`), so that there is something to see by.
 
 Studio light replaces the sky, which is handy for building at night: the
 viewport's shading menu has both, Studio and Sky.
@@ -83,9 +91,7 @@ viewport's shading menu has both, Studio and Sky.
 - Without ray tracing the sun and moon cast no shadows.
 - Only the camera travels between worlds yet. Crates and walkers stay. That
   comes with ships.
-- From another world home is a picture of a planet with seas and clouds, not its
-  own land, and it does not show its turning. It changes to the real one as the
-  camera is carried over.
+- No world has clouds. Only the painted planets that are no place in the scene do.
 - Moons raise no tides, and the turning of the planet is not felt.
 
 ## Trying it
