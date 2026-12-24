@@ -4,11 +4,23 @@
 
 namespace forge {
 
+namespace {
+/// How far, m, the eye goes before water at rest is made to look at again.
+constexpr double kSeenFrom = 40;
+}  // namespace
+
 std::shared_ptr<Compute> Compute::open(const std::string& name, std::string& error) {
   char why[256]{};
   LFCmsDevice* device = lf_cms_device_create(name.empty() ? nullptr : name.c_str(), why, sizeof why);
   if (!device) error = why;
   return device ? std::shared_ptr<Compute>(new Compute(device)) : nullptr;
+}
+std::shared_ptr<Compute> Compute::borrow(const Borrowed& from) {
+  std::shared_ptr<Compute> shared(new Compute(lf_cms_device_borrow(from.physicalDevice, from.device, from.queue, from.queueFamily,
+                                                                   from.queueMutex, from.allocator, from.name.c_str())));
+  shared->drawn_ = true;
+  shared->graphics_ = from.graphicsFamily;
+  return shared;
 }
 Compute::~Compute() { lf_cms_device_destroy(device_); }
 std::string Compute::name() const { return lf_cms_device_name(device_); }
@@ -24,20 +36,40 @@ std::unique_ptr<Water> Water::make(Ground& ground, std::shared_ptr<Compute> comp
     error = why;
     return nullptr;
   }
-  lf_cms_flood_set_drawn(water->flood_, 0);
+  lf_cms_flood_set_drawn(water->flood_, water->drawn());
+  if (water->drawn()) lf_cms_flood_bind_graphics(water->flood_, water->compute_->graphicsFamily());
   lf_cms_flood_set_gravity(water->flood_, gravity);
   lf_cms_flood_set_lifetime(water->flood_, settings.filmSeconds);
   lf_cms_flood_set_aging(water->flood_, settings.filmSeconds > 0);
   water->report_.onGpu = gpu;
   if (settings.sea && ground.planet()) {
-    water->lakes_ = Lakes::make(ground, *settings.sea, error);
+    water->lakes_ = Lakes::make(ground, *settings.sea, water->drawn(), error);
     if (!water->lakes_) return nullptr;
     lf_cms_flood_set_water(water->flood_, water->lakes_->levels());
   }
   return water;
 }
 
+void Water::show() {
+  if (!lf_cms_flood_republished(flood_)) return;
+  auto look = std::make_unique<FloodLook>();
+  look->indirect = lf_cms_flood_take_draw(flood_, &look->draw) != 0;
+  if (look->indirect) {
+    look->grid = look->draw.grid;
+  } else {
+    const LFCmsVertex* vertices = nullptr;
+    const uint32_t* indices = nullptr;
+    uint32_t count = 0, corners = 0;
+    lf_cms_flood_mesh(flood_, &vertices, &count, &indices, &corners);
+    if (corners) look->vertices.assign(vertices, vertices + count), look->indices.assign(indices, indices + corners);
+    if (const uint8_t* texels = lf_cms_flood_grid(flood_, &look->grid))
+      look->texels.assign(texels, texels + size_t(look->grid.width) * look->grid.height * 4);
+  }
+  look_ = std::move(look);
+}
+
 Water::~Water() {
+  look_.reset();
   lf_cms_flood_destroy(flood_);
   lakes_.reset();
 }
@@ -85,6 +117,7 @@ Water::Turn Water::collect(std::string& failure) {
   }
   if (!still_) ++report_.steps;
   read();
+  if (drawn()) show();
   return Turn::Taken;
 }
 
@@ -95,6 +128,8 @@ void Water::read() {
   report_.error = st.error;
   report_.exchanged = st.exchanged;
   report_.drawings = lf_cms_flood_drawings(flood_);
+  report_.bricks = st.bricks, report_.wetCells = st.liquid;
+  report_.fastest = float(st.max_speed), report_.took = st.seconds;
 
   turbines_.clear();
   std::vector<LFCmsTurbine> found(lf_cms_flood_turbines(flood_, nullptr, 0));
@@ -164,6 +199,7 @@ void Water::launch(bool still) {
     switch (lakes_->turn(report_.steps, settings_.late == LateWater::Wait, settings_.giveUpSeconds, failure)) {
       case Lakes::Turn::New:
         lf_cms_flood_set_water(flood_, lakes_->levels());
+        ++lakesAt_;
         // From its own trades alone, a flood at rest has nothing to do.
         if (lakes_->groundChanged()) disturbed();
         break;
@@ -176,20 +212,35 @@ void Water::launch(bool still) {
     const uint32_t now = lf_cms_rivers_run(lakes_->rivers(), flood_);
     live_ = now & LF_CMS_RIVERS_LIVE;
     steady_ = now & LF_CMS_RIVERS_STEADY;
+    riversAt_ += ((waves | now) & LF_CMS_RIVERS_REDRAW) != 0;
+    wavesAt_ += (waves & LF_CMS_RIVERS_WAVES) != 0;
     if (waves & LF_CMS_RIVERS_WAKE) steady_ = false;
     if (now & LF_CMS_RIVERS_REDRAW) resting_ = false;
     else if (live_) resting_ = steady_ && !fed_;
   }
+  // At rest it is still drawn finer near the eye.
+  if (drawn() && length(eye_ - seenFrom_) > kSeenFrom) unseen_ = true;
   still_ = still || resting_;
   if (still_ && !still && !unseen_) {
     ++report_.steps;  // its time goes on
     return;
   }
-  const int32_t sent = lf_cms_flood_step(flood_, still_ ? 0 : 1, 0, 0, 0);
+  const int32_t sent = lf_cms_flood_step(flood_, still_ ? 0 : 1, float(eye_.x), float(eye_.y), float(eye_.z));
+  if (sent >= 0) seenFrom_ = eye_;
   out_ = sent == 1;
   if (sent == 0) resting_ = true;  // it was never wet
   if (!still && (still_ || sent == 0)) ++report_.steps;
   since_ = std::chrono::steady_clock::now();
+}
+
+WaterLook Water::look() {
+  if (!drawn()) return {};
+  WaterLook look{.flood = &look_};
+  if (lakes_) {
+    look.lakes = lakes_->levels(), look.lakesAt = lakesAt_;
+    look.rivers = lakes_->rivers(), look.riversAt = riversAt_, look.wavesAt = wavesAt_;
+  }
+  return look;
 }
 
 std::optional<Water::At> Water::at(DVec3 p) const {
@@ -209,6 +260,10 @@ std::optional<Water::At> Water::at(DVec3 p) const {
 bool Water::knows(DVec3 p) const {
   const float at[3] = {float(p.x), float(p.y), float(p.z)};
   return lf_cms_flood_water_at(flood_, at, nullptr) >= 0;
+}
+
+void Water::await() const {
+  if (out_) lf_cms_flood_wait(flood_, settings_.giveUpSeconds);
 }
 
 bool Water::out() const { return out_ || !lf_cms_flood_wait(flood_, 0); }

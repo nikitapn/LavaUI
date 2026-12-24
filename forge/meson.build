@@ -1,5 +1,6 @@
 # LavaForge's runtime in C++: the model everybody shares and the simulation
-# (docs/forge-cpp-rewrite.md). Nothing here draws, opens a window or needs Swift.
+# (docs/forge-cpp-rewrite.md), what shows it, and the engine LavaForge starts.
+# Nothing here needs Swift.
 forge_root = meson.project_source_root()
 
 # Box3D, as SwiftPM's CBox3D: C17, for large worlds. Meson takes no files from
@@ -83,6 +84,66 @@ forge_simulation_lib = static_library(
   override_options: ['warning_level=3'],
 )
 forge_simulation_dep = declare_dependency(link_with: forge_simulation_lib, dependencies: forge_model_dep)
+
+# What is seen of a world. The renderer is the one the Swift engine has
+# (CLavaForgeRender in Package.swift), without the canvas for panels: that
+# comes with the game's own interface.
+libdrm_dep = dependency('libdrm', required: false)
+nprpc_peers = nprpc_dep.found() and import('fs').exists('engine/gen/forge.cpp')
+if libdrm_dep.found() and nprpc_peers
+  render_src = '../Sources/CLavaForgeRender'
+  forge_render_lib = static_library(
+    'forge_render',
+    'client/no_canvas.cpp',
+    render_src / 'frame.cpp', render_src / 'gpu.cpp', render_src / 'groups.cpp', render_src / 'hot_reload.cpp',
+    render_src / 'lods.cpp', render_src / 'materials.cpp', render_src / 'meshes.cpp', render_src / 'pipelines.cpp',
+    render_src / 'post.cpp', render_src / 'renderer.cpp', render_src / 'shaders.cpp', render_src / 'shadows.cpp',
+    render_src / 'simplify.cpp', render_src / 'skies.cpp', render_src / 'stb_image_impl.cpp', render_src / 'targets.cpp',
+    render_src / 'textures.cpp', render_src / 'volumes.cpp', render_src / 'tests/meshoptimizer.cpp',
+    cpp_args: [
+      '-isystem', forge_root / 'third-party/vma/include', '-isystem', forge_root / 'third-party/stb',
+      '-isystem', forge_root / 'third-party/hlslpp/include', '-isystem', forge_root / 'third-party/meshoptimizer/src',
+    ],
+    include_directories: include_directories(render_src, render_src / 'include'),
+    dependencies: [vulkan_dep, libdrm_dep, xxhash_dep, dependency('threads')],
+    override_options: ['optimization=2'],
+  )
+  forge_client_lib = static_library(
+    'forge_client', 'client/ground_view.cpp', 'client/view.cpp', 'client/water_view.cpp',
+    include_directories: include_directories('..', render_src / 'include'),
+    link_with: forge_render_lib,
+    dependencies: [forge_simulation_dep, cms_dep],
+    override_options: ['warning_level=3'],
+  )
+  forge_client_dep = declare_dependency(
+    link_with: forge_client_lib,
+    include_directories: include_directories('..', render_src / 'include'),
+    dependencies: [forge_simulation_dep, cms_dep],
+  )
+
+  # Made by scripts/gen_stubs.sh from idl/forge.npidl.
+  forge_peers_lib = static_library(
+    'forge_peers', 'engine/gen/forge.cpp',
+    cpp_args: ['-w'], dependencies: nprpc_dep,
+  )
+  forge_engine_lib = static_library(
+    'forge_engine', 'engine/agent.cpp', 'engine/editor.cpp', 'engine/engine.cpp',
+    cpp_args: ['-isystem', forge_root / 'third-party/glaze/include'],
+    link_with: forge_peers_lib,
+    dependencies: [forge_client_dep, nprpc_dep],
+    override_options: ['warning_level=3'],
+  )
+  forge_parts_args = ['-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"']
+  forge_engine_exe = executable(
+    'LavaForgeEngine', 'engine/main.cpp',
+    cpp_args: forge_parts_args,
+    link_with: forge_engine_lib,
+    dependencies: [forge_client_dep, nprpc_dep, libdrm_dep],
+    override_options: ['warning_level=3'],
+  )
+  # By its agent, as anybody would. It needs a GPU, and none that is looked at.
+  test('forge_engine_tests', find_program('tests/test_engine.py'), args: [forge_engine_exe], timeout: 300)
+endif
 
 if forge_gtest_dep.found()
   test('forge_simulation_tests', executable(

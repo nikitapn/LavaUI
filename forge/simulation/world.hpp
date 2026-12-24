@@ -22,27 +22,15 @@ struct Solid {
   uint64_t body;
   LFPhysicsMesh* mesh;
 };
-/// Triangles it was made of, or a box, which holds water.
-struct SolidMesh {
-  std::vector<Vec3> vertices;
-  std::vector<uint32_t> indices;
-  Pose pose;
-};
+using SolidMesh = MeshSpec;
+/// It holds water.
 struct SolidBox {
   DVec3 half;
   Pose pose;
 };
 /// What is built and stays put: boxes along the axes of one frame, and as many
 /// as there are, one body.
-struct Structure {
-  struct Block {
-    Vec3 middle, half;
-    bool stopsWater = true;
-  };
-  Pose pose;
-  std::vector<Block> blocks;
-  uint32_t construct = 0;
-};
+using Structure = BlocksSpec;
 
 struct Loose {
   LooseSpec spec;
@@ -80,10 +68,7 @@ struct Player {
   std::array<Result, 64> answers{};
 };
 
-struct Spring {
-  DVec3 at;
-  float flow;
-};
+using Spring = SpringSpec;
 struct Machine {
   DVec3 at;
   MachineState state, told;
@@ -105,6 +90,7 @@ struct Cable {
   entt::entity a, b;
   float metres;
   int aSide, bSide;
+  DVec3 from, to;
 };
 
 struct Simulation::World {
@@ -122,11 +108,6 @@ struct Simulation::World {
   std::unique_ptr<Ground> ground;
   std::unique_ptr<Water> water;
   bool waterStopped = false;
-  struct Cut {
-    DVec3 at;
-    float radius;
-    bool add;
-  };
   std::vector<Cut> cuts;
   std::vector<std::pair<DVec3, float>> pours;
   /// Dug or built, and the lakes have not looked at it yet.
@@ -174,7 +155,8 @@ struct Simulation::World {
   EntityId pole(const PoleSpec& spec, EntityId as = {});
   EntityId transformer(const TransformerSpec& spec, EntityId as = {});
   EntityId structure(Structure structure, EntityId as = {});
-  EntityId cable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0, EntityId as = {});
+  EntityId cable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0,
+                 const std::pair<DVec3, DVec3>* ends = nullptr, EntityId as = {});
   bool remove(EntityId id);
 
   // players.cpp

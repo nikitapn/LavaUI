@@ -136,6 +136,14 @@ struct MachineState {
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
 };
 
+/// A ball dug out of the ground, or filled in.
+struct Cut {
+  DVec3 at;
+  float radius = 0;
+  bool add = false;
+  friend constexpr bool operator==(const Cut&, const Cut&) = default;
+};
+
 /// What one tick changed. A thing that lies still is not in it.
 struct Changes {
   template <class T>
@@ -159,6 +167,8 @@ struct Changes {
   std::vector<Of<LooseState>> loose;
   std::vector<Of<PlayerState>> players;
   std::vector<Of<MachineState>> machines;
+  /// In the order they were made in: another one makes another ground.
+  std::vector<Cut> cuts;
   /// Saves that were asked for: empty when it went well, else the reason.
   std::vector<std::string> saves;
   /// Why the water stopped, on the tick it did.
@@ -166,7 +176,7 @@ struct Changes {
 
   void clear() {
     added.clear(), removed.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
-    machines.clear(), saves.clear(), waterFailure.clear();
+    machines.clear(), cuts.clear(), saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <map>
 #include <thread>
 
 #include "forge/simulation.hpp"
@@ -293,6 +294,59 @@ TEST_P(Flat, WhatIsStillToBeDoneIsSaved) {
         EXPECT_EQ(again->water().steps, sim->water().steps);
       }
     }
+}
+
+/// Whoever draws the world learns of every cut, once, when it is made.
+TEST_P(Flat, WhatIsDugIsToldOnce) {
+  start();
+  run(5);
+  sim->dig({0, 0, 0}, 3), sim->fill({30, 0, 0}, 2);
+  std::vector<Cut> told;
+  for (int i = 0; i < 30; ++i) {
+    const auto& cuts = sim->step().cuts;
+    told.insert(told.end(), cuts.begin(), cuts.end());
+    if (told.empty()) {
+      EXPECT_NEAR(sim->ground({0, 1, 0}).value(), -1, 0.1) << "not before it is so";
+    }
+  }
+  EXPECT_EQ(told, (std::vector<Cut>{{{0, 0, 0}, 3, false}, {{30, 0, 0}, 2, true}}));
+}
+
+/// What there is to draw is there, and the same after a save.
+TEST_P(Dam, EverythingCanBeAskedFor) {
+  run(5);
+  const auto kinds = [](const Simulation& s) {
+    std::map<size_t, int> out;
+    for (const EntityId id : s.everything()) ++out[s.thing(id).value().index()];
+    return out;
+  };
+  const auto cable = [](const Simulation& s) {
+    for (const EntityId id : s.everything())
+      if (const auto thing = s.thing(id); std::get_if<CableSpec>(&*thing)) return std::get<CableSpec>(*thing);
+    return CableSpec{};
+  };
+  const auto had = kinds(*sim);
+  int all = 0;
+  for (const auto& [kind, n] : had) all += n;
+  EXPECT_EQ(all, 11) << "six walls, a turbine, a lamp, a cable, a crate and somebody";
+  EXPECT_EQ(sim->machines(), (std::vector<EntityId>{turbine, lamp}));
+  const CableSpec wire = cable(*sim);
+  EXPECT_EQ(wire.a, turbine);
+  EXPECT_EQ(wire.b, lamp);
+  EXPECT_LT(length(wire.from - DVec3(0, 0, 6.5)), 4);
+  EXPECT_LT(length(wire.to - DVec3(3, 0, 9)), 4);
+
+  Folder folder;
+  sim->save(folder.path);
+  ASSERT_EQ(answerOf(*sim), "");
+  const auto again = Simulation::load(folder.path, device(), error);
+  ASSERT_TRUE(again) << error;
+  EXPECT_EQ(kinds(*again), had);
+  EXPECT_EQ(cable(*again).from, wire.from);
+  EXPECT_EQ(cable(*again).to, wire.to);
+
+  EXPECT_TRUE(sim->remove(crate));
+  EXPECT_FALSE(sim->thing(crate)) << "gone";
 }
 
 /// An id means one thing, or the save is not opened.

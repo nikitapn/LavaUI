@@ -3155,18 +3155,25 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
 }
 
 struct LFCmsDevice {
-  cms::HeadlessDevice device;
+  /// Its own, or none when what `context` has is somebody else's.
+  std::unique_ptr<cms::HeadlessDevice> own;
+  cms::ComputeContext context;
+  std::string name;
   std::mutex queue;
 };
 
 LFCmsDevice* lf_cms_device_create(const char* name, char* error, size_t capacity) {
-  auto made = std::unique_ptr<LFCmsDevice>(new LFCmsDevice{cms::HeadlessDevice({.name = name ? name : ""}), {}});
-  if (!made->device.ok()) {
+  auto made = std::make_unique<LFCmsDevice>();
+  made->own = std::make_unique<cms::HeadlessDevice>(cms::HeadlessDevice::Options{.name = name ? name : ""});
+  if (!made->own->ok()) {
     writeError(error, capacity, "no Vulkan device with compute");
     return nullptr;
   }
+  made->context = made->own->context();
+  made->context.queueMutex = &made->queue;
+  made->name = made->own->name();
   VkPhysicalDeviceProperties props;
-  vkGetPhysicalDeviceProperties(made->device.context().physical, &props);
+  vkGetPhysicalDeviceProperties(made->context.physical, &props);
   if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
     writeError(error, capacity, (std::string("only a device in software: ") + props.deviceName).c_str());
     return nullptr;
@@ -3174,15 +3181,28 @@ LFCmsDevice* lf_cms_device_create(const char* name, char* error, size_t capacity
   return made.release();
 }
 
+LFCmsDevice* lf_cms_device_borrow(void* physical_device, void* device, void* queue, uint32_t queue_family, void* queue_mutex,
+                                  void* allocator, const char* name) {
+  if (!physical_device || !device || !queue || !allocator) return nullptr;
+  auto made = std::make_unique<LFCmsDevice>();
+  made->context.physical = static_cast<VkPhysicalDevice>(physical_device);
+  made->context.device = static_cast<VkDevice>(device);
+  made->context.queue = static_cast<VkQueue>(queue);
+  made->context.queueFamily = queue_family;
+  made->context.queueMutex = queue_mutex ? static_cast<std::mutex*>(queue_mutex) : &made->queue;
+  made->context.allocator = static_cast<VmaAllocator>(allocator);
+  made->name = name ? name : "";
+  return made.release();
+}
+
 void lf_cms_device_destroy(LFCmsDevice* device) { delete device; }
 
-const char* lf_cms_device_name(const LFCmsDevice* device) { return device ? device->device.name().c_str() : ""; }
+const char* lf_cms_device_name(const LFCmsDevice* device) { return device ? device->name.c_str() : ""; }
 
 void lf_cms_use_device(LFCmsVolume* vol, LFCmsDevice* device) {
   if (!vol || !device) return;
   vol->finish();
-  vol->compute = device->device.context();
-  vol->compute->queueMutex = &device->queue;
+  vol->compute = device->context;
 }
 
 void lf_cms_set_meshed(LFCmsVolume* vol, int32_t enabled) {

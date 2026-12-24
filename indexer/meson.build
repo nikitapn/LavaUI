@@ -1,8 +1,6 @@
 # lava-index: the per-user file index (see idl/index.npidl).
 #
-# Built after compositor/ because it borrows two things from it: `nprpc_dep`,
-# found there by the same search Package.swift uses, and the URI-list parser,
-# which is how GTK's recently-used.xbel spells a path too.
+# It borrows the URI-list parser from compositor/, which is how GTK's recently-used.xbel spells a path too.
 
 sqlite_dep = dependency('sqlite3', version: '>=3.45')
 

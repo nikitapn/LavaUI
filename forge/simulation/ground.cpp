@@ -26,7 +26,7 @@ std::unique_ptr<Ground> Ground::make(const GroundSpec& spec, const std::string& 
                ? lf_cms_generate_sources(ground->volume_, planet, recipe, spec.extent, spec.depth, 0, 0, 0, 0, 1, dug, why, sizeof why)
                : lf_cms_generate(ground->volume_, LFCmsScene(*spec.seed), spec.extent, spec.depth, 0, 0, 0, 0, 1, dug, why, sizeof why);
   }() == 0;
-  ground->planet_ = planet;
+  ground->planet_ = std::shared_ptr<const LFCmsPlanet>(planet, [](LFCmsPlanet* p) { lf_cms_planet_destroy(p); });
   lf_cms_recipe_destroy(recipe);
   if (made) return ground;
   error = why[0] ? why : "a ground needs a recipe or a planet";
@@ -36,7 +36,6 @@ std::unique_ptr<Ground> Ground::make(const GroundSpec& spec, const std::string& 
 Ground::~Ground() {
   for (auto& [key, block] : blocks_) empty(block);
   lf_cms_destroy(volume_);
-  lf_cms_planet_destroy(planet_);
 }
 
 template <class F>

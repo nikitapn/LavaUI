@@ -18,12 +18,14 @@ namespace forge {
 class Lakes {
  public:
   /// Reads the whole planet at the map's detail: some seconds for a large one.
-  static std::unique_ptr<Lakes> make(Ground& ground, double sea, std::string& error);
+  /// `drawn`: somebody looks at them, and frees what is for that
+  /// (lf_cms_water_trim).
+  static std::unique_ptr<Lakes> make(Ground& ground, double sea, bool drawn, std::string& error);
   ~Lakes();
   Lakes(const Lakes&) = delete;
   Lakes& operator=(const Lakes&) = delete;
 
-  const LFCmsWater* levels() const { return water_; }
+  LFCmsWater* levels() const { return water_; }
   LFCmsRivers* rivers() const { return rivers_; }
 
   /// How far the water is up from a point, and how it runs. The deepest, where
@@ -72,7 +74,7 @@ class Lakes {
   bool resume(LFCmsWater* water, std::string& error);
 
  private:
-  explicit Lakes(Ground& ground, double sea) : planet_(ground), sea_(sea) {}
+  Lakes(Ground& ground, double sea, bool drawn) : planet_(ground), sea_(sea), drawn_(drawn) {}
   struct Solved {
     LFCmsWater* water;
     std::string error;
@@ -85,6 +87,7 @@ class Lakes {
 
   Ground& planet_;
   double sea_;
+  bool drawn_;
   LFCmsGround* ground_ = nullptr;
   LFCmsWater* water_ = nullptr;
   LFCmsRivers* rivers_ = nullptr;

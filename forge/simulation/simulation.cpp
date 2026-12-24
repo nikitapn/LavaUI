@@ -187,11 +187,13 @@ EntityId Simulation::World::transformer(const TransformerSpec& spec, EntityId as
   return good ? machine(Transformer{spec}, spec.at, true, as) : EntityId{};
 }
 
-EntityId Simulation::World::cable(EntityId a, EntityId b, float metres, int aSide, int bSide, EntityId as) {
+EntityId Simulation::World::cable(EntityId a, EntityId b, float metres, int aSide, int bSide,
+                                    const std::pair<DVec3, DVec3>* ends, EntityId as) {
   const auto has = [this](EntityId m, int side) { return find<Machine>(m) && side >= 0 && side <= (find<Transformer>(m) ? 1 : 0); };
   if (a == b || !has(a, aSide) || !has(b, bSide) || !(metres > 0)) return {};
   const entt::entity e = registry.create();
-  registry.emplace<Cable>(e, directory.find(a), directory.find(b), metres, aSide, bSide);
+  registry.emplace<Cable>(e, directory.find(a), directory.find(b), metres, aSide, bSide,
+                          ends ? ends->first : find<Machine>(a)->at, ends ? ends->second : find<Machine>(b)->at);
   const EntityId id = enrol(e, as);
   line(cables, e);
   return id;
@@ -253,6 +255,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
     const PlayerState now = playerState(e);
     if (PlayerState& told = registry.get<Player>(e).told; now != told) next.players.push_back({id(e), told = now});
   }
+  work.loose = uint32_t(registry.storage<Loose>().size()), work.awake = uint32_t(registry.storage<Awake>().size());
   next.tick = tick;
   std::swap(changes, next);
   next.clear();
@@ -384,6 +387,85 @@ std::optional<double> Simulation::ground(DVec3 at) const {
 std::optional<double> Simulation::waterOver(DVec3 at) const {
   const auto wet = world_->water ? world_->water->at(at) : std::nullopt;
   return wet ? std::optional(wet->over) : std::nullopt;
+}
+
+const WorldSettings& Simulation::settings() const { return world_->settings; }
+
+std::vector<EntityId> Simulation::everything() const {
+  std::vector<EntityId> out;
+  for (const auto [e, id] : world_->registry.view<Id>().each()) out.push_back(id.id);
+  std::ranges::sort(out);
+  return out;
+}
+
+std::vector<EntityId> Simulation::machines() const {
+  std::vector<EntityId> out;
+  for (const entt::entity e : world_->machines) out.push_back(world_->id(e));
+  return out;
+}
+
+std::optional<Thing> Simulation::thing(EntityId id) const {
+  const entt::entity e = world_->directory.find(id);
+  if (e == entt::null) return std::nullopt;
+  const auto& r = world_->registry;
+  if (r.all_of<Player>(e)) return PersonSpec{};
+  if (const auto* t = r.try_get<Loose>(e)) return t->spec;
+  if (const auto* t = r.try_get<Turbine>(e)) return t->spec;  // and it is a box as well
+  if (const auto* t = r.try_get<Lamp>(e)) return t->spec;
+  if (const auto* t = r.try_get<Pole>(e)) return t->spec;
+  if (const auto* t = r.try_get<Transformer>(e)) return t->spec;
+  if (const auto* t = r.try_get<Spring>(e)) return *t;
+  if (const auto* t = r.try_get<SolidMesh>(e)) return *t;
+  if (const auto* t = r.try_get<Structure>(e)) return *t;
+  if (const auto* t = r.try_get<SolidBox>(e)) return BlocksSpec{t->pose, {{{}, Vec3(t->half), true}}, 0};
+  if (const auto* t = r.try_get<Cable>(e))
+    return CableSpec{world_->id(t->a), world_->id(t->b), t->metres, t->aSide, t->bSide, t->from, t->to};
+  return std::nullopt;
+}
+
+std::optional<GroundSpec> Simulation::groundSpec() const {
+  return world_->ground ? std::optional(world_->ground->spec()) : std::nullopt;
+}
+std::shared_ptr<const LFCmsPlanet> Simulation::planet() const { return world_->ground ? world_->ground->sharedPlanet() : nullptr; }
+
+bool Simulation::writeCuts(const std::filesystem::path& file, std::string& error) const {
+  error.clear();
+  if (!world_->ground || !lf_cms_has_edits(world_->ground->volume())) return false;
+  char why[256]{};
+  if (lf_cms_save(world_->ground->volume(), file.c_str(), why, sizeof why) == 0) return true;
+  error = why;
+  return false;
+}
+
+std::optional<double> Simulation::sea() const { return world_->water ? world_->water->settings().sea : std::nullopt; }
+WaterLook Simulation::waterLook() { return world_->water ? world_->water->look() : WaterLook{}; }
+void Simulation::lookFrom(DVec3 eye) {
+  if (world_->water) world_->water->lookFrom(eye);
+}
+
+Simulation::Hit Simulation::cast(DVec3 origin, Vec3 ray) const {
+  double from[3];
+  float along[3];
+  put(from, origin), put(along, ray);
+  uint64_t body = 0;
+  const float far = lf_physics_ray_loose(world_->physics, from, along, &body);
+  if (body)
+    for (const auto [e, loose] : world_->registry.view<Loose>().each())
+      if (loose.body == body) return {far, world_->id(e)};
+  return {far, {}};
+}
+
+std::optional<DVec3> Simulation::groundAlong(DVec3 origin, Vec3 direction) const {
+  if (!world_->ground) return std::nullopt;
+  float hit[3];
+  const float reach = float(std::max(2048.0, length(origin) + 2 * world_->ground->spec().extent));
+  if (!lf_cms_raycast(world_->ground->volume(), float(origin.x), float(origin.y), float(origin.z), direction.x, direction.y, direction.z,
+                      reach, hit)) return std::nullopt;
+  return DVec3{hit[0], hit[1], hit[2]};
+}
+
+void Simulation::awaitWater() {
+  if (world_->water) world_->water->await();
 }
 
 WaterReport Simulation::water() const { return world_->water ? world_->water->report() : WaterReport{}; }

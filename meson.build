@@ -23,10 +23,11 @@ project(
 # both build the same source list from the same tree. Two peers, no
 # cross-linking. `canvas/meson.build` names the reason each side needs what it
 # needs, so the lists can be kept in step by reading them.
+subdir('idl')
 if not get_option('forge_only')
   subdir('canvas')
   subdir('compositor')
-  # The file index daemon. After the compositor, whose nprpc detection it reuses.
+  # The file index daemon.
   subdir('indexer')
 endif
 # Cubical Marching Squares (CMS) voxel terrain & CSG unit tests.

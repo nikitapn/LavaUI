@@ -38,6 +38,7 @@ build-tracy
 /Sources/LavaForgeAPI/Generated/
 /compositor/src/gen/
 /indexer/src/gen/
+/forge/engine/gen/
 
 # Built WASM artifacts from Examples/*/build.sh
 /Examples/*/view.wasm

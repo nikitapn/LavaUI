@@ -283,8 +283,8 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       left("cables that end nowhere");
       continue;
     }
-    const double metres = length(a->second.sides[size_t(c.aSide)] - b->second.sides[size_t(c.bSide)]);
-    cable(a->second.machine, b->second.machine, float(std::max(metres, 0.01)), c.aSide, c.bSide);
+    const std::pair ends{a->second.sides[size_t(c.aSide)], b->second.sides[size_t(c.bSide)]};
+    cable(a->second.machine, b->second.machine, float(std::max(length(ends.first - ends.second), 0.01)), c.aSide, c.bSide, &ends);
   }
 
   // MARK: Water

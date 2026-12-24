@@ -36,10 +36,15 @@ mkdir -p "$ROOT/Sources/LavaEditorHostAPI/Generated"
 echo "npidl --swift  →  Sources/LavaEditorHostAPI/Generated (editor host)"
 "$NPIDL" --swift --output-dir "$ROOT/Sources/LavaEditorHostAPI/Generated" "$ROOT/idl/editor_host.npidl"
 
-# LavaForge and its engine (idl/forge.npidl): two Swift processes.
+# LavaForge and its engine (idl/forge.npidl).
 mkdir -p "$ROOT/Sources/LavaForgeAPI/Generated"
 echo "npidl --swift  →  Sources/LavaForgeAPI/Generated (forge)"
 "$NPIDL" --swift --output-dir "$ROOT/Sources/LavaForgeAPI/Generated" "$ROOT/idl/forge.npidl"
+
+# And the engine that is taking its place, in C++ (docs/forge-cpp-rewrite.md).
+mkdir -p "$ROOT/forge/engine/gen"
+echo "npidl --cpp    →  forge/engine/gen"
+"$NPIDL" --cpp --output-dir "$ROOT/forge/engine/gen" "$ROOT/idl/forge.npidl"
 
 # The compositor is C++ and serves the same interface the Swift clients call.
 # One IDL, two languages, generated from one command so they cannot drift.

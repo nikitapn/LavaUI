@@ -74,6 +74,7 @@ void Simulation::World::giveWater() {
   }
   for (const Cut& cut : cuts) {
     const Ground::Box box = ground->cut(cut.at, cut.radius, cut.add);
+    next.cuts.push_back(cut);
     rouseIn(box);
     if (water) water->disturbed(), water->opened(box);
     unfollowed = true;

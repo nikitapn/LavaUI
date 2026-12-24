@@ -20,13 +20,18 @@ water is traded with the flood. A world is opened from an
 leaves out: pipes, moving gates, programs, touchscreens, the sky, and
 meshes that are no boxes.
 
+It can be looked at (stage 3): [client](../forge/client) draws a world from
+its `Changes`, and [engine](../forge/engine) is the program around it, with
+the [agent](../forge/engine/agent.cpp) and the peers of `forge.npidl`. The
+Swift app runs on it when `LAVA_FORGE_ENGINE` names it: walking, the camera,
+pause, reset and the numbers over the picture work, and what comes with a
+later stage says so. Parts are plain boxes until stage 6, and the sun stands
+still until stage 5. [Tests](../forge/tests/test_engine.py) drive the running
+program and look at its pictures.
+
 This is the target architecture. The Swift engine remains the working
 implementation today. Other new target names, interfaces and library choices
 below are proposed.
-
-The [first runtime review](forge-cpp-rewrite-review.md) records the
-checkpoint failures, multiplayer retry behavior and sleeping-body costs
-found through `f2b7fa8a`, with regression cases for each.
 
 ## Why move the whole runtime?
 

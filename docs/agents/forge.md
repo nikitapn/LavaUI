@@ -16,7 +16,25 @@ skip what wants a GPU without one:
 ```bash
 ninja -C build forge/forge_simulation_tests && build/forge/forge_simulation_tests
 meson setup build-forge -Dforge_only=true   # without canvas and compositor
+forge/tests/test_engine.py build/forge/LavaForgeEngine   # the program itself
 ```
+
+`forge/client` draws a world, `forge/engine` is the program. Alone, driven by
+its agent (`tools/lava_forge_mcp.py`, or a line of JSON per command), or under
+the app:
+
+```bash
+LAVA_FORGE_AGENT_PORT=9897 build/forge/LavaForgeEngine --headless \
+  --scene Examples/ForgeRivers/scene.json
+LAVA_FORGE_ENGINE=$PWD/build/forge/LavaForgeEngine .build/release/LavaForge <project>
+```
+
+- Set `LAVA_FORGE_AGENT_PORT`: 9877 is the engine of whoever has the editor open.
+- It takes a GPU no desktop runs on when there is one; `--gpu` names another.
+  A cut of the ground that is too fine loses the device, and the session of
+  whoever shares it: `kFinest` in `ground_view.cpp` is there for that.
+- `LAVA_FORGE_VK_VALIDATION=1` checks what is asked of Vulkan.
+- `set_paused` and then `tick` makes a run that does not depend on the clock.
 
 The [in-game UI spec](../forge-game-ui.md) covers embedded LavaUI,
 input capture, HUD composition and interactive surfaces in the C++ client.

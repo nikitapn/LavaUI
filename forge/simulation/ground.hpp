@@ -2,6 +2,7 @@
 // The terrain of a world: a CMS volume nobody looks at, and the blocks of
 // triangles round whatever moves that make it solid.
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 
@@ -21,7 +22,8 @@ class Ground {
 
   LFCmsVolume* volume() const { return volume_; }
   /// Null when it is made from a recipe alone.
-  const LFCmsPlanet* planet() const { return planet_; }
+  const LFCmsPlanet* planet() const { return planet_.get(); }
+  std::shared_ptr<const LFCmsPlanet> sharedPlanet() const { return planet_; }
   const GroundSpec& spec() const { return spec_; }
   /// 0 when it is flat.
   double radius() const { return lf_cms_planet_radius(volume_); }
@@ -63,7 +65,7 @@ class Ground {
   GroundSpec spec_;
   LFPhysics* physics_;
   LFCmsVolume* volume_;
-  LFCmsPlanet* planet_ = nullptr;
+  std::shared_ptr<const LFCmsPlanet> planet_;
   // In order, so that a world made again gives its bodies the same ids.
   std::map<Key, Block> blocks_;
 };

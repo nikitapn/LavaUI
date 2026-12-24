@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Drives the engine itself, by its agent: walks, carries, digs, saves, and
+looks at the pictures. Nothing is shown and no compositor is needed.
+
+  forge/tests/test_engine.py build/forge/LavaForgeEngine [unittest arguments]
+"""
+import base64
+import json
+import math
+import os
+import pathlib
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+
+ENGINE = sys.argv.pop(1) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "build/forge/LavaForgeEngine"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def pixels(png):
+    """Width, height and rows of RGB triples of an 8 bit PNG."""
+    at, data = 8, b""
+    while at < len(png):
+        size, kind = struct.unpack(">I4s", png[at:at + 8])
+        body = png[at + 8:at + 8 + size]
+        if kind == b"IHDR":
+            width, height, _, colour = struct.unpack(">IIBB", body[:10])
+        elif kind == b"IDAT":
+            data += body
+        at += 12 + size
+    n = {2: 3, 6: 4}[colour]
+    raw, rows, above = zlib.decompress(data), [], bytearray(width * n)
+    for y in range(height):
+        start = y * (width * n + 1)
+        way, row = raw[start], bytearray(raw[start + 1:start + 1 + width * n])
+        for i in range(len(row)):
+            left = row[i - n] if i >= n else 0
+            up, corner = above[i], above[i - n] if i >= n else 0
+            if way == 1:
+                row[i] = (row[i] + left) & 255
+            elif way == 2:
+                row[i] = (row[i] + up) & 255
+            elif way == 3:
+                row[i] = (row[i] + (left + up) // 2) & 255
+            elif way == 4:
+                p = left + up - corner
+                a, b, c = abs(p - left), abs(p - up), abs(p - corner)
+                row[i] = (row[i] + (left if a <= b and a <= c else up if b <= c else corner)) & 255
+        rows.append([tuple(row[i:i + 3]) for i in range(0, len(row), n)])
+        above = row
+    return width, height, rows
+
+
+def orange(rgb):
+    """The coat of a player."""
+    return rgb[0] > 90 and rgb[0] > 2.2 * rgb[1] and rgb[0] > 3 * rgb[2]
+
+
+def wood(rgb):
+    return rgb[0] > 60 and 1.15 * rgb[1] < rgb[0] < 1.9 * rgb[1] and rgb[1] > 1.5 * rgb[2]
+
+
+class Engine:
+    def __init__(self, *args):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.log = tempfile.TemporaryFile("w+")
+        self.process = subprocess.Popen([ENGINE, "--headless", "--size", "480x270", *args], stderr=self.log,
+                                        env={**os.environ, "LAVA_FORGE_AGENT_PORT": str(self.port)})
+        for _ in range(200):
+            try:
+                self.connect().close()
+                return
+            except OSError:
+                if self.process.poll() is not None:
+                    raise RuntimeError("the engine did not start:\n" + self.said())
+                time.sleep(0.05)
+        raise RuntimeError("the engine does not listen")
+
+    def said(self):
+        self.log.seek(0)
+        return self.log.read()
+
+    def connect(self):
+        return socket.create_connection(("127.0.0.1", self.port), timeout=60)
+
+    def lines(self, *asked):
+        """All in one go, so that they are done before the same tick."""
+        with self.connect() as s, s.makefile("rb") as answers:
+            s.sendall(b"".join(json.dumps(a).encode() + b"\n" for a in asked))
+            return [json.loads(answers.readline()) for _ in asked]
+
+    def __call__(self, cmd, **args):
+        answer = self.lines({"cmd": cmd, **args})[0]
+        if not answer["ok"]:
+            raise RuntimeError(f"{cmd}: {answer['error']}")
+        return answer
+
+    def picture(self):
+        return pixels(base64.b64decode(self("screenshot")["png_base64"]))
+
+    def stop(self):
+        self.process.terminate()
+        return self.process.wait(20)
+
+
+def count(picture, colour):
+    return sum(colour(p) for row in picture[2] for p in row)
+
+
+class OnFlatGround(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        here = pathlib.Path(cls.folder.name)
+        scene = {
+            "version": 1,
+            "camera": {"target": [0, 1, 0], "yaw": 0, "pitch": 0.3, "distance": 9},
+            "nodes": [{
+                "id": 1, "parent": -1, "name": "Ground",
+                "voxel": {"brickDepth": 13, "extent": 16384, "seed": 9,
+                          "procedural": str(ROOT / "Examples/ForgeWater/Flat.procedural")},
+            }],
+        }
+        cls.scene = here / "scene.json"
+        cls.scene.write_text(json.dumps(scene))
+        cls.engine = Engine()
+
+    @classmethod
+    def tearDownClass(cls):
+        code = cls.engine.stop()
+        cls.folder.cleanup()
+        assert code == 0, f"the engine ended with {code}:\n{cls.engine.said()}"
+
+    def setUp(self):
+        self.engine("set_paused", paused=False)
+        self.engine("load_scene", path=str(self.scene))
+        self.engine("set_paused", paused=True)
+
+    def player(self, id):
+        return next(p for p in self.engine("get_scene")["players"] if p["id"] == id)
+
+    def test_somebody_walks_and_carries_a_crate(self):
+        e = self.engine
+        me = e("join", at=[0, 0.2, 0], heading=[0, 0, 1])["player"]
+        crate = e("crate", at=[0, 0.5, 6])["thing"]
+        e("tick", ticks=60)
+        self.assertTrue(self.player(me)["on_ground"])
+        with self.assertRaisesRegex(RuntimeError, "too far"):
+            e("act", player=me, action="lift", thing=crate)
+
+        e("steer", player=me, keys=["forward"], target=[0, 0, 6])
+        while self.player(me)["at"][2] < 4.4:
+            before = self.player(me)["at"][2]
+            e("tick", ticks=20)
+            self.assertAlmostEqual(self.player(me)["at"][2] - before, 0.6, delta=0.15, msg="1.8 m/s")
+        e("steer", player=me)
+        e("act", player=me, action="lift", thing=crate)
+        self.assertEqual(self.player(me)["holding"], crate)
+
+        # Off to the side with it, at a run.
+        e("steer", player=me, keys=["forward", "boost"], heading=[1, 0, 0])
+        e("tick", ticks=120)
+        at = self.player(me)["at"]
+        self.assertGreater(at[0], 7)
+        thing = e("things", kind="loose")["things"][0]
+        self.assertLess(math.dist(thing["at"], at), 2.5)
+        self.assertGreater(thing["at"][1], 0.7)
+
+        # Both, from where the light comes from.
+        e("set_orbit_camera", target=[at[0], 1, at[2]], look_from=[at[0], 1.6, at[2] + 5])
+        there = e.picture()
+        self.assertGreater(count(there, orange), 100)
+        self.assertGreater(count(there, wood), 300)
+        e("set_orbit_camera", target=[at[0], 1, at[2] - 50], look_from=[at[0], 1.6, at[2] - 40])
+        self.assertEqual(count(e.picture(), orange), 0, "nobody is there")
+
+        e("steer", player=me)
+        e("act", player=me, action="put")
+        e("tick", ticks=240)
+        thing = e("things", kind="loose")["things"][0]
+        self.assertTrue(thing["asleep"])
+        self.assertAlmostEqual(thing["at"][1], 0.3, delta=0.1)
+
+    def test_two_ask_for_one_crate_at_once(self):
+        e = self.engine
+        a = e("join", at=[-1, 0.2, 0], heading=[1, 0, 0])["player"]
+        b = e("join", at=[1, 0.2, 0], heading=[-1, 0, 0])["player"]
+        crate = e("crate", at=[0, 0.4, 0])["thing"]
+        e("tick", ticks=60)
+        e("set_paused", paused=False)
+        one, other = e.lines({"cmd": "act", "player": a, "action": "lift", "thing": crate},
+                             {"cmd": "act", "player": b, "action": "lift", "thing": crate})
+        self.assertEqual((one["outcome"], other["outcome"]), ("done", "taken"))
+        self.assertEqual(one["tick"], other["tick"])
+        e("leave", player=a)
+        e("act", player=b, action="lift", thing=crate)
+
+    def test_the_picture_follows_the_ground_and_the_water(self):
+        e = self.engine
+        e("set_orbit_camera", target=[0, 0, 0], look_from=[0, 14, 12])
+        before = e.picture()
+        e("dig", at=[0, 0, 0], radius=4)
+        e("tick", ticks=9)
+        pit = e.picture()
+        middle = pit[1] // 2, pit[0] // 2
+        self.assertLess(sum(pit[2][middle[0]][middle[1]]), sum(before[2][middle[0]][middle[1]]) * 0.6, "a dark pit")
+        e("pour", at=[0, 1, 0], radius=3)
+        e("tick", ticks=600)
+        water = e("get_scene")["water"]
+        self.assertGreater(water["stored"], 50)
+        self.assertEqual(water["late"], 0, "it was waited for")
+        full = e.picture()[2][middle[0]][middle[1]]
+        self.assertGreater(full[2], 1.15 * full[0], f"it is blue: {full}")
+
+    def test_a_saved_world_goes_on_where_it_was(self):
+        e = self.engine
+        me = e("join", at=[0, 0.2, 0], heading=[0, 0, 1])["player"]
+        crate = e("crate", at=[0, 0.5, 1.2])["thing"]
+        e("dig", at=[8, 0, 0], radius=3)
+        e("tick", ticks=60)
+        e("act", player=me, action="lift", thing=crate)
+        folder = pathlib.Path(self.folder.name) / "save"
+        e("save_world", path=str(folder))
+        e("set_orbit_camera", target=[4, 0, 0], look_from=[4, 9, -9])
+        saved, was = e.picture(), self.player(me)
+        e("load_scene", path=str(self.scene))
+        self.assertEqual(e("get_scene")["count"], 0)
+        e("load_world", path=str(folder))
+        self.assertEqual(self.player(me)["holding"], crate)
+        self.assertLess(math.dist(self.player(me)["at"], was["at"]), 0.05)
+        e("set_orbit_camera", target=[4, 0, 0], look_from=[4, 9, -9])
+        again = e.picture()
+        off = sum(max(abs(a - b) for a, b in zip(p, q)) > 40 for r, s in zip(saved[2], again[2]) for p, q in zip(r, s))
+        self.assertLess(off, 0.01 * saved[0] * saved[1], "it looks the same")
+        # They still walk, though the engine counts their input anew.
+        e("steer", player=me, keys=["forward"], heading=[0, 0, 1])
+        e("tick", ticks=60)
+        self.assertGreater(self.player(me)["at"][2], was["at"][2] + 1)
+
+    def test_nonsense_is_answered_and_nothing_more(self):
+        e = self.engine
+        with e.connect() as s, s.makefile("rb") as answers:
+            for line in (b"", b"nonsense", b"[]", b'{"cmd":"fly"}', b'{"cmd":"tick","ticks":-1}', b'{"cmd":"tick","ticks":99999999}',
+                         b'{"cmd":"dig","at":[1,2],"radius":1}', b'{"cmd":"dig","at":[0,0,0],"radius":1e30}', b'{"cmd":"leave","player":"7:7"}',
+                         b'{"cmd":"act","player":"x","action":"put"}', b'{"cmd":"load_scene","path":"/nowhere"}', b'{"cmd":"ping","typo":1}',
+                         b"\xff\xfe\x00"):
+                s.sendall(line + b"\n")
+                self.assertFalse(json.loads(answers.readline())["ok"], line)
+        # In pieces, and by somebody who has said all they will say.
+        with e.connect() as s:
+            for piece in (b'{"cmd":', b'"ping"', b"}\n"):
+                s.sendall(piece)
+                time.sleep(0.03)
+            s.shutdown(socket.SHUT_WR)
+            self.assertTrue(json.loads(s.makefile("rb").readline())["ok"])
+        with e.connect() as s:  # gone before the picture is
+            s.sendall(b'{"cmd":"screenshot"}\n')
+        with e.connect() as s, self.assertRaises(OSError):  # and somebody who never ends
+            for _ in range(200):
+                s.sendall(b"x" * 65536)
+                time.sleep(0.002)
+        self.assertTrue(e("ping")["ok"])
+
+    def test_time_goes_by_and_one_world_is_opened_at_a_time(self):
+        e = self.engine
+        e("set_paused", paused=False)
+        began = e("get_scene")["tick"]
+        time.sleep(1)
+        self.assertAlmostEqual(e("get_scene")["tick"] - began, 60, delta=8)
+        load = {"cmd": "load_scene", "path": str(self.scene)}
+        # The one that is refused is answered first.
+        self.assertEqual(sorted(a["ok"] for a in e.lines(load, load)), [False, True])
+        self.assertLess(e("get_scene")["tick"], 30)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

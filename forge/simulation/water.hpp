@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 
+#include "forge/water_look.hpp"
 #include "ground.hpp"
 #include "lakes.hpp"
 
@@ -64,6 +65,7 @@ class Water {
   std::optional<At> at(DVec3 p) const;
   /// Whether it can say so: it only looks where it was told to.
   bool knows(DVec3 p) const;
+  void await() const;
   /// A step is out: the ground must stay as it is.
   bool out() const;
   struct Through {
@@ -86,10 +88,16 @@ class Water {
   bool restore(const std::string& file, const Restored& from, const std::string& edits, std::string& error);
   const Lakes* lakes() const { return lakes_.get(); }
 
+  WaterLook look();
+  void lookFrom(DVec3 eye) { eye_ = eye; }
+
  private:
   Water(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings)
       : ground_(ground), compute_(std::move(compute)), settings_(settings) {}
   void read();
+  /// What it looks like has to be fetched before the next step.
+  void show();
+  bool drawn() const { return compute_ && compute_->drawn(); }
 
   Ground& ground_;
   std::shared_ptr<Compute> compute_;
@@ -106,6 +114,10 @@ class Water {
   std::vector<Ground::Box> awake_;
   WaterReport report_;
   std::string lakesFailure_;
+  /// Looked at from, and where that was at the last step.
+  DVec3 eye_, seenFrom_;
+  std::unique_ptr<FloodLook> look_;
+  uint64_t lakesAt_ = 1, riversAt_ = 1, wavesAt_ = 1;
 };
 
 }  // namespace forge

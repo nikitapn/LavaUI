@@ -1,0 +1,377 @@
+#include "editor.hpp"
+
+#include <sys/resource.h>
+#include <unistd.h>
+
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <nprpc/nprpc.hpp>
+#include <set>
+#include <string_view>
+
+#include "gen/forge.hpp"
+
+namespace forge {
+
+namespace idl = lava::forge;
+
+namespace {
+
+/// The calls to the app, in order, on a thread of their own: a frame is only
+/// answered once the compositor has it, and the next one is drawn meanwhile.
+class Outbox {
+ public:
+  using Call = std::function<void(idl::ForgeViewport&)>;
+  explicit Outbox(nprpc::ObjectPtr<idl::ForgeViewport> to) : to_(std::move(to)), thread_([this] { run(); }) {}
+  ~Outbox() {
+    {
+      std::lock_guard lock(mutex_);
+      over_ = true;
+    }
+    came_.notify_one();
+    thread_.join();
+  }
+
+  /// `then`, however it went.
+  void send(const char* what, Call call, std::function<void()> then = {}) {
+    {
+      std::lock_guard lock(mutex_);
+      calls_.push_back([this, what, call = std::move(call), then = std::move(then)] {
+        try {
+          call(*to_.get());
+        } catch (const std::exception& wrong) {
+          std::fprintf(stderr, "LavaForgeEngine: %s: %s\n", what, wrong.what());
+        }
+        if (then) then();
+      });
+    }
+    came_.notify_one();
+  }
+  /// After all before it, and only then goes on. What it throws comes out.
+  void ask(Call call) {
+    std::promise<void> done;
+    {
+      std::lock_guard lock(mutex_);
+      calls_.push_back([this, &call, &done] {
+        try {
+          call(*to_.get());
+          done.set_value();
+        } catch (...) {
+          done.set_exception(std::current_exception());
+        }
+      });
+    }
+    came_.notify_one();
+    done.get_future().get();
+  }
+
+ private:
+  void run() {
+    for (;;) {
+      std::function<void()> next;
+      {
+        std::unique_lock lock(mutex_);
+        came_.wait(lock, [this] { return over_ || !calls_.empty(); });
+        if (over_) return;
+        next = std::move(calls_.front());
+        calls_.pop_front();
+      }
+      next();
+    }
+  }
+  nprpc::ObjectPtr<idl::ForgeViewport> to_;
+  std::mutex mutex_;
+  std::condition_variable came_;
+  std::deque<std::function<void()>> calls_;
+  bool over_ = false;
+  std::thread thread_;
+};
+
+std::string str(nprpc::flat::Span<char> s) { return {s.begin(), s.end()}; }
+bool yes(nprpc::flat::Boolean b) { return b.get(); }
+
+}  // namespace
+
+// MARK: What the app asks
+
+struct Editor::Line final : Display, idl::IForgeEngine_Servant {
+  Loop& loop;
+  Engine& engine;
+  nprpc::Rpc* rpc = nullptr;
+  std::unique_ptr<Outbox> outbox;
+  bool rayTracing = std::getenv("LAVA_FORGE_NO_RT") == nullptr;
+  double slowest = 0, passed = 0, cpuBefore = 0;
+  int frames = 0;
+  /// Said once each.
+  std::set<std::string> missing;
+
+  Line(Loop& loop, Engine& engine) : loop(loop), engine(engine) {}
+
+  /// Runs what may fail, and hands the reason to the app.
+  template <class F>
+  static auto tried(F&& f) {
+    try {
+      return f();
+    } catch (const nprpc::Exception&) {
+      throw;
+    } catch (const std::exception& wrong) {
+      throw idl::EngineFailure(wrong.what());
+    }
+  }
+  [[noreturn]] static void later(const char* what) { throw idl::EngineFailure(std::string(what) + " cannot be done in the C++ engine yet."); }
+  void unable(const char* what) {
+    if (missing.insert(what).second) notice(std::string(what) + " cannot be done in the C++ engine yet.");
+  }
+
+  // MARK: To the app
+
+  void attach(uint32_t generation, const std::vector<LFBufferInfo>& buffers) override {
+    for (uint32_t slot = 0; slot < buffers.size(); ++slot) {
+      const LFBufferInfo& b = buffers[slot];
+      const idl::ForgeBufferLayout layout{b.width, b.height, b.fourcc, b.modifier, b.offset, b.stride};
+      outbox->ask([&](idl::ForgeViewport& to) { to.AttachBuffer(0, generation, slot, uint32_t(buffers.size()), b.fd, layout, false); });
+    }
+  }
+  void present(uint32_t generation, uint32_t slot, int fence) override {
+    outbox->send("Present", [=](idl::ForgeViewport& to) {
+      if (fence >= 0) to.Present(0, generation, slot, fence);
+      else to.PresentFinished(0, generation, slot);
+    }, [this, generation, slot, fence] {
+      if (fence >= 0) ::close(fence);
+      loop.post([this, generation, slot] { engine.released(generation, slot); });
+    });
+  }
+  void aimed(uint8_t at) override {
+    outbox->send("WalkAim", [at](idl::ForgeViewport& to) { to.WalkAim(at); });
+  }
+  /// The numbers over the picture, some four times a second.
+  void drew(double frame, double draw) override {
+    slowest = std::max(slowest, frame), passed += frame, ++frames;
+    if (passed < 250) return;
+    idl::ForgePerfStats s{};
+    s.frameMs = float(slowest), s.drawCpuMs = float(draw), s.fps = float(1000 * frames / passed), s.skyHour = -1;
+    rusage used{};
+    ::getrusage(RUSAGE_SELF, &used);
+    const auto ms = [](const timeval& t) { return double(t.tv_sec) * 1e3 + double(t.tv_usec) / 1e3; };
+    const double cpu = ms(used.ru_utime) + ms(used.ru_stime);
+    s.cpuPercent = float(100 * (cpu - std::exchange(cpuBefore, cpu)) / passed);
+    if (std::FILE* f = std::fopen("/proc/self/statm", "r")) {
+      long all = 0, here = 0;
+      if (std::fscanf(f, "%ld %ld", &all, &here) == 2) s.ramMb = float(double(here) * double(::sysconf(_SC_PAGESIZE)) / (1 << 20));
+      std::fclose(f);
+    }
+    LFRendererStats r{};
+    lf_renderer_stats(engine.view()->renderer(), &r);
+    s.vramUsedMb = r.vram_used_mb, s.vramBudgetMb = r.vram_budget_mb, s.triangles = r.triangles, s.drawCalls = r.draw_calls;
+    s.viewportW = r.width, s.viewportH = r.height, s.rayTracing = r.ray_tracing;
+    if (const Simulation* w = engine.world()) {
+      const WaterReport water = w->water();
+      s.waterActive = water.bricks > 0, s.waterSleeping = water.resting, s.waterTickMs = water.took * 1000, s.waterBudgetMs = 50;
+      s.waterBricks = water.bricks, s.waterWetCells = water.wetCells, s.waterStoredM3 = float(water.stored), s.waterMaxSpeed = water.fastest;
+      for (const EntityId id : w->machines()) {
+        const auto thing = w->thing(id);
+        const auto state = w->machine(id);
+        if (std::get_if<TurbineSpec>(&*thing)) s.powerActive = true, s.powerMadeKw += state->watts / 1000, s.turbineFlow += state->flow;
+        else if (std::get_if<LampSpec>(&*thing)) s.powerUsedKw += state->watts / 1000;
+      }
+      s.looseCount = w->work().loose, s.looseAwake = w->work().awake;
+    }
+    outbox->send("PerfStats", [s](idl::ForgeViewport& to) { to.PerfStats(s); });
+    slowest = passed = 0, frames = 0;
+  }
+  void notice(const std::string& text) override {
+    std::fprintf(stderr, "LavaForgeEngine: %s\n", text.c_str());
+    outbox->send("Failed", [text](idl::ForgeViewport& to) { to.Failed(text); });
+  }
+  void sceneChanged() override {
+    idl::ForgeScene s{};
+    s.selected = s.selectedSpring = s.previewCamera = -1;
+    s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
+    s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
+    s.studioLight = true, s.rayTracing = rayTracing, s.waterAging = true;
+    s.paused = engine.paused(), s.walking = engine.walking();
+    if (engine.world()) {
+      const WorldSettings& w = engine.world()->settings();
+      s.voxelGravity = w.gravity;
+      // The one thing there is to select, until scenes are edited here.
+      idl::ForgeNode node;
+      node.id = 0, node.parent = -1, node.name = engine.name(), node.shape = 0;
+      s.nodes.push_back(node);
+    }
+    outbox->send("SceneChanged", [s = std::move(s)](idl::ForgeViewport& to) { to.SceneChanged(s); });
+  }
+
+  // MARK: From the app, on the engine's thread
+
+  std::string Start(nprpc::flat::Span<char> renderNode, nprpc::flat::Span<uint64_t> modifiers) override {
+    return tried([&] {
+      const std::string device = engine.start(str(renderNode), {modifiers.begin(), modifiers.end()}, rayTracing);
+      sceneChanged();
+      return device;
+    });
+  }
+  void Resize(uint32_t width, uint32_t height) override {
+    tried([&] { engine.resize(width, height); });
+  }
+  void LoadScene(nprpc::flat::Span<char> path) override {
+    tried([&] {
+      engine.openScene(str(path), [this](const std::string& error) {
+        if (!error.empty()) return notice("The scene could not be opened: " + error);
+        std::string left;
+        for (const std::string& what : engine.skipped()) left += (left.empty() ? "" : ", ") + what;
+        if (!left.empty()) notice("Not in the C++ engine yet: " + left);
+      });
+    });
+  }
+  void NewScene() override {
+    engine.close();
+    sceneChanged();
+  }
+  /// The world as the scene has it.
+  void ResetScene() override {
+    const auto path = engine.path();
+    if (path.empty() || !std::filesystem::is_regular_file(path)) return;
+    try {
+      engine.openScene(path, [this](const std::string& error) {
+        if (!error.empty()) notice("The scene could not be opened: " + error);
+      });
+    } catch (const std::exception& wrong) {
+      notice(wrong.what());
+    }
+  }
+  void SetPaused(nprpc::flat::Boolean paused) override { engine.setPaused(yes(paused)); }
+
+  void Orbit(float dx, float dy) override { engine.orbit(dx, dy); }
+  void Pan(float dx, float dy) override { engine.pan(dx, dy); }
+  void Look(float dx, float dy) override { engine.look(dx, dy); }
+  void Zoom(float notches) override { engine.zoom(notches); }
+  void SetFlyKeys(uint16_t mask) override { engine.setKeys(mask); }
+  void SetFlySpeed(float speed) override { engine.setFlySpeed(speed); }
+  void SetWalking(nprpc::flat::Boolean active) override {
+    tried([&] { engine.setWalking(yes(active)); });
+  }
+  void SetWalkPointer(nprpc::flat::Boolean held) override { engine.setAiming(yes(held)); }
+  void WalkButton(uint8_t button, nprpc::flat::Boolean pressed) override { engine.button(button, yes(pressed)); }
+  void FrameSelected() override {
+    const double radius = engine.world() ? engine.world()->settings().planetRadius : 0;
+    engine.lookAt({}, radius > 0 ? float(3.4 * radius) : 12);
+  }
+  void FocusPoint(float x, float y, float z, float radius) override { engine.lookAt({x, y, z}, std::max(4.0f, 2.5f * radius)); }
+  void SetDebugView(uint8_t flags) override {
+    if (engine.view()) lf_renderer_set_debug_view(engine.view()->renderer(), flags);
+  }
+  void Crash() override { std::abort(); }
+
+  // Sent all the time, and nothing to say about.
+  void Select(int32_t) override {}
+  void Pick(float, float) override {}
+  void Hover(float, float) override {}
+  void PointerDown(float, float) override {}
+  void PointerMove(float, float, float, float) override {}
+  void PointerUp(float, float, float) override {}
+  void SetGizmoMode(uint8_t) override {}
+  void SetStudioLight(nprpc::flat::Boolean) override {}
+  void SetWaterAging(nprpc::flat::Boolean) override {}
+  void SetSpringFlow(float) override {}
+  void SelectSpring(int32_t) override {}
+  void AuditionClip(int32_t, nprpc::flat::Span<char>, float, uint8_t) override {}
+  void SetBuildTool(nprpc::flat::Boolean active, uint8_t, nprpc::flat::Span<char>, uint8_t, uint8_t, uint8_t) override {
+    if (yes(active)) unable("Building");
+  }
+  void SetSculptBrush(nprpc::flat::Boolean active, uint8_t, uint8_t, float, uint8_t, float, float, float, uint8_t, float, float) override {
+    if (yes(active)) unable("Sculpting");
+  }
+
+  // Of stages to come (docs/forge-cpp-rewrite.md).
+  void SetTransform(int32_t, idl::flat::ForgeTransform_Direct) override { unable("Editing a scene"); }
+  void SetFluidParams(int32_t, idl::flat::ForgeFluidParams_Direct) override { unable("Editing a scene"); }
+  void SetBulbIntensity(int32_t, float) override { unable("Editing a scene"); }
+  void SetVolumeModel(int32_t, uint8_t) override { unable("Editing a scene"); }
+  void SetLampClips(int32_t, nprpc::flat::Span<char>) override { later("Editing a scene"); }
+  void SetCameraConfig(int32_t, idl::flat::ForgeCameraConfig_Direct) override { unable("Editing a scene"); }
+  void SetLightConfig(int32_t, idl::flat::ForgeLightConfig_Direct) override { unable("Editing a scene"); }
+  void SetLoose(int32_t, float) override { unable("Editing a scene"); }
+  void SetMaterial(int32_t, idl::flat::ForgeMaterial_Direct) override { unable("Editing a scene"); }
+  int32_t AddNode(uint8_t, int32_t) override { return unable("Editing a scene"), -1; }
+  void DeleteNode(int32_t) override { unable("Editing a scene"); }
+  int32_t DuplicateNode(int32_t) override { return unable("Editing a scene"), -1; }
+  void RenameNode(int32_t, nprpc::flat::Span<char>) override { unable("Editing a scene"); }
+  void Undo() override { unable("Undo"); }
+  void Redo() override { unable("Redo"); }
+  void SaveScene(nprpc::flat::Span<char>) override { later("Saving a scene"); }
+  void SetPreviewCamera(int32_t node) override {
+    if (node >= 0) later("A preview");
+  }
+  idl::ForgeScripts LoadScripts(nprpc::flat::Span<char>) override { later("Running scripts"); }
+  void SetScript(int32_t, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { later("Running scripts"); }
+  idl::ForgeImport ImportModel(nprpc::flat::Span<char>) override { later("Importing a model"); }
+  void SetEnvironment(nprpc::flat::Span<char> path) override {
+    if (path.size()) later("Another surrounding");
+  }
+  void LoadSculptStamp(nprpc::flat::Span<char>, int32_t) override { unable("Sculpting"); }
+  void SculptUndo(int32_t) override { unable("Sculpting"); }
+  void FocusSpring(int32_t) override {}
+  void RemoveSpring(int32_t) override { unable("Editing a scene"); }
+  void SetVoxelConfig(int32_t, uint32_t, float, int32_t) override { unable("Editing a scene"); }
+  void SetVoxelLod(int32_t, int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, float) override { unable("Another level of detail"); }
+  void SetVoxelDebug(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean) override {}
+  void SetVoxelMesher(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean) override { unable("Another mesher"); }
+  void SetVoxelSeaLevel(int32_t, nprpc::flat::Boolean, float) override { unable("Editing a scene"); }
+  void SetVoxelGravity(int32_t, float) override { unable("Editing a scene"); }
+  void SetSky(idl::flat::ForgeSky_Direct) override { later("A sky"); }
+  void SetSkyHour(float) override { unable("A sky"); }
+  void SetRayTracing(nprpc::flat::Boolean enabled) override {
+    if (yes(enabled) != rayTracing) later("Switching ray tracing while it runs");
+  }
+  std::string PlcAction(nprpc::flat::Span<char>, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { return "{}"; }
+  std::string HmiAction(nprpc::flat::Span<char>, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { return "{}"; }
+};
+
+// MARK: Coming and going
+
+Editor::Editor(std::unique_ptr<Line> line) : line_(std::move(line)) {}
+Editor::~Editor() {
+  line_->engine.setDisplay(nullptr);
+  line_->outbox.reset();
+}
+
+std::unique_ptr<Editor> Editor::connect(Loop& loop, Engine& engine, const std::string& viewport, std::string& error) {
+  try {
+    auto line = std::make_unique<Line>(loop, engine);
+    line->rpc = nprpc::RpcBuilder().set_log_level(nprpc::LogLevel::warn).build();
+    line->rpc->start_thread_pool(2);
+    nprpc::DispatchExecutor executor{};
+    executor.ctx = &loop;
+    executor.post = [](void* to, nprpc::DispatchExecutor::WorkFn work, void* arg) { static_cast<Loop*>(to)->post([work, arg] { work(arg); }); };
+    executor.is_running_on = [](void* on) { return static_cast<Loop*>(on)->here(); };
+    nprpc::Poa* poa = line->rpc->create_poa()
+                          .with_max_objects(1)
+                          .with_lifespan(nprpc::PoaPolicy::Lifespan::Persistent)
+                          .with_dispatch_executor(executor)
+                          .build();
+    const nprpc::ObjectId self = poa->activate_object(line.get(), nprpc::ObjectActivationFlags::shm);
+
+    nprpc::Object* app = nprpc::Object::from_string(viewport);
+    if (!app || !app->select_endpoint()) {
+      error = "the app's viewport cannot be reached";
+      return nullptr;
+    }
+    // Longer than a call takes: the first frame waits for the compositor.
+    app->set_timeout(5000);
+    nprpc::ObjectPtr<idl::ForgeViewport> to(nprpc::narrow<idl::ForgeViewport>(app));
+    if (!to) {
+      error = "that is no viewport of this version";
+      return nullptr;
+    }
+    line->outbox = std::make_unique<Outbox>(std::move(to));
+    engine.setDisplay(line.get());
+    line->outbox->send("Hello", [reference = self.to_string()](idl::ForgeViewport& v) { v.Hello(reference); });
+    return std::unique_ptr<Editor>(new Editor(std::move(line)));
+  } catch (const std::exception& wrong) {
+    error = wrong.what();
+    return nullptr;
+  }
+}
+
+}  // namespace forge

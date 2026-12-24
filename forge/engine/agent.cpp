@@ -1,0 +1,409 @@
+#include "agent.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <glaze/glaze.hpp>
+#include <span>
+#include <stdexcept>
+
+namespace forge {
+
+/// Every field of every command. One that does not exist is an error, so that
+/// a slip of the pen is not passed over.
+struct AgentAsk {
+  std::string cmd;
+  std::optional<std::string> path, player, thing, action, kind;
+  std::optional<std::vector<double>> at, target, look_from, near, heading;
+  std::optional<std::vector<std::string>> keys;
+  std::optional<float> size, density, radius, distance, yaw, pitch, roll;
+  std::optional<double> patience, within;
+  std::optional<uint32_t> ticks, width, height, limit;
+  std::optional<bool> paused, active, on;
+};
+
+using Point = std::array<double, 3>;
+struct AgentPlayer {
+  std::string id;
+  Point at{};
+  std::array<float, 3> velocity{}, heading{};
+  float pitch = 0;
+  bool on_ground = false, swimming = false;
+  std::string holding, standing;
+  std::optional<double> water_over_feet;
+};
+struct AgentThing {
+  std::string id, kind;
+  Point at{};
+  double distance = 0;
+  std::optional<bool> asleep, on;
+  std::optional<std::string> part;
+  std::optional<float> flow, head, level, watts;
+};
+struct AgentWater {
+  uint64_t steps = 0, late = 0;
+  bool resting = false, on_gpu = false;
+  double added = 0, stored = 0, error = 0, exchanged = 0, in_lakes = 0, lakes_error = 0;
+  uint64_t drawings = 0;
+};
+struct AgentReply {
+  bool ok = true;
+  std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64;
+  std::optional<uint64_t> tick;
+  std::optional<bool> paused, opening, settled;
+  std::optional<std::vector<std::string>> skipped;
+  std::optional<std::vector<AgentPlayer>> players;
+  std::optional<std::vector<AgentThing>> things;
+  std::optional<uint32_t> count, width, height, frames, ground_chunks;
+  std::optional<AgentWater> water;
+  std::optional<double> gravity, planet_radius, slowest_tick_ms, slowest_frame_ms;
+  std::optional<Point> target, eye;
+  std::optional<float> distance;
+};
+
+namespace {
+
+/// Nobody has more to say than this in a line.
+constexpr size_t kLongest = 1 << 20;
+
+std::string name(EntityId id) { return id ? std::to_string(id.index) + ":" + std::to_string(id.generation) : ""; }
+EntityId idOf(const std::string& text) {
+  EntityId id;
+  if (std::sscanf(text.c_str(), "%u:%u", &id.index, &id.generation) != 2 || !id) throw std::runtime_error("\"" + text + "\" is no id");
+  return id;
+}
+Point point(DVec3 v) { return {v.x, v.y, v.z}; }
+DVec3 place(std::span<const double> p) {
+  if (p.size() != 3) throw std::runtime_error("a place has three numbers");
+  if (!std::isfinite(p[0] + p[1] + p[2])) throw std::runtime_error("that is nowhere");
+  return {p[0], p[1], p[2]};
+}
+std::array<float, 3> triple(Vec3 v) { return {v.x, v.y, v.z}; }
+
+template <class T>
+const T& need(const std::optional<T>& value, const char* what) {
+  if (!value) throw std::runtime_error(std::string("missing ") + what);
+  return *value;
+}
+
+const char* said(Outcome o) {
+  switch (o) {
+    case Outcome::Done: return "done";
+    case Outcome::Forgotten: return "too old to say";
+    case Outcome::NoSuchPlayer: return "no such player";
+    case Outcome::NoSuchThing: return "no such thing";
+    case Outcome::Taken: return "taken";
+    case Outcome::TooFar: return "too far";
+    case Outcome::TooHeavy: return "too heavy";
+    case Outcome::HandsFull: return "hands full";
+    case Outcome::HandsEmpty: return "hands empty";
+  }
+  return "";
+}
+
+uint16_t keysOf(const std::vector<std::string>& names) {
+  static const std::map<std::string, uint16_t> known{{"forward", kForward}, {"backward", kBackward}, {"left", kLeft}, {"right", kRight},
+                                                     {"up", kUp}, {"down", kDown}, {"boost", kBoost}};
+  uint16_t keys = 0;
+  for (const std::string& n : names) {
+    const auto it = known.find(n);
+    if (it == known.end()) throw std::runtime_error("\"" + n + "\" is no key");
+    keys |= it->second;
+  }
+  return keys;
+}
+
+std::string base64(const std::vector<uint8_t>& bytes) {
+  static constexpr char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve((bytes.size() + 2) / 3 * 4);
+  for (size_t i = 0; i < bytes.size(); i += 3) {
+    const size_t n = std::min<size_t>(3, bytes.size() - i);
+    uint32_t v = 0;
+    for (size_t k = 0; k < 3; ++k) v = v << 8 | (k < n ? bytes[i + k] : 0);
+    for (size_t k = 0; k < 4; ++k) out += k <= n ? digits[v >> (18 - 6 * k) & 63] : '=';
+  }
+  return out;
+}
+
+std::string text(const AgentReply& reply) {
+  std::string out;
+  if (glz::write_json(reply, out)) out = R"({"ok":false,"error":"the answer could not be written"})";
+  return out;
+}
+
+AgentPlayer describe(const Simulation& world, EntityId id, const PlayerState& p) {
+  return {name(id), point(p.at), triple(p.velocity), triple(p.heading), p.pitch, p.onGround, p.swimming, name(p.holding),
+          name(p.standing), world.waterOver(p.at)};
+}
+
+/// Nothing for what is nowhere in particular.
+std::optional<AgentThing> describe(const Simulation& world, EntityId id) {
+  const auto thing = world.thing(id);
+  if (!thing) return std::nullopt;
+  AgentThing out;
+  out.id = name(id);
+  const auto is = [&](const char* kind, DVec3 at) { out.kind = kind, out.at = point(at); };
+  if (std::get_if<LooseSpec>(&*thing)) {
+    const LooseState s = *world.loose(id);
+    is("loose", s.pose.at), out.asleep = s.asleep;
+  } else if (const auto* t = std::get_if<TurbineSpec>(&*thing)) {
+    is("turbine", t->pose.at);
+  } else if (const auto* l = std::get_if<LampSpec>(&*thing)) {
+    is("lamp", l->at);
+  } else if (const auto* p = std::get_if<PoleSpec>(&*thing)) {
+    is("pole", p->at);
+  } else if (const auto* t = std::get_if<TransformerSpec>(&*thing)) {
+    is("transformer", t->at);
+  } else if (const auto* s = std::get_if<SpringSpec>(&*thing)) {
+    is("spring", s->at), out.flow = s->flow;
+  } else if (const auto* b = std::get_if<BlocksSpec>(&*thing)) {
+    is("blocks", b->pose.at);
+  } else if (const auto* c = std::get_if<CableSpec>(&*thing)) {
+    is("cable", (c->from + c->to) * 0.5);
+  } else {
+    return std::nullopt;
+  }
+  if (const auto m = world.machine(id)) out.on = m->on, out.flow = m->flow, out.head = m->head, out.level = m->level, out.watts = m->watts;
+  return out;
+}
+
+}  // namespace
+
+// MARK: What can be asked
+
+void Agent::handle(const std::string& line, Answer answer) {
+  AgentAsk ask;
+  AgentReply reply;
+  const auto fail = [&answer](const std::string& why) {
+    AgentReply no;
+    no.ok = false, no.error = why;
+    answer(text(no));
+  };
+  if (const auto wrong = glz::read_json(ask, line)) {
+    // It quotes the line, which may be anything.
+    std::string why = glz::format_error(wrong, line);
+    std::ranges::replace_if(why, [](char c) { return c < ' ' || c > '~'; }, '?');
+    return fail(why);
+  }
+  const auto world = [this]() -> Simulation& {
+    if (!engine_.world()) throw std::runtime_error("there is no world open");
+    return *engine_.world();
+  };
+  const auto later = [answer](const std::string& error) {
+    AgentReply out;
+    out.ok = error.empty();
+    if (!out.ok) out.error = error;
+    answer(text(out));
+  };
+  try {
+    const std::string& cmd = ask.cmd;
+    if (cmd == "ping") {
+      if (engine_.view()) reply.device = engine_.view()->device();
+      reply.world = engine_.name(), reply.opening = engine_.opening(), reply.paused = engine_.paused();
+      if (engine_.world()) reply.tick = engine_.world()->tick();
+
+    } else if (cmd == "load_scene") {
+      return engine_.openScene(need(ask.path, "path"), later);
+    } else if (cmd == "load_world") {
+      return engine_.openSave(need(ask.path, "path"), later);
+    } else if (cmd == "save_world") {
+      engine_.save(need(ask.path, "path"), later);
+      // A paused world does not come to a tick where it can be saved.
+      for (int i = 0; engine_.paused() && i < 6; ++i) engine_.tick(1);
+      return;
+
+    } else if (cmd == "get_scene") {
+      const Simulation& w = world();
+      reply.world = engine_.name(), reply.path = engine_.path().string(), reply.skipped = engine_.skipped();
+      reply.tick = w.tick(), reply.paused = engine_.paused();
+      reply.gravity = w.settings().gravity, reply.planet_radius = w.settings().planetRadius;
+      const WaterReport r = w.water();
+      reply.water = AgentWater{r.steps, r.late, r.resting, r.onGpu, r.added, r.stored, r.error, r.exchanged, r.inLakes, r.lakesError, r.drawings};
+      reply.count = uint32_t(w.everything().size());
+      reply.players.emplace();
+      for (const EntityId id : w.everything())
+        if (const auto p = w.player(id)) reply.players->push_back(describe(w, id, *p));
+
+    } else if (cmd == "things") {
+      // The nearest first: of a kind, round a place.
+      const Simulation& w = world();
+      const DVec3 round = ask.near ? place(*ask.near) : ask.player ? need(w.player(idOf(*ask.player)), "player").at : engine_.camera().eye();
+      reply.things.emplace();
+      for (const EntityId id : w.everything()) {
+        auto t = describe(w, id);
+        if (!t || (ask.kind && t->kind != *ask.kind)) continue;
+        t->distance = length(place(t->at) - round);
+        if (!ask.within || t->distance <= *ask.within) reply.things->push_back(std::move(*t));
+      }
+      std::ranges::sort(*reply.things, {}, &AgentThing::distance);
+      reply.count = uint32_t(reply.things->size());
+      if (reply.things->size() > ask.limit.value_or(50)) reply.things->resize(ask.limit.value_or(50));
+
+    } else if (cmd == "set_paused") {
+      engine_.setPaused(need(ask.paused, "paused"));
+      reply.paused = engine_.paused();
+    } else if (cmd == "tick") {
+      const uint32_t count = ask.ticks.value_or(1);
+      if (count > 3600) throw std::runtime_error("no more than 3600 ticks at once");
+      engine_.tick(count);
+      reply.tick = world().tick();
+
+    } else if (cmd == "join") {
+      DVec3 at = engine_.camera().target;
+      if (ask.at) at = place(*ask.at);
+      const Vec3 heading = ask.heading ? Vec3(place(*ask.heading)) : engine_.camera().forward();
+      reply.player = name(engine_.join(at, heading));
+    } else if (cmd == "leave") {
+      engine_.leave(idOf(need(ask.player, "player")));
+    } else if (cmd == "crate") {
+      reply.thing = name(engine_.crate(place(need(ask.at, "at")), ask.size.value_or(0.6f), ask.density.value_or(250)));
+    } else if (cmd == "steer") {
+      const EntityId id = idOf(need(ask.player, "player"));
+      const auto state = world().player(id);
+      if (!state) throw std::runtime_error("there is no such player");
+      Input input{.keys = keysOf(ask.keys.value_or(std::vector<std::string>{})), .heading = state->heading, .pitch = ask.pitch.value_or(state->pitch)};
+      if (ask.heading) input.heading = Vec3(place(*ask.heading));
+      if (ask.target) input.heading = Vec3(place(*ask.target) - state->at);
+      engine_.steer(id, input);
+    } else if (cmd == "act") {
+      const std::string& what = need(ask.action, "action");
+      const auto thing = [&] { return idOf(need(ask.thing, "thing")); };
+      const Action action = what == "lift"     ? Action(Lift{thing()})
+                            : what == "put"    ? Action(LetGo{false})
+                            : what == "throw"  ? Action(LetGo{true})
+                            : what == "switch" ? Action(Switch{thing(), need(ask.on, "on")})
+                                               : throw std::runtime_error("an action is lift, put, throw or switch");
+      engine_.ask(idOf(need(ask.player, "player")), action, [answer](const Result& r) {
+        AgentReply out;
+        out.ok = r.outcome == Outcome::Done, out.outcome = said(r.outcome), out.tick = r.tick;
+        if (!out.ok) out.error = said(r.outcome);
+        answer(text(out));
+      });
+      if (engine_.paused()) engine_.tick(1);
+      return;
+
+    } else if (cmd == "dig" || cmd == "fill" || cmd == "pour") {
+      const DVec3 at = place(need(ask.at, "at"));
+      const float radius = need(ask.radius, "radius");
+      if (!(radius > 0) || radius > 64) throw std::runtime_error("a radius is over 0 and at most 64 m");
+      if (cmd == "dig") world().dig(at, radius);
+      else if (cmd == "fill") world().fill(at, radius);
+      else world().pour(at, radius);
+
+    } else if (cmd == "set_walking") {
+      engine_.setWalking(need(ask.active, "active"));
+      reply.player = name(engine_.me());
+    } else if (cmd == "set_orbit_camera") {
+      Camera& c = engine_.camera();
+      engine_.follow({}, 0);
+      if (ask.look_from) {
+        // From here to there, with the horizon level.
+        const DVec3 to = place(need(ask.target, "target")), from = place(*ask.look_from);
+        const double radius = world().settings().planetRadius;
+        const float far = float(length(to - from));
+        if (!(far > 0)) throw std::runtime_error("that is nowhere to look");
+        c.follow(to, Vec3(to - from) * (1 / far), radius > 0 ? Vec3(normalized(from)) : Vec3{0, 1, 0}, far);
+      } else {
+        if (ask.target) c.target = place(*ask.target);
+        if (ask.distance) c.distance = std::max(*ask.distance, 0.2f);
+        if (ask.yaw || ask.pitch || ask.roll) c.setAngles(ask.yaw.value_or(0), ask.pitch.value_or(0), ask.roll.value_or(0));
+      }
+      reply.target = point(c.target), reply.eye = point(c.eye()), reply.distance = c.distance;
+    } else if (cmd == "follow") {
+      engine_.follow(ask.player ? idOf(*ask.player) : EntityId{}, ask.distance.value_or(4));
+
+    } else if (cmd == "resize") {
+      engine_.resize(need(ask.width, "width"), need(ask.height, "height"));
+    } else if (cmd == "screenshot") {
+      return engine_.takePicture(ask.patience.value_or(20), [answer](const Engine::Picture& p, const std::string& error) {
+        AgentReply out;
+        out.ok = error.empty();
+        if (out.ok) out.png_base64 = base64(p.png), out.width = p.width, out.height = p.height, out.settled = p.settled;
+        else out.error = error;
+        answer(text(out));
+      });
+    } else if (cmd == "get_settings") {
+      if (engine_.view()) reply.device = engine_.view()->device(), reply.ground_chunks = engine_.view()->groundChunks();
+      reply.paused = engine_.paused(), reply.frames = engine_.frames();
+      const auto [tick, frame] = engine_.slowest();
+      reply.slowest_tick_ms = tick, reply.slowest_frame_ms = frame;
+
+    } else {
+      throw std::runtime_error("the C++ engine does not know \"" + cmd + "\"");
+    }
+  } catch (const std::exception& wrong) {
+    return fail(wrong.what());
+  }
+  answer(text(reply));
+}
+
+// MARK: The line
+
+std::unique_ptr<Agent> Agent::listen(Engine& engine, uint16_t port, std::string& error) {
+  const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  const int one = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  sockaddr_in at{};
+  at.sin_family = AF_INET;
+  at.sin_port = htons(port);
+  at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (fd < 0 || ::bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof at) != 0 || ::listen(fd, 8) != 0) {
+    error = std::error_code(errno, std::generic_category()).message();
+    if (fd >= 0) ::close(fd);
+    return nullptr;
+  }
+  return std::unique_ptr<Agent>(new Agent(engine, fd));
+}
+
+Agent::~Agent() { ::close(listener_); }
+Agent::Peer::~Peer() { ::close(fd); }
+
+void Agent::watch(std::vector<pollfd>& into) const {
+  into.push_back({listener_, POLLIN, 0});
+  for (const auto& p : peers_) {
+    const short events = short((p->over ? 0 : POLLIN) | (p->out.empty() ? 0 : POLLOUT));
+    if (events) into.push_back({p->fd, events, 0});
+  }
+}
+
+void Agent::serve() {
+  for (int fd; (fd = ::accept4(listener_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK)) >= 0;) {
+    peers_.push_back(std::make_shared<Peer>());
+    peers_.back()->fd = fd;
+  }
+  // By a copy: what is asked may take a while, and the list is ours.
+  for (const auto& p : std::vector(peers_)) {
+    char some[65536];
+    ssize_t n = 0;
+    while (!p->over && (n = ::read(p->fd, some, sizeof some)) > 0) p->in.append(some, size_t(n));
+    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) p->over = true;
+    if (p->in.size() > kLongest && p->in.find('\n') == std::string::npos) p->over = true, p->in.clear();
+    for (size_t end; (end = p->in.find('\n')) != std::string::npos;) {
+      const std::string line = p->in.substr(0, end);
+      p->in.erase(0, end + 1);
+      ++p->owed;
+      handle(line, [peer = std::weak_ptr(p)](std::string answer) {
+        if (const auto to = peer.lock()) to->out += answer + "\n", --to->owed;
+      });
+    }
+  }
+  std::erase_if(peers_, [](const std::shared_ptr<Peer>& p) {
+    while (!p->out.empty()) {
+      const ssize_t n = ::send(p->fd, p->out.data(), p->out.size(), MSG_NOSIGNAL);
+      if (n > 0) p->out.erase(0, size_t(n));
+      else if (n < 0 && errno == EINTR) continue;
+      else if (n < 0 && errno == EAGAIN) return false;
+      else return true;
+    }
+    // It may have closed its end and still wait for an answer.
+    return p->over && p->owed == 0;
+  });
+}
+
+}  // namespace forge

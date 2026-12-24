@@ -1,0 +1,66 @@
+#pragma once
+// The terrain as it is looked at: a volume of its own beside the one that is
+// solid, cut finer where the eye is, and dug by the same cuts in the same
+// order. Meshed on threads and swapped in whole, so nobody sees half a change.
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "forge/client/camera.hpp"
+#include "forge/simulation.hpp"
+#include "lava_forge_cms.h"
+#include "lava_forge_render.h"
+
+namespace forge {
+
+class GroundView {
+ public:
+  /// Of the world as it is now. Null with a reason, or without one when it
+  /// has no ground.
+  static std::unique_ptr<GroundView> make(LFRenderer* renderer, const Simulation& world, DVec3 eye, float focal, std::string& error);
+  ~GroundView();
+  GroundView(const GroundView&) = delete;
+  GroundView& operator=(const GroundView&) = delete;
+
+  void cut(const Cut& cut);
+  /// Once a frame: takes in what is meshed, a part of it, and asks for what
+  /// the eye needs next. `focal` in pixels.
+  void advance(DVec3 eye, float focal);
+  /// `sea`: how high the water its frame is for stands (LFOcean).
+  void draw(DVec3 eye, std::optional<double> sea, std::vector<LFInstance>& into) const;
+
+  double radius() const { return lf_cms_planet_radius(volume_); }
+  uint32_t chunks() const { return uint32_t(chunks_.size()); }
+  /// Nothing newer is on its way to what is drawn.
+  bool settled() const { return quiet_ > 1; }
+
+ private:
+  struct Chunk {
+    uint32_t mesh = 0;
+    Vec3 origin;
+  };
+  struct Staging {
+    std::vector<uint32_t> ids;
+    size_t next = 0;
+    std::map<uint32_t, Chunk> made;
+  };
+  GroundView(LFRenderer* renderer) : renderer_(renderer), volume_(lf_cms_create()) {}
+  float detail(DVec3 eye, float focal) const;
+  void upload();
+  void drop(Staging& staging);
+
+  LFRenderer* renderer_;
+  LFCmsVolume* volume_;
+  std::shared_ptr<const LFCmsPlanet> planet_;
+  std::filesystem::path edits_;
+  float extent_ = 0;
+  uint32_t material_ = 0;
+  std::map<uint32_t, Chunk> chunks_;
+  Staging staging_;
+  /// Frames in which nothing came and nothing was missing.
+  int quiet_ = 0;
+  DVec3 quietAt_;
+};
+
+}  // namespace forge

@@ -19,8 +19,8 @@ constexpr float kDrift = 0.02f;
 constexpr float kTell = 0.04f;
 }  // namespace
 
-std::unique_ptr<Lakes> Lakes::make(Ground& ground, double sea, std::string& error) {
-  std::unique_ptr<Lakes> lakes(new Lakes(ground, sea));
+std::unique_ptr<Lakes> Lakes::make(Ground& ground, double sea, bool drawn, std::string& error) {
+  std::unique_ptr<Lakes> lakes(new Lakes(ground, sea, drawn));
   char why[256]{};
   lakes->ground_ = lf_cms_planet_ground(ground.planet(), kMapLevel, why, sizeof why);
   if (lakes->ground_) lakes->rivers_ = lf_cms_planet_rivers(ground.planet(), sea, why, sizeof why);
@@ -58,7 +58,7 @@ std::future<Lakes::Solved> Lakes::solve(const LFCmsWater* previous) {
     LFCmsWater* water = lf_cms_ground_water(ground, sea, previous, 1, LF_CMS_WATER_WET_AT_ONCE, cells.data(), volumes.data(),
                                             uint32_t(cells.size()), why, sizeof why);
     lf_cms_ground_destroy(ground);
-    lf_cms_water_trim(water);  // nobody draws it
+    if (!drawn_) lf_cms_water_trim(water);
     Solved out{water, why, {}};
     if (!water) return out;
     told_.resize(lf_cms_water_moved(water, 0, nullptr, 0, nullptr), std::numeric_limits<float>::quiet_NaN());

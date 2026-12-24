@@ -91,6 +91,7 @@ struct Saved {
     EntityId a, b;
     float metres = 0;
     int aSide = 0, bSide = 0;
+    DVec3 from, to;
   };
 
   int version = 1;
@@ -234,7 +235,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   }
   for (const entt::entity e : cables) {
     const Cable& c = registry.get<Cable>(e);
-    out.cables.push_back({id(e), {id(c.a), id(c.b), c.metres, c.aSide, c.bSide}});
+    out.cables.push_back({id(e), {id(c.a), id(c.b), c.metres, c.aSide, c.bSide, c.from, c.to}});
   }
 
   for (const Cut& c : cuts) out.cuts.push_back({c.at, c.radius, c.add});
@@ -310,7 +311,10 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   for (const auto& s : in.lamps) name(lamp(s.is.spec, s.is.on, s.id), s.is.part);
   for (const auto& s : in.poles) name(pole(s.is.spec, s.id), s.is.part);
   for (const auto& s : in.transformers) name(transformer(s.is.spec, s.id), s.is.part);
-  for (const auto& s : in.cables) good &= bool(cable(s.is.a, s.is.b, s.is.metres, s.is.aSide, s.is.bSide, s.id));
+  for (const auto& s : in.cables) {
+    const std::pair ends{s.is.from, s.is.to};
+    good &= bool(cable(s.is.a, s.is.b, s.is.metres, s.is.aSide, s.is.bSide, &ends, s.id));
+  }
   for (const auto& s : in.springs) good &= bool(spring(s.is, s.id));
   for (const auto& s : in.loose) {
     LooseSpec spec;

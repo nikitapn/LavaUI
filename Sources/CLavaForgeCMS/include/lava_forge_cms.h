@@ -718,6 +718,10 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
 /// It must outlive the volumes that use it.
 typedef struct LFCmsDevice LFCmsDevice;
 LFCmsDevice *lf_cms_device_create(const char *name, char *error, size_t error_capacity);
+/// One of a renderer's, as lf_cms_set_shared_gpu_context takes it: all of it
+/// is borrowed, and has to outlive this.
+LFCmsDevice *lf_cms_device_borrow(void *physical_device, void *device, void *queue, uint32_t queue_family,
+                                  void *queue_mutex, void *allocator, const char *name);
 void lf_cms_device_destroy(LFCmsDevice *device);
 const char *lf_cms_device_name(const LFCmsDevice *device);
 /// For the volume's water only: its terrain is not meshed there.

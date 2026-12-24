@@ -1,0 +1,174 @@
+#pragma once
+// The engine LavaForge starts: a world that goes by whole ticks, somebody who
+// walks in it, and the picture of it. The app and the agent ask the same of
+// it, on its one thread (Loop).
+#include <deque>
+#include <future>
+#include <set>
+#include <utility>
+
+#include "forge/client/view.hpp"
+
+namespace forge {
+
+/// Who shows the frames and hears of what happens. Without one the engine
+/// draws only what it is asked for.
+class Display {
+ public:
+  virtual ~Display() = default;
+  /// New buffers, `count` of them; throws when they are not taken.
+  virtual void attach(uint32_t generation, const std::vector<LFBufferInfo>& buffers) = 0;
+  /// `fence`: a sync_file that is now its own, or -1 when the frame is done.
+  /// Engine::released gives the buffer back.
+  virtual void present(uint32_t generation, uint32_t slot, int fence) = 0;
+  /// Another world, or it was paused, or somebody walks.
+  virtual void sceneChanged() = 0;
+  virtual void aimed(uint8_t at) = 0;
+  /// After each frame: since the one before, and what drawing took, ms.
+  virtual void drew(double frame, double draw) = 0;
+  /// For the user.
+  virtual void notice(const std::string& text) = 0;
+};
+
+class Engine {
+ public:
+  explicit Engine(std::filesystem::path parts) : parts_(std::move(parts)) {}
+  ~Engine();
+  void setDisplay(Display* display) { display_ = display; }
+
+  // What cannot be done throws a std::runtime_error, for the user to read.
+
+  /// The GPU's name.
+  std::string start(const std::string& renderNode, const std::vector<uint64_t>& modifiers, bool rayTracing);
+  void resize(uint32_t width, uint32_t height);
+  void released(uint32_t generation, uint32_t slot);
+
+  /// Once a frame: the ticks that are due after `delta` seconds, and a
+  /// picture if anybody is there to see it.
+  void frame(double delta);
+
+  using Done = std::function<void(const std::string& error)>;
+  /// Opened beside the frames, as a planet takes seconds. The world there is
+  /// goes on until then, and stays when that fails.
+  void openScene(const std::filesystem::path& scene, Done done);
+  void openSave(const std::filesystem::path& folder, Done done);
+  void close();
+  /// Done at the next tick where all of it agrees.
+  void save(const std::filesystem::path& folder, Done done);
+
+  void setPaused(bool paused);
+  bool paused() const { return paused_; }
+  /// So many at once, while it is paused, with the water on time.
+  void tick(uint32_t count);
+
+  Simulation* world() { return world_.get(); }
+  View* view() { return view_.get(); }
+  const std::string& name() const { return name_; }
+  const std::filesystem::path& path() const { return path_; }
+  /// What of the scene is not in the world.
+  const std::vector<std::string>& skipped() const { return skipped_; }
+  bool opening() const { return opening_.valid(); }
+
+  /// Before the next tick. `then` hears how it went after it.
+  void ask(EntityId player, const Action& action, std::function<void(const Result&)> then = {});
+  /// What they hold down until told otherwise.
+  void steer(EntityId player, Input input);
+  EntityId join(DVec3 at, Vec3 heading);
+  void leave(EntityId player);
+  EntityId crate(DVec3 at, float size, float density);
+
+  // The one who walks at this screen, and the camera.
+  void setWalking(bool active);
+  bool walking() const { return bool(me_); }
+  EntityId me() const { return me_; }
+  void setKeys(uint16_t keys);
+  void setFlySpeed(float speed) { flySpeed_ = std::clamp(speed, 0.01f, 10000.0f); }
+  /// The app holds the pointer: the middle of the picture aims.
+  void setAiming(bool aiming);
+  void button(uint8_t which, bool pressed);
+  void orbit(float dx, float dy);
+  void look(float dx, float dy);
+  void pan(float dx, float dy);
+  void zoom(float notches);
+  void lookAt(DVec3 target, float distance);
+  Camera& camera() { return camera_; }
+  /// From behind them, or their eyes at 0; nobody: the camera is let go of.
+  void follow(EntityId player, float distance);
+
+  /// A picture as a PNG once nothing newer is on its way to it, or after
+  /// `patience` seconds.
+  struct Picture {
+    std::vector<uint8_t> png;
+    uint32_t width = 0, height = 0;
+    bool settled = true;
+  };
+  void takePicture(double patience, std::function<void(const Picture&, const std::string& error)> then);
+  uint32_t frames() const { return drawn_; }
+  /// The slowest tick and frame since this was last asked, milliseconds.
+  std::pair<double, double> slowest() { return {std::exchange(slowTick_, 0), std::exchange(slowFrame_, 0)}; }
+
+ private:
+  struct Opened {
+    std::unique_ptr<Simulation> world;
+    std::vector<std::string> skipped;
+    std::string error;
+    std::filesystem::path path;
+    std::string name;
+    std::optional<Camera> camera;
+  };
+  void begin(std::function<Opened()> open, Done done);
+  void adopt(Opened opened);
+  void step();
+  void moveCamera(float seconds);
+  void turn(float dx, float dy);
+  void aim();
+  Vec3 upAt(DVec3 at) const;
+  std::optional<uint32_t> freeSlot() const;
+  void draw();
+  void answerPictures(uint32_t slot);
+
+  std::filesystem::path parts_;
+  Display* display_ = nullptr;
+  // In this order: what a world draws on outlives it.
+  std::unique_ptr<View> view_;
+  std::unique_ptr<Simulation> world_;
+  std::string name_;
+  std::filesystem::path path_;
+  std::vector<std::string> skipped_;
+  std::future<Opened> opening_;
+  Done opened_;
+  std::deque<Done> saved_;
+
+  bool paused_ = false;
+  double owed_ = 0;
+
+  struct Steered {
+    Input input;
+    uint32_t requests = 0;
+  };
+  std::map<EntityId, Steered> steered_;
+  std::vector<Request> requests_;
+  std::map<std::pair<EntityId, uint32_t>, std::function<void(const Result&)>> waiting_;
+
+  Camera camera_;
+  EntityId me_, followed_;
+  uint16_t keys_ = 0;
+  float flySpeed_ = 8;
+  bool aiming_ = false;
+  uint8_t aimedAt_ = 0;
+  EntityId aimedThing_;
+  float distance_ = 4, room_ = 4;
+
+  double sinceLast_ = 0;
+  uint32_t width_ = 0, height_ = 0, generation_ = 0, lastSlot_ = 0;
+  std::set<uint32_t> free_;
+  struct Wanted {
+    double patience;
+    std::function<void(const Picture&, const std::string&)> then;
+  };
+  std::vector<Wanted> pictures_;
+  uint32_t drawn_ = 0;
+  double slowTick_ = 0, slowFrame_ = 0;
+};
+
+}  // namespace forge

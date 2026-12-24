@@ -1,0 +1,132 @@
+// LavaForge's engine. The app starts it with --viewport and gets the frames;
+// started by hand with a scene it draws for the agent alone, with no window
+// and no compositor.
+#include <csignal>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <drm_fourcc.h>
+#include <filesystem>
+
+#include "agent.hpp"
+#include "editor.hpp"
+
+namespace {
+
+volatile std::sig_atomic_t over = 0;
+
+int usage() {
+  std::fprintf(stderr,
+               "LavaForgeEngine --viewport <reference>        for LavaForge\n"
+               "LavaForgeEngine --headless [--scene <scene.json>] [--world <saved folder>]\n"
+               "                [--gpu /dev/dri/renderD128] [--size 1280x720] [--paused]\n"
+               "Asked by text on 127.0.0.1:$LAVA_FORGE_AGENT_PORT (9877; 0 for nobody).\n");
+  return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  using namespace forge;
+  std::string viewport, scene, saved, gpu;
+  unsigned width = 1280, height = 720;
+  bool headless = false, paused = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    const auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+    if (arg == "--viewport") viewport = value();
+    else if (arg == "--headless") headless = true;
+    else if (arg == "--scene") scene = value();
+    else if (arg == "--world") saved = value();
+    else if (arg == "--gpu") gpu = value();
+    else if (arg == "--paused") paused = true;
+    else if (arg == "--size") {
+      if (std::sscanf(value().c_str(), "%ux%u", &width, &height) != 2 || !width || !height || width > 8192 || height > 8192) return usage();
+    } else return usage();
+  }
+  if (viewport.empty() != headless) return usage();
+  const pid_t parent = getppid();
+  // The app goes, and nobody would say so.
+  if (!headless && lf_die_with_parent(parent, SIGTERM) != 1) return 0;
+  for (const int signal : {SIGINT, SIGTERM}) std::signal(signal, [](int) { over = 1; });
+
+  const char* parts = std::getenv("LAVA_FORGE_PARTS");
+  Loop loop;
+  Engine engine(parts ? parts : FORGE_PARTS);
+
+  std::string error;
+  const char* asked = std::getenv("LAVA_FORGE_AGENT_PORT");
+  const int port = asked ? std::atoi(asked) : 9877;
+  const std::unique_ptr<Agent> agent = port > 0 && port < 65536 ? Agent::listen(engine, uint16_t(port), error) : nullptr;
+  if (agent) std::fprintf(stderr, "LavaForgeEngine: listening on 127.0.0.1:%d\n", port);
+  else if (port > 0) {
+    std::fprintf(stderr, "LavaForgeEngine: nobody can ask on port %d: %s\n", port, error.c_str());
+    if (headless) return 1;
+  }
+
+  std::unique_ptr<Editor> editor;
+  try {
+    if (headless) {
+      std::vector<std::string> nodes{gpu};
+      if (gpu.empty()) {
+        nodes.clear();
+        for (const auto& entry : std::filesystem::directory_iterator("/dev/dri"))
+          if (entry.path().filename().string().starts_with("renderD")) nodes.push_back(entry.path());
+        // Rather one that no desktop runs on.
+        const auto shown = [](const std::string& node) {
+          char is = '0';
+          if (std::FILE* f = std::fopen(("/sys/class/drm/" + std::filesystem::path(node).filename().string() + "/device/boot_vga").c_str(), "r"))
+            is = char(std::fgetc(f)), std::fclose(f);
+          return is == '1';
+        };
+        std::ranges::sort(nodes, {}, [&](const std::string& node) { return std::pair(shown(node), node); });
+      }
+      std::string why = "there is no GPU";
+      for (const std::string& node : nodes) {
+        try {
+          const std::string device = engine.start(node, {DRM_FORMAT_MOD_LINEAR}, std::getenv("LAVA_FORGE_NO_RT") == nullptr);
+          std::fprintf(stderr, "LavaForgeEngine: on %s (%s)\n", device.c_str(), node.c_str());
+          break;
+        } catch (const std::exception& wrong) {
+          why = wrong.what();
+        }
+      }
+      if (!engine.view()) throw std::runtime_error(why);
+      engine.resize(width, height);
+      const auto opened = [](const std::string& wrong) {
+        if (!wrong.empty()) std::fprintf(stderr, "LavaForgeEngine: %s\n", wrong.c_str());
+      };
+      if (!scene.empty()) engine.openScene(scene, opened);
+      else if (!saved.empty()) engine.openSave(saved, opened);
+    } else if (!(editor = Editor::connect(loop, engine, viewport, error))) {
+      throw std::runtime_error(error);
+    }
+  } catch (const std::exception& wrong) {
+    std::fprintf(stderr, "LavaForgeEngine: %s\n", wrong.what());
+    return 1;
+  }
+  if (paused) engine.setPaused(true);
+
+  using Clock = std::chrono::steady_clock;
+  constexpr auto kFrame = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / 60));
+  auto last = Clock::now(), next = last + kFrame;
+  while (!over && (headless || getppid() == parent)) {
+    std::vector<pollfd> others;
+    if (agent) agent->watch(others);
+    // What was asked for runs in here, before the frame: a buffer that came
+    // back with it can be drawn into.
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now() + std::chrono::microseconds(999)).count();
+    loop.wait(others, int(std::max<long>(0, left)));
+    if (agent) agent->serve();
+    const auto now = Clock::now();
+    if (now < next) continue;
+    engine.frame(std::chrono::duration<double>(now - last).count());
+    last = now;
+    next += kFrame;
+    // After a stall it starts anew, rather than make up for all of it.
+    if (next < now) next = now + kFrame;
+  }
+  editor.reset();
+  return 0;
+}

@@ -8,11 +8,17 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <variant>
+#include <vector>
 
 #include "forge/compute.hpp"
 #include "forge/model.hpp"
 
+struct LFCmsPlanet;
+
 namespace forge {
+
+struct WaterLook;  // forge/water_look.hpp
 
 struct WorldSettings {
   float gravity = 9.81f;
@@ -99,6 +105,42 @@ struct TransformerSpec {
   float ironWatts = 150;
 };
 
+struct SpringSpec {
+  DVec3 at;
+  float flow = 0;  ///< m3/s
+};
+
+/// Between two machines, by the sides it is tied to, and where the wire is.
+struct CableSpec {
+  EntityId a, b;
+  float metres = 0;
+  int aSide = 0, bSide = 0;
+  DVec3 from, to;
+};
+
+/// What stays where it is: triangles, or boxes along the axes of one frame.
+struct MeshSpec {
+  std::vector<Vec3> vertices;
+  std::vector<uint32_t> indices;
+  Pose pose;
+};
+struct BlocksSpec {
+  struct Block {
+    Vec3 middle, half;
+    bool stopsWater = true;
+  };
+  Pose pose;
+  std::vector<Block> blocks;
+  /// The construct of a scene it was, or 0.
+  uint32_t construct = 0;
+};
+struct PersonSpec {};
+
+/// What something is, for whoever shows it or keeps a copy. How it is just
+/// now comes with the changes, and when asked for.
+using Thing = std::variant<PersonSpec, LooseSpec, MeshSpec, BlocksSpec, TurbineSpec, LampSpec, PoleSpec, TransformerSpec, CableSpec,
+                           SpringSpec>;
+
 /// A scene.json of the editor, and the list of what can be built
 /// (Sources/LavaForgeCore/Resources/parts.json).
 struct SceneSpec {
@@ -115,6 +157,9 @@ struct Work {
   uint32_t moved = 0;
   uint32_t blocksMade = 0;
   uint32_t sleepersAsked = 0;
+  /// How many loose things there are, and how many of them move.
+  uint32_t loose = 0;
+  uint32_t awake = 0;
 };
 
 /// The water as of its last step that counts, in m3 where it is an amount.
@@ -137,6 +182,11 @@ struct WaterReport {
   double lakesError = 0;
   /// Meshes and grids made to look at: none, in a world without a picture.
   uint64_t drawings = 0;
+  /// What the last step was about, and how long it took, seconds.
+  uint32_t bricks = 0;
+  uint32_t wetCells = 0;
+  float fastest = 0;  ///< m/s
+  float took = 0;
 };
 
 class Simulation {
@@ -205,6 +255,36 @@ class Simulation {
   /// How high the water stands over `at`, whoever's it is; none in the dry.
   std::optional<double> waterOver(DVec3 at) const;
   WaterReport water() const;
+
+  // For who shows it or keeps a copy.
+  const WorldSettings& settings() const;
+  std::vector<EntityId> everything() const;
+  std::vector<EntityId> machines() const;
+  std::optional<Thing> thing(EntityId id) const;
+  /// What the ground is made from, the planet of it, and what was dug so far,
+  /// in a file: false when nothing was, or with a reason in `error`.
+  std::optional<GroundSpec> groundSpec() const;
+  std::shared_ptr<const LFCmsPlanet> planet() const;
+  bool writeCuts(const std::filesystem::path& file, std::string& error) const;
+  /// How high the sea stands, m over the datum.
+  std::optional<double> sea() const;
+  /// Nothing unless its compute is a renderer's.
+  WaterLook waterLook();
+  /// Where it is looked at from: the water is finer there.
+  void lookFrom(DVec3 eye);
+  /// How far along `ray`, a fraction of it and 1 at most, the first solid
+  /// thing is, and which when it is loose. What is carried is looked through.
+  /// Of the ground it knows what is near players and loose things that move.
+  struct Hit {
+    float far;
+    EntityId loose;
+  };
+  Hit cast(DVec3 origin, Vec3 ray) const;
+  /// Where a ray from anywhere meets the ground itself.
+  std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const;
+  /// With LateWater::Lag, for whoever ticks faster than time goes by: waits
+  /// until the water's step is done, so that it is not late for the next tick.
+  void awaitWater();
   const Work& work() const;
 
  private:
