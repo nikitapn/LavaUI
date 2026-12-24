@@ -1,0 +1,275 @@
+# Rewriting the Forge runtime in C++
+
+**Decision.** Move the simulation, game client, dedicated server and editor
+engine to C++23. Keep the editor and application UI in Swift. Preserve
+existing projects and the Swift script SDK. Finish the rewrite before
+adding gameplay: new features wait, and the Swift engine only gets fixes
+until the C++ one replaces it behind the existing process boundary.
+
+**First deliverable.** Run two players and a crate on a floor in a
+headless C++ test. Both ask for the crate on the same tick. The first
+valid request wins, both players get a result, disconnect releases the
+crate and the world steps exactly once.
+
+This is built: [forge](../forge) and its
+[tests](../forge/tests/test_players.cpp), stage 1 below.
+
+This is the target architecture. The Swift engine remains the working
+implementation today. Other new target names, interfaces and library choices
+below are proposed.
+
+## Why move the whole runtime?
+
+Follow one crate through [LooseController.swift](../Sources/LavaForgeEngine/LooseController.swift).
+The engine finds loose nodes, reconciles them with a dictionary, selects
+colliders, samples water, builds an array of forces and steps Box3D.
+It then calls `lf_loose_get` for each instantiated body and copies results
+back into the playing scene. A grab, a ship transfer and a network update
+must all agree on which crate that is and when it moved.
+
+Put those decisions under one owner. Keep the crate alive when its
+physics handle is released, when it changes planets and when nobody is
+watching. Give rendering, replication and saves the committed changes.
+This also lets the dedicated server run the same world without a viewport.
+
+We have no measurement attributing the cost of this loop to Swift or
+the C ABI. A literal C++ port would still scan sleepers. Track bodies
+visited, queries, copies and bytes alongside time as each system moves.
+
+## Where the boundary goes
+
+```text
+Swift                                   C++ processes
+LavaForgeApp  ── local forge.npidl ──►  LavaForgeEngine
+LavaBakedScene ── ScenePlayer ───────►    editor tools and scene playback
+                                         client, prediction and Vulkan drawing
+                                           │ commands ↓   ↑ committed changes
+                                           ├─ local queue ─► hosted simulation
+                                           └─ game QUIC ──► LavaForgeServer
+                                                              simulation
+                                                              Vulkan compute
+```
+
+Solo play and hosting run an authoritative simulation in the engine.
+A remote client holds a replica and prediction history. A dedicated
+server runs without an app, compositor, graphics queue or Swift runtime.
+The existing `--play` mode draws scenes for other apps and still needs
+a renderer. It remains a separate entry point from the server.
+
+The standalone client embeds [Swift game UI](forge-game-ui.md) in its
+process. C++ supplies presentation state and routes actions. LavaUI
+emits draw lists for Canvas on the client's Vulkan device. The editor
+continues to own its overlays in the app process.
+
+| Proposed target | Owns | Dependencies |
+|---|---|---|
+| `ForgeModel` | IDs, units, frame math, scene records, commands and committed change types | Plain C++ data and math |
+| `ForgeSimulation` | World registry, tick, player actions, physics, terrain, water, machines and checkpoints | Model, physics bridge, CMS and PLC runtime |
+| `ForgeNet` | Session binding, input sequencing, observer state, codecs, budgets and repair | Model and C++ NPRPC |
+| `ForgeClient` | Replica, shared movement prediction, interpolation, cameras, mesh and instance caches | Model, shared movement code, CMS queries and renderer |
+| `ForgeGameUI` | Swift HUD, menus, player tools and interactive displays | LavaUI and a local C interface to the client |
+| `LavaForgeServer` | Headless device, scheduling, network and persistence services | Simulation and Net |
+| `LavaForgeEngine` | Local RPC, scene editing, undo, script hosting, agent, playback and optional hosting | Client, Simulation and Net |
+
+Keep the simulation callable with a command batch and an integer tick.
+It can run tests with no network or GPU on a dry fixture. The executable
+owns wall-clock pacing. Extract the shared mover against a query interface
+so client replay cannot apply impulses to the authoritative world.
+
+### What stays of LavaForgeCore
+
+One owner for each rule, so that none is written twice.
+
+| Part | Owner |
+|---|---|
+| Grid, snapping, pipe routing, pipe networks, power, signals, sky, scene records | C++. The Swift versions go with the Swift engine. |
+| Part definitions: size, ports, hydraulics, power | A data file that both read. Today they are Swift literals in [PartCatalog.swift](../Sources/LavaForgeCore/PartCatalog.swift); write them out once and keep the ids. |
+| Parts list, search, thumbnails, inventory | Swift, for the editor and the game UI. Quantities and permissions come from the world. |
+| HMI layout editing, lamp clip editing | Swift. The layout and clip formats are shared; C++ reads, hit-tests and plays them. |
+
+Move a file only with its last Swift user, and leave the app without
+rules of its own about what can be built or connected.
+
+Use [Meson](../meson.build) for the C++ targets and SwiftPM for the app
+and SDK. Start with a standalone simulation test target. Add a server
+build path that can configure without building the compositor or finding
+its desktop dependencies. Reuse the existing CMS, renderer, Box3D and
+STVM sources. Keep Box3D headers inside [CLavaForgePhysics](../Sources/CLavaForgePhysics)
+and build both sides of that bridge with `BOX3D_DOUBLE_PRECISION`.
+
+## One world, several kinds of identity
+
+Start with EnTT as a private registry in `ForgeSimulation`. Pin and test
+the dependency in the first implementation change. Keep its handles and
+storage layout private so the file, RPC and replay formats can evolve
+independently. Use explicit tick phases before adding a job scheduler.
+
+| Identity | Lifetime |
+|---|---|
+| Authored node or part reference | Survives scene edits, save and reload. Existing editor selections, scripts and undo use these IDs. |
+| Entity ID with generation | Assigned by the authority. Survives sleep, physics eviction, frame transfer and checkpoint restore. Reject stale generations after reuse. |
+| Frame ID | System, body centre or rotating surface. Shared by local poses, spatial indices, terrain and water. |
+| Registry, physics and GPU handles | Local to their owners. Rebuild on load or device replacement. Keep out of saves and network messages. |
+
+Maintain explicit mappings. A spawned player need not have a scene node.
+A construct can have thousands of grid parts under one entity. Give an
+individual machine an entity when it needs an independent lifetime or
+behaviour. Preserve part references for wiring, pipe connections and
+selection. Keep voxel bricks, mesh triangles, water columns, particles
+and structural cells in their existing specialised stores.
+
+### A crate on a moving moon
+
+1. Spawn the crate with a double-precision local position, orientation,
+   surface frame, collider description and optional buoyancy. Create a
+   solver body when it enters the active collision region.
+2. While active, Box3D integrates the body. Consume movement and sleep
+   events through the bridge after the step. Commit pose, linear and
+   angular velocity and support together. Record explicit teleports,
+   wakes, creation and removal even when no movement event arrives.
+3. On sleep, publish the final pose and remove the crate from the active
+   list. Retain its local bounds and support in the surface index. A
+   distant body can relinquish its solver handle. A nearby mover must
+   restore that collider before contact.
+4. Advancing the moon changes its frame once. It causes **zero crate
+   visits, transform writes, collider rebuilds or replication updates**.
+   Cameras compose frame and local transforms at the point of use.
+5. A changed water tile, removed support or swept mover queries the
+   affected local bounds and wakes candidates. Visibility never decides
+   whether an awake object runs.
+6. Carrying the crate aboard a ship preserves its ID. Commit the ship,
+   riders and cargo together on transfer. Convert both velocities including
+   frame rotation, change the transfer revision and reject late poses from
+   the previous frame. Prepare destination collision coverage first.
+
+Preserve the [current Kepler sky](forge-sky.md) for existing scenes.
+Introduce explicit frame ownership before changing orbital dynamics.
+Legacy scene offsets used to separate worlds have no physical meaning
+in the new system. Import bindings explicitly and test the old views.
+The [orbit plan](forge-orbits.md) covers integration, contact frames,
+transfer equations and numerical tests for physical systems.
+
+## What happens on a tick
+
+One simulation thread owns mutations. Network and editor threads enqueue
+commands. Workers take immutable inputs tagged with the world, tick and
+source revisions. Discard obsolete work on reset. Apply structural changes
+at defined phase boundaries so iteration order cannot decide a grab.
+
+1. Commit due GPU water results, pipe exchanges and turbine readings
+   together every third tick. All players see the same view. A dedicated
+   server waits at the boundary for late results. A solo or hosted game
+   goes on with the last committed view and [lets water lag](#late-water).
+2. Resolve due commands in recorded server acceptance order. Validate
+   against the current state, deduplicate retries and report the applied
+   tick or rejection. Commit compatible terrain and collision revisions.
+3. Every sixth tick solve power and scan PLCs. Freeze inputs for the next
+   water interval when due. The flood worker already advances pipes.
+4. Advance celestial frames and prepare the union of collision coverage
+   for players and active bodies. Apply ship controls, buoyancy and
+   walker input in stable order. Step each active surface once at 60 Hz.
+5. Consume body events, resolve support, cargo and transfers, then publish
+   one immutable change set. Track local pose changes separately from frame
+   changes. Checkpoint only at consistent boundaries.
+
+Use the [dedicated server schedule](forge-dedicated-server.md) for GPU
+publication and restart. Headless water needs compute and bounded physics
+readback. Collision still needs terrain geometry. Initially reuse the
+existing collision path and test support, seams and edits before considering
+a cheaper mesh. Omit viewport LOD, optical grids and water draw meshes.
+
+### Late water
+
+On a player's own machine drawing and water share a GPU. Most steps take
+some 10 ms of the 50 ms there are, but the first one after loading or a
+large terrain cut has taken up to several seconds. Stopping the world for
+that would freeze somebody who is only walking by.
+
+- **Solo and hosted games.** Ticks go on. Water keeps a clock of its own,
+  which falls behind and is not caught up: water runs slower for a moment.
+  Buoyancy, turbines and pipes read the last committed view. An interval
+  is still computed once, committed whole and its exchanges applied once.
+  After ten seconds without a commit report the flood as failed and stop it.
+- **Dedicated servers.** Hold simulation time at the boundary. Late water
+  there means that the machine is too small, and should be seen.
+- Both are one option of the simulation, so tests run either. Checkpoints
+  store the water's tick beside the world's.
+
+### Delivery to clients
+
+Use the same commands and results in memory and over C++ NPRPC. Bind
+players to sessions on the server. Keep the local editor interface private.
+Use a separate game IDL for player intent, authoritative results and state.
+
+- Send recent inputs and replaceable poses as bounded QUIC datagrams.
+  Check the encoded size including headers. A larger discovered path MTU
+  for streams does not raise the application datagram budget.
+- Use reliable messages for lifecycle, sleep, grab results, frame changes
+  and edits. Rate-limit join data and large water repairs on reliable
+  streams. Keep per-observer acknowledgements so one client receiving a
+  change cannot clear it for another.
+- Build interest from surface cells and explicit dependencies. Late joiners
+  need resting poses. Keep final dry tiles and sleep transitions pending
+  until acknowledged or superseded. Reconcile local motion against the
+  authoritative tick and interpolate remote poses.
+
+The [multiplayer plan](forge-multiplayer.md) defines loss tests, prediction
+and bandwidth experiments. Measure update age during a bulk join alongside
+download throughput.
+
+## Compatibility during the rewrite
+
+Build the C++ engine as a binary of its own and start it with
+`LAVA_FORGE_ENGINE`, which [EngineLink](../Sources/LavaForgeApp/EngineLink.swift)
+and [LavaBakedScene](../Sources/LavaBakedScene/BakedScene.swift) already
+read. The Swift engine stays the default until cutover. Work on copies of
+projects until saving is finished, and never let both write the same one.
+
+| Contract | What the C++ engine must preserve |
+|---|---|
+| [Editor RPC](../idl/forge.npidl) | Generate C++ peers alongside Swift in [gen_stubs.sh](../scripts/gen_stubs.sh). Keep `--viewport`, `Hello`, `ForgeEngine`, `ForgeViewport`, `ScenePlayer` and parent shutdown. Dispatch calls onto the owner thread. |
+| Viewport | The app owns compositor attachments. Keep dma-buf generations, sync files, reply before reuse, preview camera, resize, renderer replacement and crash recovery. |
+| [Scene files](../Sources/LavaForgeCore/SceneFile.swift) | Read existing JSON defaults, node IDs, asset paths, script bindings and terrain overlays. A scene that is loaded and saved keeps everything it had. Refuse destructive saves of unsupported content. |
+| Play and edit | Keep authored data, undo history and running state distinct. Reset restores authored state. Use explicit commands for edits during play. |
+| [Swift scripts](../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) | Preserve the C ABI, parameter discovery, callback lifetime and hot reload. Destroy instances with their original table and keep loaded Swift images mapped as [ScriptHost](../Sources/LavaForgeEngine/ScriptHost.swift) does. |
+| Checkpoints | Version separately from authored scenes. Store entity generations, clocks, frame state, supports, machines, pending exchanges and full solver water state. Restore supports before sleepers. |
+
+Keep Swift scripts available for trusted local projects and playback.
+Their per-frame writes must stay outside multiplayer authority. Flag
+projects that depend on those writes for gameplay before hosting. Port
+those rules to fixed-tick systems or design an explicit server script
+contract separately. Never accept native libraries from game clients.
+
+## Migration and acceptance
+
+Each stage leaves a runnable program or test. Do not replay the Swift
+engine against the C++ one: it is not the measure of what is right. Test
+what the game should do, and take the numbers that are already known to be
+right from the [physics](../Tests/LavaForgePhysicsTests),
+[core](../Tests/LavaForgeCoreTests) and CMS tests.
+
+| Stage | Deliverable | Evidence before moving on |
+|---|---|---|
+| 1. Dry simulation | Meson test, registry, one surface, fixed clock, loose body and two walkers. Physics bridge and PLC runtime in Meson. Use [Players.swift](../Sources/LavaForgeEngine/Players.swift) and [SolidWorld.swift](../Sources/LavaForgeEngine/SolidWorld.swift) as references. | Run the opening grab test, reverse arrival order, retry a request and reuse a destroyed slot. Check one winner, one impulse at most, no stale grab and correct release. |
+| 2. World and water | Import the first playable fixture, run CMS collision and GPU water headlessly, restore a checkpoint. Bring over the minimal turbine and power path for the server test. | A flood wakes a crate and drives a turbine with zero viewers. Restart conserves water and applies each exchange once. Verify zero draw work. |
+| 3. Agent and first picture | C++ peers from `forge.npidl`, the [agent](../Sources/LavaForgeEngine/ForgeAgentServer.swift) with players, scene, screenshot and tick commands, and the viewport drawing the stage 2 world. | Drive the running program through the agent: walk, carry, look at the picture. Every later stage is checked this way as well as by tests. |
+| 4. Multiplayer | Two C++ clients against the same simulation locally and over QUIC. Add prediction, late join and repair. | Run with latency, reordering and loss during bulk transfer. Drop the last dry tile. Check eventual agreement and no duplicate impulses. |
+| 5. Worlds and ships | Port the sky, ships, cargo, local spatial indices and frame transfers. Add physical orbits as a separate mode. | Preserve legacy sky views. Fly to a moon, disconnect the pilot and return. Check transfer continuity, preserved IDs and zero work per sleeper from orbit motion. |
+| 6. Factory and persistence | Port construction, snapping, terrain edits, pipes, power, PLCs, signals and HMIs. Finish save and restart coverage. | Reload a running factory, exercise a gate remotely and check device outputs, wiring and water balance. |
+| 7. Editor and player | Complete the scene tools, scripts, baked playback, the rest of the agent and embedded game UI. | Run the Swift app on the C++ engine. Check edit, undo, reset, save, hot reload, preview, device switch and restart. Run the [game UI tests](forge-game-ui.md#delivery-and-verification) and inspect rendered output. |
+| 8. Cutover | Package the C++ binary as `LavaForgeEngine` beside the app. Update build wrappers, CI and guides. | Verify a clean installation, both launch modes and standalone server. Keep a known-good old binary and original saves for rollback. Remove superseded Swift runtime code then. |
+
+Start collecting fixtures now from [ForgeDemo](../Examples/ForgeDemo),
+[ForgePlanet](../Examples/ForgePlanet), [ForgeWater](../Examples/ForgeWater)
+and [ForgeRivers](../Examples/ForgeRivers). Reuse the
+[core tests](../Tests/LavaForgeCoreTests) for expected transforms, clocks,
+power, signals, parts and file semantics. Check discrete events exactly
+and floating-point quantities with a tolerance that is written down.
+Keep compatibility tests for the Swift consumers after cutover.
+
+For performance runs record hardware, scene, seed, commands and tick
+range. Measure p50/p95/p99 tick time, GPU wait, body visits, active count,
+spatial queries, bytes copied and per-client backlog. Run the same replay
+without a viewport and at 30 and 144 FPS. Hold the awake population fixed
+while growing the sleeping population. A flat count of visited bodies on
+an idle surface is stronger evidence than a faster small demo.

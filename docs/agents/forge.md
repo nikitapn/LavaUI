@@ -3,6 +3,23 @@
 LavaForge is a 3D editor that runs in client mode. The app and engine are
 separate NPRPC processes with a shared [Forge IDL](../../idl/forge.npidl).
 
+The [C++ runtime rewrite](../forge-cpp-rewrite.md) sets the migration
+order, compatibility tests and target ownership. The paths below describe
+the current Swift engine and its native libraries. The editor stays in Swift.
+New gameplay waits for it: the Swift engine only gets fixes.
+
+The C++ runtime is in [forge](../../forge): `include/forge/model.hpp` (ids,
+requests, changes) and `simulation.hpp` (the world), with EnTT, Box3D and
+handles kept inside `simulation/`. Its tests need no GPU, window or Swift:
+
+```bash
+ninja -C build forge/forge_simulation_tests && build/forge/forge_simulation_tests
+meson setup build-forge -Dforge_only=true   # without canvas and compositor
+```
+
+The [in-game UI spec](../forge-game-ui.md) covers embedded LavaUI,
+input capture, HUD composition and interactive surfaces in the C++ client.
+
 | Area | Start in the code |
 |---|---|
 | Scene editing and engine connection | [ForgeSession.swift](../../Sources/LavaForgeApp/ForgeSession.swift), [EngineLink.swift](../../Sources/LavaForgeApp/EngineLink.swift) |

@@ -30,10 +30,11 @@ joining a dedicated game needs no local copy of the full water solver.
 
 ## 1. Boot without graphics
 
-Add a `LavaForgeSimulation` library and a small `LavaForgeServer`
-executable. The library depends on `LavaForgeCore`, `CLavaForgeCMS`,
-`CLavaForgePhysics` and the PLC runtime. The executable owns session
-transport, launch options and the simulation clock. Keep the editor's
+Use the [C++ runtime](forge-cpp-rewrite.md) targets `ForgeSimulation`
+and `LavaForgeServer`. The library depends on `ForgeModel`, `CLavaForgeCMS`,
+`CLavaForgePhysics` and the PLC runtime. It owns the integer tick. The
+executable owns session transport through `ForgeNet`, launch options and
+wall-clock pacing. Keep the editor's
 NPRPC service, windowing, dma-buf export and `CLavaForgeRender` out of
 this executable. [PlayerEngine](../Sources/LavaForgeEngine/PlayerEngine.swift)
 still needs a renderer to send frames to a host.
@@ -130,8 +131,9 @@ and revisions. Atomically publish the complete set on the simulation
 thread. Readers retain the previous immutable view until then. An early
 GPU completion must never give one player newer buoyancy than another.
 
-If required work misses the next boundary, stop simulation time there
-and keep servicing connections. Record the delay. Shed optional visual
+On a dedicated server, if required work misses the next boundary, stop
+simulation time there and keep servicing connections. A solo or hosted
+game lets its [water lag](forge-cpp-rewrite.md#late-water) instead. Record the delay. Shed optional visual
 updates first. Never drop a water step, double-apply an exchange or
 silently increase the time step. A busy submission is retried with the
 same interval ID. An idle flood advances its logical timestamp without
@@ -240,11 +242,15 @@ small fixture and cannot size the GPU or predict maximum player count.
 
 ### Implementation order
 
+These are the server integration steps. Start with the dry, in-memory
+two-player fixture from the [rewrite plan](forge-cpp-rewrite.md#migration-and-acceptance)
+and reuse it when adding water and networking.
+
 1. Boot headless CMS with a shared device and run a single GPU flood
    without any draw work. Prove this through the production C bridge.
 2. Add fixed ticks, staged water views and save/restart tests. Exercise
    a working turbine with zero players.
-3. Extract shared physics and run two scripted players in memory,
+3. Run the shared physics fixture with two scripted players in memory,
    including simultaneous grabs and separated water coverage.
 4. Connect two clients over QUIC. Verify late join, loss, a lost final
    dry-tile update and a transition between surface frames.

@@ -192,6 +192,32 @@ void lf_loose_wake(LFPhysics*, uint64_t body) {
   if (b3Body_IsValid(id)) b3Body_SetAwake(id, true);
 }
 
+void lf_loose_set_tag(LFPhysics*, uint64_t body, uint64_t tag) {
+  const b3BodyId id = b3LoadBodyId(body);
+  if (b3Body_IsValid(id)) b3Body_SetUserData(id, reinterpret_cast<void*>(uintptr_t(tag)));
+}
+
+uint64_t lf_loose_tag(LFPhysics*, uint64_t body) {
+  const b3BodyId id = b3LoadBodyId(body);
+  return body && b3Body_IsValid(id) ? uint64_t(reinterpret_cast<uintptr_t>(b3Body_GetUserData(id))) : 0;
+}
+
+uint32_t lf_physics_moved(LFPhysics* physics, LFMoved* out, uint32_t capacity) {
+  const b3BodyEvents events = b3World_GetBodyEvents(physics->world);
+  uint32_t n = 0;
+  for (int i = 0; i < events.moveCount; ++i) {
+    const b3BodyMoveEvent& e = events.moveEvents[i];
+    LFLoose state;
+    if (!lf_loose_get(physics, b3StoreBodyId(e.bodyId), &state)) continue;
+    if (n < capacity) {
+      state.awake = e.fellAsleep ? 0 : 1;
+      out[n] = {uint64_t(reinterpret_cast<uintptr_t>(e.userData)), state};
+    }
+    ++n;
+  }
+  return n;
+}
+
 uint32_t lf_loose_get(LFPhysics* physics, uint64_t body, LFLoose* out) {
   const b3BodyId id = b3LoadBodyId(body);
   const auto known = physics->loose.find(body);

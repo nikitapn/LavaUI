@@ -1,0 +1,141 @@
+#pragma once
+// What everybody who knows of a Forge world agrees on: who and what is in it,
+// what can be asked of it, and what it answers. Plain values: they are kept,
+// compared and, later, sent. No handle of a registry, a solver or a GPU.
+#include <cstdint>
+#include <variant>
+#include <vector>
+
+#include "forge/math.hpp"
+
+namespace forge {
+
+/// Whole ticks of 1/60 s. Nothing in a world goes by any other time.
+using Tick = uint64_t;
+constexpr int kTickRate = 60;
+constexpr float kTickSeconds = 1.0f / kTickRate;
+
+/// Something in the world, given out by whoever has the say over it. A slot is
+/// used again under another generation, so an id is never taken for what came
+/// after. Generation 0 is nothing at all.
+struct EntityId {
+  uint32_t index = 0;
+  uint32_t generation = 0;
+  explicit constexpr operator bool() const { return generation != 0; }
+  friend constexpr auto operator<=>(EntityId, EntityId) = default;
+};
+
+/// What a player holds down.
+enum Keys : uint16_t {
+  kForward = 1 << 0,
+  kBackward = 1 << 1,
+  kLeft = 1 << 2,
+  kRight = 1 << 3,
+  kUp = 1 << 4,
+  kDown = 1 << 5,
+  kBoost = 1 << 6,
+};
+
+/// Replaceable: only the newest counts, until the next one comes.
+struct Input {
+  uint32_t sequence = 0;
+  uint16_t keys = 0;
+  /// Where they look: along the ground, and up from it in radians.
+  Vec3 heading{0, 0, 1};
+  float pitch = 0;
+};
+
+/// Takes something loose into the hands.
+struct Lift {
+  EntityId thing;
+};
+/// Puts what is carried down, or throws it where they look.
+struct LetGo {
+  bool throwing = false;
+};
+using Action = std::variant<Lift, LetGo>;
+
+struct Request {
+  EntityId player;
+  /// Counts up from 1 for each player. Sent again, it is answered again and
+  /// not done again.
+  uint32_t id = 0;
+  Action action;
+};
+
+enum class Outcome : uint8_t {
+  Done,
+  /// Too old to say any more whether it was done.
+  Forgotten,
+  NoSuchPlayer,
+  NoSuchThing,
+  /// Somebody else has it.
+  Taken,
+  TooFar,
+  TooHeavy,
+  HandsFull,
+  HandsEmpty,
+};
+
+struct Result {
+  EntityId player;
+  uint32_t request = 0;
+  Outcome outcome = Outcome::Done;
+  /// When it was looked into, for one sent again the first time.
+  Tick tick = 0;
+  friend constexpr bool operator==(const Result&, const Result&) = default;
+};
+
+struct LooseState {
+  Pose pose;
+  Vec3 velocity;
+  Vec3 spin;
+  bool asleep = false;
+  friend constexpr bool operator==(const LooseState&, const LooseState&) = default;
+};
+
+struct PlayerState {
+  /// Between the feet.
+  DVec3 at;
+  Vec3 velocity;
+  Vec3 up{0, 1, 0};
+  Vec3 heading{0, 0, 1};
+  float pitch = 0;
+  bool onGround = false;
+  /// The loose thing underfoot, and the one in the hands.
+  EntityId standing;
+  EntityId holding;
+  uint32_t input = 0;
+  friend constexpr bool operator==(const PlayerState&, const PlayerState&) = default;
+};
+
+/// What one tick changed. A thing that lies still is not in it.
+struct Changes {
+  template <class T>
+  struct Of {
+    EntityId id;
+    T state;
+    friend constexpr bool operator==(const Of&, const Of&) = default;
+  };
+  struct Hold {
+    EntityId thing;
+    /// Nothing when it was let go of.
+    EntityId holder;
+    friend constexpr bool operator==(const Hold&, const Hold&) = default;
+  };
+
+  Tick tick = 0;
+  std::vector<EntityId> added;
+  std::vector<EntityId> removed;
+  std::vector<Result> results;
+  std::vector<Hold> holds;
+  std::vector<Of<LooseState>> loose;
+  std::vector<Of<PlayerState>> players;
+
+  void clear() {
+    added.clear(), removed.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
+  }
+  friend bool operator==(const Changes&, const Changes&) = default;
+};
+
+}  // namespace forge

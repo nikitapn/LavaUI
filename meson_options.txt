@@ -25,3 +25,10 @@ option(
     + 'while a profiler is connected. full: from launch. The SwiftPM side '
     + 'is LAVA_TRACY in the environment of swift build.',
 )
+option(
+  'forge_only',
+  type: 'boolean',
+  value: false,
+  description: 'Only LavaForge\'s runtime and its tests: no canvas, compositor '
+    + 'or index, and none of what they need. For a dedicated server.',
+)

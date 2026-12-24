@@ -31,9 +31,10 @@ Editor UI ── existing local Forge RPC ── Engine viewport
                                   └── floods, rivers, lakes and pipes
 ```
 
-Extract a simulation target that can load collision data and tick without
-an editor, viewport, renderer, player or network. Keep pure IDs, commands,
-frame math and snapshot types in Swift alongside [LavaForgeCore](../Sources/LavaForgeCore).
+Build the [C++ runtime](forge-cpp-rewrite.md) so `ForgeSimulation` can
+load collision data and tick without an editor, viewport, renderer,
+player or network. Share IDs, commands, frame math and snapshot types
+through the C++ `ForgeModel` target.
 The simulation can depend on CMS, physics and the PLC runtime. Keep
 transport and renderer dependencies at its callers. A [dedicated
 server](https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-dedicated-servers-in-unreal-engine)
@@ -217,19 +218,18 @@ build/forge-water-network
 
 ## Connections and replication
 
-Try the existing NPRPC Swift bindings over native QUIC first. Keep the
+Use C++ NPRPC over native QUIC for the game connection. Keep the
 [editor IDL](../idl/forge.npidl) local. A separate game interface should
 expose only session, input, approved actions and replication. Keep editor
 file access, native script loading, agent commands and device control
 out of the game service. Authenticate sessions, enforce permissions,
 bound message sizes and limit action rates before public hosting.
 
-The sibling NPRPC checkout inspected at `0284b6d` routes Swift
-`sendUnreliable` through `CNprpc/nprpc_bridge.cpp` and
-`RpcImpl::send_unreliable` to the session datagram path. Its
-`src/quic/quic_ngtcp2.cpp` caps the entire NPRPC frame at 1,286 bytes
-before any smaller peer limit. The RPC wrapper discards the send
-boolean. Measure the encoded frame including headers and test actual
+The NPRPC checkout inspected at `7307953` caps the entire unreliable
+NPRPC frame at 1,286 bytes in `src/quic/quic_ngtcp2.cpp` before any
+smaller peer limit. Successful larger path MTU probes for bulk streams
+leave this cap unchanged. Allow for smaller paths too. Measure the
+encoded frame including headers and test actual
 delivery both ways. [QUIC datagrams](https://www.rfc-editor.org/rfc/rfc9221.html)
 cannot be fragmented by QUIC and share congestion control with streams.
 Budget bulk transfers so movement still gets through during a late join.

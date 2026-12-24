@@ -60,6 +60,10 @@ typedef struct LFLoose {
 } LFLoose;
 /// Returns 0 for a body that is not there.
 uint32_t lf_loose_get(LFPhysics *physics, uint64_t body, LFLoose *out);
+/// What lf_physics_moved gives back for it, 0 until set.
+void lf_loose_set_tag(LFPhysics *physics, uint64_t body, uint64_t tag);
+/// 0 for a body that is not there, too.
+uint64_t lf_loose_tag(LFPhysics *physics, uint64_t body);
 
 /// What acts on an awake body during a step.
 typedef struct LFPull {
@@ -81,6 +85,15 @@ typedef struct LFPull {
 /// One step, of no more than 1/30 s. Sleeping bodies cost nothing in it and are
 /// not woken by their pull.
 void lf_physics_step(LFPhysics *physics, const LFPull *pulls, uint32_t count, float seconds);
+
+typedef struct LFMoved {
+  uint64_t tag;
+  LFLoose  state;  ///< not awake: it fell asleep in this step
+} LFMoved;
+/// The loose bodies the last step moved, and no others: whatever sleeps costs
+/// nothing. Returns how many there are; no more than `capacity` are written.
+/// Ask before anything is added or removed.
+uint32_t lf_physics_moved(LFPhysics *physics, LFMoved *out, uint32_t capacity);
 
 /// Somebody on foot: a capsule moved by hand, not a body, held up over the
 /// ground by a spring so that it walks up steps. In deep water it swims.

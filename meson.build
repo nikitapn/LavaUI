@@ -23,9 +23,13 @@ project(
 # both build the same source list from the same tree. Two peers, no
 # cross-linking. `canvas/meson.build` names the reason each side needs what it
 # needs, so the lists can be kept in step by reading them.
-subdir('canvas')
-subdir('compositor')
-# The file index daemon. After the compositor, whose nprpc detection it reuses.
-subdir('indexer')
+if not get_option('forge_only')
+  subdir('canvas')
+  subdir('compositor')
+  # The file index daemon. After the compositor, whose nprpc detection it reuses.
+  subdir('indexer')
+endif
 # Cubical Marching Squares (CMS) voxel terrain & CSG unit tests.
 subdir('Sources/CLavaForgeCMS')
+# The Forge runtime in C++ (docs/forge-cpp-rewrite.md).
+subdir('forge')

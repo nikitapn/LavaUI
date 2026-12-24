@@ -38,3 +38,6 @@
 	path = third-party/meshoptimizer
 	url = git@github.com:zeux/meshoptimizer.git
 	shallow = true
+[submodule "third-party/entt"]
+	path = third-party/entt
+	url = git@github.com:skypjack/entt.git
