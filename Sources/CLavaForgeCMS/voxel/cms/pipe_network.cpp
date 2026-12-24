@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <unordered_map>
+#include <utility>
 
 namespace cms {
 
@@ -502,6 +504,10 @@ void PipeNetwork::capture(WaterPages& archive) const {
     w.put<u32>(n.id);
     w.put<u64>(n.storedQ);
   }
+  // Saves from before turbines were kept end here.
+  w.put<u32>(u32(std::count_if(edges_.begin(), edges_.end(), [](const Edge& e) { return e.kind == EdgeKind::Turbine; })));
+  for (const auto& e : edges_)
+    if (e.kind == EdgeKind::Turbine) w.put<u32>(e.id), w.put<double>(e.flowM3s), w.put<double>(e.headM);
   archive.add(WaterPages::kPipeState, {0, 0, 0}, w);
 }
 
@@ -510,23 +516,39 @@ void PipeNetwork::restore(const WaterPages& archive) {
     if (p.kind != WaterPages::kPipeState) continue;
     const auto raw = p.decode();
     page::Reader r{raw.data(), raw.data() + raw.size()};
-    const u32 ver = r.get<u32>();
-    if (ver != 1) continue;
-    const u32 count = r.get<u32>();
-    std::unordered_map<u32, u64> saved;
-    saved.reserve(count);
-    for (u32 i = 0; i < count; ++i) {
-      const u32 id = r.get<u32>();
-      const u64 q = r.get<u64>();
-      saved[id] = q;
+    if (r.get<u32>() != 1) throw std::runtime_error("unknown pipe state version");
+    std::vector<Node> tanks;
+    for (u32 left = r.get<u32>(); left; --left) {
+      Node n;
+      n.id = r.get<u32>();
+      n.kind = NodeKind::Tank;
+      n.storedQ = n.capQ = r.get<u64>();
+      if (n.storedQ) tanks.push_back(n);
     }
-    for (auto& n : nodes_) {
-      auto it = saved.find(n.id);
-      if (it != saved.end()) {
-        n.storedQ = n.capQ > 0 ? std::min(it->second, n.capQ) : it->second;
+    std::vector<Edge> turbines;
+    if (r.p != r.end) {
+      for (u32 left = r.get<u32>(); left; --left) {
+        Edge e;
+        e.id = r.get<u32>();
+        e.u = e.v = ~0u; // no ends: it passes nothing until the real one is told
+        e.kind = EdgeKind::Turbine;
+        e.flowM3s = r.get<double>();
+        e.headM = r.get<double>(); // with the flow it is its power, before any step
+        if (!std::isfinite(e.flowM3s) || e.flowM3s < 0 || !std::isfinite(e.headM) || e.headM < 0)
+          throw std::runtime_error("invalid turbine state");
+        turbines.push_back(e);
       }
     }
-    break;
+    if (r.p != r.end) throw std::runtime_error("invalid pipe state");
+    // The saved state stands in for the network, and setTopology hands it to
+    // the parts with the same ids: now if they are known, else when they are.
+    auto nodes = std::exchange(nodes_, std::move(tanks));
+    auto edges = std::exchange(edges_, std::move(turbines));
+    if (!nodes.empty() || !edges.empty()) {
+      for (auto& n : nodes) n.storedQ = 0;
+      setTopology(std::move(nodes), std::move(edges));
+    }
+    return;
   }
 }
 

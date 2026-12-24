@@ -117,6 +117,8 @@ public:
   double stored() const { return double(storedQuanta()) * kQuantum; }
 
   // .water v2 checkpoint persistence (WaterPages::kPipeState = 7).
+  // Tanks by node id and turbines' flow and head by edge id. Restoring works before
+  // setTopology too: until then the water is held, counted and captured.
   void capture(WaterPages& archive) const;
   void restore(const WaterPages& archive);
 

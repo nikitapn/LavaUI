@@ -1024,7 +1024,11 @@ sea level, surface solver, spacing, film lifetime and solver precision
 before replacing the scene. Use the same simulation settings on reload.
 The first publication rebuilds the water surface without advancing time,
 including when paused. Pressure is rebuilt, so continued motion can
-differ slightly from an uninterrupted solve. Scenes without a checkpoint
+differ slightly from an uninterrupted solve. Hybrid water keeps its
+motion, and its pipes come back with it: the water in tanks by node ID,
+and each turbine's flow and head by edge ID. They wait in the flood
+until the engine sends the pipe graph, and stay in memory when the
+flood is paged out. Scenes without a checkpoint
 retain the original Priority-Flood initialization.
 
 ## Adaptive volumetric grid

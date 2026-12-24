@@ -1365,6 +1365,7 @@ struct LFCmsFlood {
 
 struct LFCmsCheckpoint {
   cms::WaterPages archive;
+  std::unique_ptr<cms::PipeNetwork> pipes; // what a hybrid flood's pipes held
   std::unique_ptr<LFCmsWater> water;
   bool flood = false;
   u64 tick = 0;
@@ -1456,14 +1457,23 @@ void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
   const bool isHybridSave = save->archive.hasHybrid();
   if (f->hybrid && !isHybridSave) return;
   if (!f->hybrid && (isHybridSave || !f->flow)) return;
+  // The pipes are never paged out with the flood: what they hold is theirs
+  // from here on, even if the engine has yet to say what pipes there are.
+  if (f->hybrid && save->pipes) {
+    std::lock_guard<std::mutex> lock(f->pipesMutex);
+    if (f->pipes && !f->pipes->nodes().empty()) save->pipes->setTopology(f->pipes->nodes(), f->pipes->edges());
+    f->pipes = std::move(save->pipes);
+  }
   f->cold = std::move(save->archive);
   f->tick = save->tick;
   f->pours = std::move(save->pours);
   f->activations = std::move(save->activations);
   f->restored = std::move(save->queued);
   f->wet = true;
-  // The last terrain edit can be newer than the last completed tick.
-  f->epoch = ~u64(0);
+  // The last terrain edit can be newer than the last completed tick. Hybrid
+  // water comes back onto columns made from the terrain as it is: making them
+  // again would only stop it.
+  if (!f->hybrid) f->epoch = ~u64(0);
   // Where the saved water stands, before any step has run.
   std::vector<std::array<float, 6>> boxes;
   if (f->hybrid) {
@@ -1544,13 +1554,15 @@ uint64_t lf_cms_checkpoint_save(const char* path, u64 previousEnd, const char* e
     if (water) archive.capture(water->state,water->flow);
     if (f) {
       if (f->cold) archive.pages.insert(archive.pages.end(),f->cold->pages.begin(),f->cold->pages.end());
-      else if (f->hybrid) {
-        f->hybrid->capture(archive);
-        std::lock_guard<std::mutex> lock(f->pipesMutex);
-        if (f->pipes) f->pipes->capture(archive);
-      } else {
+      else if (f->hybrid) f->hybrid->capture(archive);
+      else {
         f->flow->refineAll(); // pages hold level-0 bricks only
         archive.capture(*f->flow);
+      }
+      // Paged out or not: the cold pages have no pipes in them.
+      if (f->hybrid) {
+        std::lock_guard<std::mutex> lock(f->pipesMutex);
+        if (f->pipes) f->pipes->capture(archive);
       }
     }
     return archive.commit(path,previousEnd,edits);
@@ -1604,6 +1616,8 @@ LFCmsCheckpoint* lf_cms_checkpoint_open(const char* path, u64 end, const char* e
       }
       if (archive.hasHybrid()) {
         archive.checkHybrid(spacing, planet != nullptr);
+        save->pipes = std::make_unique<cms::PipeNetwork>();
+        save->pipes->restore(archive);
       } else {
         archive.checkVolume(spacing, gpu ? cms::GpuVolumeFlow::kQuantum : 0, lifetime);
       }

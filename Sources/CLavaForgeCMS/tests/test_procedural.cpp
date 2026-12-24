@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -246,6 +247,158 @@ TEST(CmsRecipe, OnlyEditsNearTheWaterReachIt) {
   lf_cms_apply_sphere(vol, 0, 6, 0, 2, 1, 0, 0); // a lid over the pit
   EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 1);
   lf_cms_flood_destroy(flood);
+}
+
+// Water in a tank and a turbine's flow are the flood's as much as its pools:
+// a save keeps them, whether the flood steps, was never stepped since it was
+// loaded, or is paged out. As in the engine, the saved water is attached
+// before anybody says what pipes there are.
+TEST(CmsRecipe, PipesComeBackWithTheFlood) {
+  struct Hybrid {
+    Hybrid() { setenv("LAVA_FORGE_HYBRID_WATER", "1", 1); }
+    ~Hybrid() { unsetenv("LAVA_FORGE_HYBRID_WATER"); }
+  } hybrid;
+  char error[256]{};
+  auto* recipe = lf_cms_recipe_load(FORGE_RECIPE_DIR "/../ForgeWater/Flat.procedural", error, sizeof error);
+  ASSERT_NE(recipe, nullptr) << error;
+  std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
+  LFCmsVolume* vol = owner.get();
+  ASSERT_EQ(lf_cms_generate_sources(vol, nullptr, recipe, 16384, 13, 0, 40, 0, 360, 32, nullptr, error, sizeof error), 0)
+      << error;
+  lf_cms_recipe_destroy(recipe);
+  // Two walled yards: a turbine lets the first one's water into the second.
+  std::vector<LFCmsSolid> walls;
+  for (int k = 0; k < 8; ++k) {
+    LFCmsSolid w{};
+    const int side = k % 4;
+    w.centre[0] = k < 4 ? 0 : 24;
+    w.centre[side / 2 * 2] += side % 2 ? 6.1 : -6.1;
+    w.centre[1] = 3;
+    for (int a = 0; a < 3; ++a) w.axes[a][a] = 1;
+    w.half[side / 2 * 2] = 0.125f;
+    w.half[1] = 3;
+    w.half[2 - side / 2 * 2] = 6.3f;
+    walls.push_back(w);
+  }
+  ASSERT_EQ(lf_cms_set_solids(vol, walls.data(), u32(walls.size())), 1);
+
+  using Flood = std::unique_ptr<LFCmsFlood, decltype(&lf_cms_flood_destroy)>;
+  const auto make = [&] { return Flood(lf_cms_flood_create(vol, 1, 0), lf_cms_flood_destroy); };
+  // Intake, tank, and the turbine's two ends.
+  const auto tell = [](LFCmsFlood* f, bool open) {
+    LFCmsPipeNode n[4]{};
+    n[0] = {70001, 2, {-3, 0.5f, 0}, {0, 0, -1}, 1, 0, 0, 0, 0.2};
+    n[1] = {70002, 1, {-3, 8, 0}, {}, 4, 8, 11, uint64_t(12 * 65536), 0.2};
+    n[2] = {70003, 2, {4, 0.5f, 0}, {1, 0, 0}, 1, 0, 0, 0, 0.6};
+    n[3] = {70003, 3, {20, 0.5f, 0}, {1, 0, 0}, 1, 0, 0, 0, 0.6};
+    LFCmsPipeEdge e[2]{};
+    e[0] = {70004, 0, 1, 2, 1, 0.2, 0.00015, 0.4, 1, 1, uint8_t(open), 30, 1.2, 1};
+    e[1] = {70003, 2, 3, 3, 1, 0.6, 0, 0, 1, 1, uint8_t(open), 0, 0, 1};
+    lf_cms_flood_set_pipes(f, n, 4, e, 2);
+  };
+  const auto step = [&](LFCmsFlood* f, u32 ticks) {
+    int32_t started = -1, done = 0;
+    for (int i = 0; i < 3000 && (started = lf_cms_flood_step(f, ticks, 0, 40, 0)) == -1; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_EQ(started, 1);
+    for (int i = 0; i < 6000 && !(done = lf_cms_flood_poll(f, error, sizeof error)); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    ASSERT_EQ(done, 1) << error;
+  };
+  const auto tank = [](LFCmsFlood* f) {
+    LFCmsPipeStats st{};
+    lf_cms_flood_pipe_stats(f, &st);
+    return st.stored_quanta;
+  };
+  const auto turbine = [](LFCmsFlood* f) {
+    LFCmsTurbine t{};
+    EXPECT_EQ(lf_cms_flood_turbines(f, &t, 1), 1u);
+    return std::pair(t.flow, t.head);
+  };
+  const auto dir = std::filesystem::temp_directory_path() / ("lava-pipes-" + std::to_string(getpid()));
+  std::filesystem::create_directories(dir);
+  const std::string edits = (dir / "a.cms").string();
+  ASSERT_EQ(lf_cms_save(vol, edits.c_str(), error, sizeof error), 0) << error;
+  int files = 0;
+  const auto reload = [&](LFCmsFlood* from, bool told = false) {
+    Flood to = make();
+    if (told) tell(to.get(), true);
+    const std::string path = (dir / (std::to_string(files++) + ".water")).string();
+    const uint64_t end = lf_cms_checkpoint_save(path.c_str(), 0, edits.c_str(), nullptr, from, nullptr, nullptr, 0,
+                                                error, sizeof error);
+    EXPECT_NE(end, 0u) << error;
+    LFCmsCheckpoint* save = lf_cms_checkpoint_open(path.c_str(), end, edits.c_str(), nullptr, 0, 0, 1, 0, 0,
+                                                   error, sizeof error);
+    EXPECT_NE(save, nullptr) << error;
+    if (save) lf_cms_checkpoint_attach(save, to.get());
+    lf_cms_checkpoint_destroy(save);
+    return to;
+  };
+
+  Flood first = make();
+  tell(first.get(), true);
+  lf_cms_flood_pour(first.get(), 0, 4, 0, 4.0f);
+  for (int k = 0; k < 8; ++k) step(first.get(), 5);
+  lf_cms_flood_pour(first.get(), 0, 5, 0, 1.0f); // still coming down when it is saved
+  step(first.get(), 1);
+  const uint64_t held = tank(first.get());
+  const auto [flow, head] = turbine(first.get());
+  ASSERT_GT(held, 65536u / 4);
+  ASSERT_LT(held, 12u * 65536);
+  ASSERT_GT(flow, 0.05f);
+  ASSERT_GT(head, 0.1f);
+  const LFCmsFloodStats before = lf_cms_flood_stats(first.get());
+  EXPECT_NEAR(before.error, 0, 1e-9);
+
+  // Loaded, saved again before its first step, and loaded once more.
+  Flood once = reload(first.get());
+  EXPECT_EQ(tank(once.get()), held) << "before the pipes are known";
+  Flood second = reload(once.get());
+  Flood told = reload(once.get(), true); // knows its pipes before the water comes back
+  tell(once.get(), true);
+  Flood third = reload(once.get());
+  for (LFCmsFlood* f : {once.get(), second.get(), third.get(), told.get()}) {
+    if (f != told.get()) tell(f, true);
+    EXPECT_EQ(tank(f), held);
+    EXPECT_EQ(turbine(f), std::pair(flow, head));
+    step(f, 0);
+    const LFCmsFloodStats after = lf_cms_flood_stats(f);
+    EXPECT_DOUBLE_EQ(after.stored, before.stored);
+    EXPECT_NEAR(after.error, 0, 1e-9);
+  }
+  // It goes on as the one that was never saved: the pools keep their motion.
+  for (int k = 0; k < 20; ++k) {
+    step(first.get(), 1);
+    step(once.get(), 1);
+    ASSERT_NEAR(turbine(once.get()).first, turbine(first.get()).first, 0.02 * flow) << k;
+    ASSERT_NEAR(double(tank(once.get())), double(tank(first.get())), 0.002 * double(held)) << k;
+  }
+  EXPECT_NEAR(lf_cms_flood_stats(once.get()).error, 0, 1e-9);
+
+  // Everything shut and settled, it pages out; the tank stays full through
+  // that, and through a save made meanwhile.
+  tell(first.get(), false);
+  int32_t slept = 0;
+  for (int k = 0; k < 400 && !slept; ++k) {
+    step(first.get(), 20);
+    slept = lf_cms_flood_sleep(first.get(), error, sizeof error);
+  }
+  ASSERT_EQ(slept, 1) << error;
+  const uint64_t asleep = tank(first.get());
+  EXPECT_GE(asleep, held);
+  Flood woken = reload(first.get());
+  for (LFCmsFlood* f : {first.get(), woken.get()}) {
+    tell(f, false);
+    step(f, 0);
+    EXPECT_EQ(tank(f), asleep);
+    EXPECT_DOUBLE_EQ(lf_cms_flood_stats(f).stored, before.stored);
+    EXPECT_NEAR(lf_cms_flood_stats(f).error, 0, 1e-9);
+  }
+  // A tank that is gone by the time the pipes are known takes its water along.
+  Flood torn = reload(woken.get());
+  lf_cms_flood_set_pipes(torn.get(), nullptr, 0, nullptr, 0);
+  EXPECT_EQ(tank(torn.get()), 0u);
+  std::filesystem::remove_all(dir);
 }
 
 // A structure through the engine's calls: it changes the water like an edit,
