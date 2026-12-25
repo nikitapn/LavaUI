@@ -86,6 +86,7 @@ def world_tool(description: str, required: list[str] | None = None, **properties
 
 
 # What only the C++ engine has: its commands take these arguments as they are.
+PROGRAM = {"type": "string", "description": "Structured Text; without it the one there goes on"}
 OPEN = {"type": "number", "minimum": 0, "maximum": 1}
 BUILDING = {
     "kind": {"type": "string", "description": "As parts lists them, e.g. struct.cement.4"},
@@ -133,10 +134,10 @@ WORLD_TOOLS: dict[str, dict] = {
         "Have a player do something, and learn how it went: done, taken, too far...",
         ["player", "action"],
         player=PLAYER,
-        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie"]},
+        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie", "program"]},
         thing={"type": "string", "description": "What to lift or switch, or the ship whose helm to take, standing in it, or the gate or valve to set"},
         on={"type": "boolean"},
-        **BUILDING, **TYING, open=OPEN,
+        **BUILDING, **TYING, open=OPEN, source=PROGRAM,
     ),
     "crate": world_tool(
         "Put a loose crate somewhere.",
@@ -160,6 +161,10 @@ WORLD_TOOLS: dict[str, dict] = {
     "unbuild": world_tool("Take a part away, with its cables.", ["part"], part=BUILDING["part"]),
     "tie": world_tool("Tie a cable between two parts, or take it away with on false.", ["part", "to"],
                       part=BUILDING["part"], on={"type": "boolean", "default": True}, **TYING),
+    "program": world_tool("Have a controller (logic.plc) run a program, or stop with on false. get_program says how it went.", ["part"],
+                          part=BUILDING["part"], source=PROGRAM, on={"type": "boolean", "default": True},
+                          name={"type": "string", "description": "What others know it by, in REMOTE('name.ch1')"}),
+    "get_program": world_tool("A controller's program: state, source, what is wrong with it, what it printed.", ["part"], part=BUILDING["part"]),
     "set": world_tool("Open a gate or a valve so far.", ["thing", "open"], thing={"type": "string"}, open=OPEN),
     "dig": world_tool("Dig a ball out of the ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
     "fill": world_tool("Fill a ball with ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),

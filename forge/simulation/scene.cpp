@@ -54,7 +54,8 @@ struct PartState {
   std::optional<float> openFraction, headMeters;
   std::optional<bool> checkValve;
   std::optional<uint8_t> material;
-  std::optional<std::string> program;
+  std::optional<std::string> program, controllerName;
+  std::optional<bool> programRunning;
   std::optional<glz::raw_json> hmiLayout;
 };
 struct Placed {
@@ -268,10 +269,15 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       }
       if (p.id == 0 || p.id > 0xffff || made->parts.contains(p.id)) return "the construct \"" + c.name + "\" has two parts of one number";
       const scenefile::PartState state = p.state.value_or(scenefile::PartState{});
-      if (state.program) left("programs of controllers");
       if (state.hmiLayout) left("touchscreens");
       stand(*made, {p.id, p.partId, p.cell, uint8_t(p.rot), state.material.value_or(0)}, *def,
             {{}, state.enabled.value_or(true), state.openFraction, state.openFraction, state.headMeters, state.checkValve});
+      if (const entt::entity e = made->parts.at(p.id).machine; e != entt::null && registry.all_of<Controller>(e)) {
+        Controller& c = registry.get<Controller>(e);
+        c.name = state.controllerName.value_or("");
+        if (state.program) c.restore({.source = *state.program, .running = state.programRunning.value_or(false)});
+        registry.get<Machine>(e).state.on = state.program && state.programRunning.value_or(false);
+      }
     }
     // One emptied by the editor is still there in the file.
     if (made->parts.empty()) constructs.erase(c.id);

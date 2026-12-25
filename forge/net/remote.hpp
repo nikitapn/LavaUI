@@ -45,6 +45,8 @@ class Remote : public Shown {
   double pace() const { return pace_; }
   /// Sent at once, and answered in the changes of a later step.
   uint32_t ask(const Action& action);
+  /// Asks how a controller is: `program` says it once it is known, and as it was then.
+  void look(EntityId controller);
   /// Who one is, once there.
   EntityId you() const { return you_; }
 
@@ -82,6 +84,7 @@ class Remote : public Shown {
   std::optional<PlayerState> player(EntityId id) const override;
   std::optional<MachineState> machine(EntityId id) const override;
   std::optional<ShipState> ship(EntityId id) const override;
+  std::optional<ProgramState> program(EntityId id) const override;
   std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
   std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
@@ -166,6 +169,7 @@ class Remote : public Shown {
   };
   std::map<EntityId, Known> things_;
   std::map<PartRef, EntityId> named_;
+  std::map<EntityId, ProgramState> programs_;
   std::optional<Content> list_;
   std::shared_ptr<const Parts> known_;
   std::map<EntityId, Track<LooseState>> loose_;

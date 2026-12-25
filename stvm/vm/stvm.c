@@ -184,8 +184,10 @@ stvm_status_t stvm_init(stvm_vm_t *vm, const stvm_module_t *mod,
   vm->globals = globals;
   vm->globals_cap = globals_cap;
 
-  for (uint16_t i = 0; i < mod->header->num_globals; ++i)
-    vm->globals[i].u = mod->global_init[i];
+  /* They follow the code, whose length is any number of bytes, so they need not
+   * be aligned. */
+  if (mod->header->num_globals)
+    memcpy(vm->globals, mod->global_init, mod->header->num_globals * sizeof(uint32_t));
 
   return STVM_OK;
 }

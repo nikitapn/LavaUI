@@ -66,6 +66,9 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
   and `unbuild` change it, and `putUp` makes the pieces of its grid (`Pieces`)
   again that are stale, under new ids. A part that does something is a `Machine`
   too, by its `PartRef`. Rules about what fits where belong in `building.cpp`.
+- `Controller` knows nothing of the world but `Hardware`. Its number for a
+  machine is `construct * 100000 + part`. Tests need `stc`; `LAVA_STC_PATH`
+  says where it is, if not in `third-party/llvm-opt-prebuilt`.
 - What is read from the network is checked in `wire.hpp` (`needs`): Box3D stops
   the program for numbers no world has.
 - A guest's lakes have levels and no volumes: only the server works them out.

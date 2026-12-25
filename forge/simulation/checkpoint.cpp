@@ -106,6 +106,11 @@ struct Saved {
       bool running = true;
       float open = 0, set = 0, head = 0;
       bool oneWay = false;
+      struct Does {
+        std::string name;
+        Controller::Kept program;
+      };
+      std::optional<Does> does{};
     };
     std::vector<One> parts;
     struct Chunk {
@@ -313,6 +318,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       const MachineState& s = registry.get<Machine>(part.machine).state;
       one.machine = id(part.machine), one.running = s.on, one.open = s.open, one.set = s.set;
       if (const Plumbing* p = registry.try_get<Plumbing>(part.machine)) one.head = p->spec.head, one.oneWay = p->spec.oneWay;
+      if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
     }
     for (const auto& [at, chunk] : c.chunks)
       if (chunk.pieces != entt::null) to.chunks.push_back({at, id(chunk.pieces)});
@@ -417,6 +423,11 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay});
       const entt::entity machine = made->parts.at(one.is.part).machine;
       good &= (machine != entt::null) == bool(one.machine);
+      Controller* c = machine == entt::null ? nullptr : registry.try_get<Controller>(machine);
+      if (c && one.does) {
+        if (!c->restore(one.does->program)) return "world.json: a program cannot be run any more";
+        c->name = one.does->name, registry.get<Machine>(machine).state.on = one.running;
+      }
     }
     made->next = std::max(made->next, c.next);
     for (const auto& chunk : c.chunks) chunks[{c.id, chunk.at}] = chunk.id;

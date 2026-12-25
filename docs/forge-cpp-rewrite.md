@@ -46,8 +46,12 @@ nothing is built twice in one place or through somebody. A construct's grid is
 cut into pieces of 8 m, each a thing of the world, so one wall does not make a
 town again nor tell all of it to everybody. Gates take their time and move what
 is solid with them. Pumps, valves and tanks work, and a tank that is taken down
-leaves its water behind. Server and guests need the same parts.json. Still to
-come are laying pipes with a brush, touchscreens, and how parts look. [Tests](../forge/tests/test_engine.py) drive the running
+leaves its water behind. Server and guests need the same parts.json.
+[Controllers](../forge/simulation/programs.cpp) run too: a program is compiled
+by `stc` in a process of its own, with limits, while the world goes on, and is
+run ten times a second for as long as it has power, with so many steps a time.
+Its state goes into a save, so nothing is compiled again. A guest asks how a
+program does rather than being told all the time. Still to come are laying pipes with a brush, touchscreens, and how parts look. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
 Several can be in it (stage 4): [net](../forge/net) and

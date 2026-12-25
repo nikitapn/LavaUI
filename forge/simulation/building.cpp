@@ -102,7 +102,8 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     t.maxWatts = def.turbine->maxWatts, t.efficiency = def.turbine->efficiency;
     made = turbine(land, t, was.on, was.id);
   } else if (def.load) {
-    made = lamp(land, {foot.at, def.load->volts, def.load->watts}, was.on, was.id);
+    made = lamp(land, {foot.at, def.load->volts, def.load->watts}, was.on && !def.controller, was.id);
+    if (made && def.controller) registry.emplace<Controller>(directory.find(made));
   } else if (def.transformer) {
     const auto& t = *def.transformer;
     made = transformer(land, {foot.at, t.low, t.high, t.ohms, t.ironWatts}, was.id);

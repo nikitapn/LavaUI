@@ -379,7 +379,7 @@ void Remote::take(EntityId id) {
   if (known == things_.end()) return;
   if (const auto it = named_.find(known->second.part); it != named_.end() && it->second == id) named_.erase(it);
   things_.erase(known);
-  moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id), ships_.erase(id);
+  moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id), ships_.erase(id), programs_.erase(id);
   for (auto& copy : copies_) {
     if (const auto it = copy->solids.find(id); it != copy->solids.end()) {
       lf_physics_remove(copy->physics, it->second.body);
@@ -432,6 +432,8 @@ void Remote::sure(const Bytes& bytes) {
   } else if (auto* rivers = std::get_if<Rivers>(&*message)) {
     if (rivers->on >= copies_.size()) return fail(kNowhere);
     in(rivers->on).rivers = std::move(rivers->changes);
+  } else if (auto* shows = std::get_if<Shows>(&*message)) {
+    if (things_.contains(shows->machine)) programs_[shows->machine] = std::move(shows->program);
   } else if (const auto* m = std::get_if<You>(&*message)) {
     you_ = m->player;
     me_ = std::make_unique<Me>();
@@ -841,6 +843,12 @@ std::optional<Thing> Remote::thing(EntityId id) const {
   const auto it = things_.find(id);
   return it == things_.end() ? std::nullopt : std::optional(it->second.thing);
 }
+void Remote::look(EntityId controller) { link_->sure(written(ToServer(Look{controller}))); }
+std::optional<ProgramState> Remote::program(EntityId id) const {
+  const auto it = programs_.find(id);
+  return it == programs_.end() ? std::nullopt : std::optional(it->second);
+}
+
 PartRef Remote::partOf(EntityId id) const {
   const auto it = things_.find(id);
   return it == things_.end() ? PartRef{} : it->second.part;

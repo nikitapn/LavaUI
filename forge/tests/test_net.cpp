@@ -354,6 +354,36 @@ TEST_F(Net, TheyBuildTogether) {
   EXPECT_EQ(pieces(sim).size(), 41u);
 }
 
+/// A guest writes a program for a controller, and reads how it does.
+TEST_F(Net, AGuestWritesAProgram) {
+  std::string error;
+  ASSERT_TRUE(sim.setParts(FORGE_PARTS, error)) << error;
+  floor();
+  const auto plc = sim.build({.construct = 0, .pose = {{0, 0, 1}, {}}, .kind = "logic.plc"}), far = sim.build({.construct = 0, .pose = {{0, 0, 40}, {}}, .kind = "logic.plc"});
+  open();
+  Client& a = come(kRough, 3);
+  ASSERT_TRUE(all());
+  run(60);
+  const EntityId id = a.world->part(plc.part);
+  ASSERT_TRUE(id);
+  EXPECT_FALSE(a.world->program(id));
+  // Long, so that it comes in many packets.
+  const std::string text = "PROGRAM Main\n x := 1;\nEND_PROGRAM\n" + std::string(20000, ' ');
+  a.world->ask(Program{id, true, text, "Mine"}), a.world->ask(Program{a.world->part(far.part), true, text, {}});
+  ASSERT_TRUE(until([&] { return a.answers.size() == 2; }));
+  EXPECT_EQ(a.answers[0].outcome, Outcome::Done);
+  EXPECT_EQ(a.answers[1].outcome, Outcome::TooFar);
+  for (int i = 0; i < 1000 && !(a.world->program(id) && a.world->program(id)->is == ProgramState::Is::Broken); ++i) {
+    if (i % 20 == 0) a.world->look(id);
+    tick(), std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_TRUE(a.world->program(id));
+  EXPECT_EQ(a.world->program(id), sim.program(id));
+  EXPECT_EQ(a.world->program(id)->source, text);
+  EXPECT_NE(a.world->program(id)->why, "");
+  EXPECT_EQ(a.world->program(id)->name, "Mine");
+}
+
 /// With another list of parts they would see other walls.
 TEST_F(Net, AnotherListOfPartsIsNoGood) {
   std::string error;
@@ -1104,7 +1134,8 @@ TEST_F(Net, NonsenseHurtsNobody) {
   const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me", {}})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
                                   written(steps), written(far),
                                   written(ToServer(Ask{2, Build{0, {}, "struct.cement.1", {1, 2, 3}, 4, 1}})), written(ToServer(Ask{3, Unbuild{{1, 1}}})),
-                                  written(ToServer(Ask{4, Tie{{1, 1}, {2, 1}, 0, 1, true}})), written(ToServer(Ask{5, Set{{1, 1}, 0.5f}}))};
+                                  written(ToServer(Ask{4, Tie{{1, 1}, {2, 1}, 0, 1, true}})), written(ToServer(Ask{5, Set{{1, 1}, 0.5f}})),
+                                  written(ToServer(Look{{1, 1}})), written(ToServer(Ask{6, Program{{1, 1}, true, "PROGRAM Main END_PROGRAM", "x"}}))};
   Welcome w;
   w.worlds.push_back({{}, true, Content{"../../etc/passwd", 10, 1}, {}, 0, 0, {}, {}, {}, 100, 0});
   Welcome two;
@@ -1115,6 +1146,7 @@ TEST_F(Net, NonsenseHurtsNobody) {
   const std::vector<Bytes> downs = {written(ToClient(two)), written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
                                     written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{{}, 1, false, 1}}})), written(ToClient(Removed{1, {{5, 1}}})),
                                     written(Fresh{1, 5, 0, 0, Gait{}}), written(Fresh{2, 6, 0, 0, elsewhere}), written(ToClient(Levels{1, Bytes(9)})), written(ToClient(Rivers{1, Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)})),
+                                    written(ToClient(Shows{{9, 1}, {ProgramState::Is::Running, "a", "b", {"c"}, 5, "d"}})),
                                     written(ToClient(Added{1, {{{7, 1}, 0, PiecesSpec{1, {}, {{1, "struct.cement.1", {0, 0, 0}, 0, 0}, {2, "no.such", {9, 0, 0}, 23, 9}}}, {}, {}, {}},
                                                                {{8, 1}, 0, GateSpec{{}, {1, 1, 1}, {0, 2, 0}}, {}, {}, MachineState{}},
                                                                {{9, 1}, 0, PlumbingSpec{}, {}, {}, MachineState{}, {}, {1, 2}}}}))};

@@ -239,6 +239,8 @@ struct Work {
   /// Pieces of constructs that were made again, and gates that moved.
   uint32_t piecesMade = 0;
   uint32_t gates = 0;
+  /// Programs that were run through.
+  uint32_t scans = 0;
 };
 
 /// The water as of its last step that counts, in m3 where it is an amount.
@@ -336,6 +338,8 @@ class Shown {
   virtual std::optional<PlayerState> player(EntityId id) const = 0;
   virtual std::optional<MachineState> machine(EntityId id) const = 0;
   virtual std::optional<ShipState> ship(EntityId id) const = 0;
+  /// Of a controller. One that runs elsewhere has to be asked first, and says so later.
+  virtual std::optional<ProgramState> program(EntityId id) const = 0;
   /// What the ground is made from, the planet of it, and what was dug so far,
   /// in a file: false when nothing was, or with a reason in `error`.
   virtual std::optional<GroundSpec> groundSpec(WorldId on = 0) const = 0;
@@ -401,6 +405,7 @@ class Simulation : public Shown {
   Outcome unbuild(PartRef part);
   Outcome tie(const Tie& how);
   Outcome set(const Set& how);
+  Outcome program(const Program& how);
   EntityId join(DVec3 at, Vec3 heading = {0, 0, 1}, WorldId on = 0);
   /// False for an id of something that is gone. A player lets go of everything.
   bool remove(EntityId id);
@@ -439,6 +444,7 @@ class Simulation : public Shown {
   std::optional<Gait> gait(EntityId player) const;
   std::optional<MachineState> machine(EntityId id) const override;
   std::optional<ShipState> ship(EntityId id) const override;
+  std::optional<ProgramState> program(EntityId id) const override;
   std::optional<Flight> flight(EntityId ship) const;
   /// How high the terrain is under or over `at`, along up: m from it.
   std::optional<double> ground(DVec3 at, WorldId on = 0) const;

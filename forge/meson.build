@@ -75,9 +75,10 @@ endif
 forge_simulation_lib = static_library(
   'forge_simulation',
   'simulation/building.cpp', 'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/flying.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp', 'simulation/ships.cpp',
-  'simulation/players.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp',
+  'simulation/controller.cpp', 'simulation/players.cpp', 'simulation/programs.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp',
   'simulation/simulation.cpp', 'simulation/water.cpp',
-  cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include'],
+  cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include',
+             '-DFORGE_STC="' + (forge_root / 'third-party/llvm-opt-prebuilt/out/bin/stc') + '"'],
   include_directories: forge_physics_inc,
   link_with: forge_physics_lib,
   dependencies: [forge_model_dep, stvm_dep, cms_dep],

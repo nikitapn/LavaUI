@@ -3,6 +3,7 @@
 // what can be asked of it, and what it answers. Plain values: they are kept,
 // compared and, later, sent. No handle of a registry, a solver or a GPU.
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -114,7 +115,17 @@ struct Tie {
   int aSide = 0, bSide = 0;
   bool on = true;
 };
-using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Unbuild, Tie>;
+/// Has a controller run a program, or stop. Without a source it is the one it
+/// has. Whether that can be compiled is seen later, in how it is.
+struct Program {
+  EntityId machine;
+  bool run = true;
+  std::string source{};
+  /// What other programs know it by, if that is to change.
+  std::optional<std::string> name{};
+};
+constexpr size_t kLongestProgram = 64 << 10;
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Unbuild, Tie, Program>;
 
 struct Request {
   EntityId player;
@@ -218,6 +229,20 @@ struct MachineState {
   float level = 0;
   float watts = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
+};
+
+/// The program of a controller.
+struct ProgramState {
+  enum class Is : uint8_t { Empty, Stopped, Compiling, Running, Broken };
+  Is is = Is::Empty;
+  std::string source{};
+  /// What is wrong with it.
+  std::string why{};
+  /// What it printed last.
+  std::vector<std::string> console{};
+  uint64_t scans = 0;
+  std::string name{};
+  friend bool operator==(const ProgramState&, const ProgramState&) = default;
 };
 
 /// A ball dug out of the ground, or filled in.

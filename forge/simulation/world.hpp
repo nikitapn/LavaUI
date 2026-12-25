@@ -6,6 +6,7 @@
 #include <limits>
 #include <set>
 
+#include "controller.hpp"
 #include "directory.hpp"
 #include "forge/ship.hpp"
 #include "forge/simulation.hpp"
@@ -160,6 +161,8 @@ struct Land {
   std::vector<DVec3> sharedRound;
   std::vector<Cut> cuts;
   std::vector<std::pair<DVec3, float>> pours;
+  /// What is made there and used, W.
+  float made = 0, used = 0;
   /// Tanks that were taken away, as the water knows them.
   std::vector<uint32_t> emptied;
   /// Dug or built, and the lakes have not looked at it yet.
@@ -300,6 +303,13 @@ struct Simulation::World {
   Outcome tie(const Tie& how);
   Outcome set(EntityId machine, float open);
   void moveGates();
+  // programs.cpp
+  Outcome program(const Program& how);
+  std::optional<ProgramState> program(EntityId id) const;
+  void scan();
+  /// What a program means by a number: construct times 100000 and the part, or
+  /// a part alone, of its own construct before the others.
+  entt::entity device(int32_t number, uint32_t own, bool gate) const;
   const Construct::Part* find(PartRef part) const;
 
   // players.cpp
@@ -315,6 +325,7 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Build& how, PartRef& made);
   Outcome act(entt::entity player, const Unbuild& how);
   Outcome act(entt::entity player, const Tie& how);
+  Outcome act(entt::entity player, const Program& how);
   bool within(entt::entity player, DVec3 at, double far) const;
   void answer(const Request& request);
   void walk(entt::entity player);

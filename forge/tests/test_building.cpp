@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <set>
+#include <thread>
 
 #include "forge/simulation.hpp"
 
@@ -308,7 +309,108 @@ TEST_F(Site, WhatIsBuiltIsTheSameAfterASave) {
   EXPECT_EQ(put("struct.cement.1", {60, 0, 0}, c).part.part, 8u) << "not the number of the one that is gone";
   EXPECT_EQ(sim->build({.construct = 0, .pose = {{90, 0, 0}, {}}, .kind = "struct.cement.1"}).part.construct, other.part.construct + 1);
   for (const EntityId id : sim->everything())
-    if (std::holds_alternative<PiecesSpec>(*sim->thing(id))) EXPECT_FALSE(sim->remove(id)) << "a piece of the grid is not a thing to take";
+    if (std::holds_alternative<PiecesSpec>(*sim->thing(id))) {
+      EXPECT_FALSE(sim->remove(id)) << "a piece of the grid is not a thing to take";
+    }
+}
+
+/// A pool with a turbine in its wall, and two controllers on its line.
+struct Programmed : Site {
+  uint32_t c = 0;
+  PartRef turbine, plc, other, gate;
+  void SetUp() override {
+    Site::SetUp();
+    ASSERT_TRUE(sim->startWater(nullptr, {}, error)) << error;
+    const auto wall = [&](DVec3 lo, DVec3 hi) { EXPECT_TRUE(sim->addSolidBox((hi - lo) * 0.5, {(lo + hi) * 0.5, {}})); };
+    wall({-7, -1, -7}, {-6, 5, 7}), wall({6, -1, -7}, {7, 5, 7}), wall({-6, -1, -7}, {6, 5, -6});
+    wall({-6, -1, 6}, {-1.5, 5, 7}), wall({1.5, -1, 6}, {6, 5, 7}), wall({-1.5, 2, 6}, {1.5, 5, 7});
+    const auto t = sim->build({.construct = 0, .pose = {{-1.5, 0, 6}, {}}, .kind = "power.turbine", .cell = {0, -4, 0}});
+    ASSERT_EQ(t.outcome, Outcome::Done);
+    turbine = t.part, c = t.part.construct;
+    plc = put("logic.plc", {10, 0, 12}, c).part, other = put("logic.plc", {14, 0, 12}, c).part, gate = put("struct.gate.sluice", {24, -4, 30}, c).part;
+    ASSERT_EQ(sim->tie({machine(turbine), machine(plc)}), Outcome::Done);
+    ASSERT_EQ(sim->tie({machine(plc), machine(other)}), Outcome::Done);
+    for (int i = 0; i < 60; ++i) sim->pour({0, 1.2, 0}, 1.4), run(6);
+    ASSERT_GT(sim->machine(machine(plc))->level, 0.9f);
+  }
+  ProgramState::Is is(PartRef part) { return sim->program(machine(part))->is; }
+  void start(PartRef part, const std::string& source, std::optional<std::string> name = {}) {
+    ASSERT_EQ(sim->program({machine(part), true, source, name}), Outcome::Done);
+    ASSERT_EQ(is(part), ProgramState::Is::Compiling);
+    for (int i = 0; i < 2000 && is(part) == ProgramState::Is::Compiling; ++i) run(6), std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+};
+
+TEST_F(Programmed, AProgramReadsAndWorksTheMachines) {
+  const std::string number = std::to_string(gate.construct * 100000 + gate.part);
+  start(plc, "VAR_GLOBAL\n n : INT := 0;\nEND_VAR\nPROGRAM Main\n n := n + 1;\n PRINT_INT(n);\n PUBLISH_REAL(1, POWER_MADE());\n PUBLISH_BOOL(2, n > 3);\n"
+             " IF n > 5 THEN SET_GATE(" + number + ", 0.5); END_IF;\nEND_PROGRAM\n", "Dam");
+  ASSERT_EQ(is(plc), ProgramState::Is::Running) << sim->program(machine(plc))->why;
+  const uint64_t had = sim->program(machine(plc))->scans;
+  run(60);
+  EXPECT_EQ(sim->program(machine(plc))->scans, had + 10) << "ten times a second";
+  EXPECT_EQ(sim->program(machine(plc))->console.back(), std::to_string(had + 10));
+  EXPECT_EQ(sim->machine(machine(gate))->set, 0.5f);
+
+  // Another one hears it, by its name and by its number, and trusts it.
+  start(other, "VAR_EXTERNAL\n made : REAL QUALIFIED := REMOTE('Dam.ch1');\n late : BOOL QUALIFIED := REMOTE('" + std::to_string(c) + ":" + std::to_string(plc.part) +
+               ".ch2');\nEND_VAR\nPROGRAM Main\n PRINT_REAL(VALUE_OR(made, -1.0));\n PRINT_BOOL(IS_GOOD(late));\nEND_PROGRAM\n");
+  ASSERT_EQ(is(other), ProgramState::Is::Running) << sim->program(machine(other))->why;
+  run(30);
+  const auto said = [&] { return sim->program(machine(other))->console; };
+  EXPECT_EQ(said().back(), "TRUE");
+  EXPECT_GT(std::stof(said()[said().size() - 2]), 50);
+
+  // Saved, they go on from where they were, and nothing is compiled again.
+  const uint64_t before = sim->program(machine(plc))->scans;
+  again();
+  EXPECT_EQ(sim->program(machine(plc))->name, "Dam");
+  EXPECT_EQ(is(plc), ProgramState::Is::Running);
+  run(60);
+  const auto now = *sim->program(machine(plc));
+  EXPECT_NEAR(double(now.scans), double(before) + 10, 1);
+  EXPECT_EQ(now.console.back(), std::to_string(now.scans)) << "what it counts in was kept";
+
+  // Stopped, what it said last is not to be trusted any more.
+  EXPECT_EQ(sim->program({machine(plc), false, {}, {}}), Outcome::Done);
+  run(12);
+  EXPECT_EQ(said().back(), "FALSE");
+  EXPECT_EQ(said()[said().size() - 2], "-1.000");
+  EXPECT_EQ(sim->program({machine(plc), true, {}, {}}), Outcome::Done);
+  run(18);
+  EXPECT_EQ(said().back(), "TRUE");
+
+  // Without its cable it is dead, and so is the other behind it.
+  sim->tie({machine(turbine), machine(plc), 0, 0, false});
+  run(12);
+  const uint64_t last = sim->program(machine(plc))->scans;
+  run(60);
+  EXPECT_EQ(sim->program(machine(plc))->scans, last);
+  EXPECT_EQ(sim->work().scans, 0u);
+}
+
+TEST_F(Programmed, ABadProgramHurtsNobody) {
+  start(plc, "PROGRAM Main\n x := 1;\nEND_PROGRAM\n");
+  EXPECT_EQ(is(plc), ProgramState::Is::Broken);
+  EXPECT_NE(sim->program(machine(plc))->why, "");
+  EXPECT_EQ(sim->program(machine(plc))->why.find("/tmp"), std::string::npos) << sim->program(machine(plc))->why;
+  // One that never ends.
+  start(plc, "PROGRAM Main\nVAR\n x : INT;\nEND_VAR\n x := 0;\n WHILE TICKS_MS() >= 0 DO\n x := x + 1;\n PRINT_INT(x);\n END_WHILE;\nEND_PROGRAM\n");
+  run(12);
+  EXPECT_EQ(is(plc), ProgramState::Is::Broken) << "it was stopped";
+  EXPECT_LE(sim->program(machine(plc))->console.size(), 64u);
+  ASSERT_FALSE(sim->program(machine(plc))->console.empty());
+  EXPECT_LT(std::stoi(sim->program(machine(plc))->console.back()), 20000) << "and soon";
+  EXPECT_FALSE(sim->machine(machine(plc))->on);
+  EXPECT_EQ(sim->program({machine(turbine), true, "PROGRAM", {}}), Outcome::NoSuchThing);
+  EXPECT_EQ(sim->program({machine(plc), true, std::string(kLongestProgram + 1, ' '), {}}), Outcome::NoSuchThing);
+  EXPECT_EQ(sim->program({machine(other), true, {}, {}}), Outcome::NoSuchThing) << "it has none";
+  // Another one instead, before the first is compiled: only that one runs.
+  sim->program({machine(plc), true, "PROGRAM Main\n PRINT_INT(1);\nEND_PROGRAM\n", {}}), run(6);
+  start(plc, "PROGRAM Main\n PRINT_INT(2);\nEND_PROGRAM\n");
+  run(60);
+  EXPECT_EQ(sim->program(machine(plc))->console, std::vector<std::string>(sim->program(machine(plc))->console.size(), "2"));
+  EXPECT_FALSE(sim->program(machine(plc))->console.empty());
 }
 
 }  // namespace

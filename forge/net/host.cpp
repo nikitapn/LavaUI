@@ -337,6 +337,8 @@ void Host::listen(Observer& o, std::vector<Request>& requests) {
       meet(o);
       say(o, written(ToClient(You{o.player})));
     }
+    if (const auto* look = std::get_if<Look>(&*said); look && o.since.contains(look->machine))
+      if (auto program = world_.program(look->machine)) say(o, written(ToClient(Shows{look->machine, std::move(*program)})));
     // Who it is from is not theirs to say.
     if (const auto* ask = std::get_if<Ask>(&*said); ask && o.player) {
       const uint32_t id = o.askedBefore + ask->id;

@@ -380,6 +380,13 @@ void io(A& a, Build& b) {
   needs(a, b.kind.size() <= 64 && b.rot < Turned::kWays);
 }
 template <class A>
+void io(A& a, Program& p) { io(a, p.machine), io(a, p.run), io(a, p.source), io(a, p.name), needs(a, p.source.size() <= kLongestProgram && (!p.name || p.name->size() <= 64)); }
+template <class A>
+void io(A& a, ProgramState& s) {
+  io(a, s.is), io(a, s.source), io(a, s.why), io(a, s.console), io(a, s.scans), io(a, s.name);
+  needs(a, s.is <= ProgramState::Is::Broken);
+}
+template <class A>
 void io(A& a, Unbuild& u) { io(a, u.part); }
 template <class A>
 void io(A& a, Tie& t) { io(a, t.a), io(a, t.b), io(a, t.aSide), io(a, t.bSide), io(a, t.on); }

@@ -491,6 +491,18 @@ class ABuilding(unittest.TestCase):
                 self.assertEqual([t["part"] for t in engine("things", kind="lamp")["things"]], [made["part"]])
                 pieces = [p["kind"] for t in engine("things", kind="pieces")["things"] for p in t["pieces"]]
                 self.assertEqual(sorted(pieces), ["power.lamp", "struct.cement.4", "struct.cement.4", "struct.gate.sluice"])
+                plc = engine("build", kind="logic.plc", construct=town, cell=[8, 0, -12])["part"]
+                self.assertEqual(engine("get_program", part=plc)["state"], "empty")
+                engine("program", part=plc, source="PROGRAM Main\n x := 1;\nEND_PROGRAM\n", name="Mine")
+                for _ in range(200):
+                    engine("tick", ticks=6)
+                    program = engine("get_program", part=plc)
+                    if program["state"] != "compiling":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual((program["state"], program["name"]), ("broken", "Mine"))
+                self.assertTrue(program["why"])
+                engine("unbuild", part=plc)
                 engine("act", player=me, action="unbuild", part=made["part"])
                 engine("tick", ticks=2)
                 self.assertEqual(engine("things", kind="lamp")["things"], [])

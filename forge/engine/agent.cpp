@@ -29,7 +29,7 @@ struct AgentAsk {
   std::optional<bool> paused, active, on, enabled;
   std::optional<std::vector<int>> cell;
   std::optional<uint32_t> construct, rot, material;
-  std::optional<std::string> part, to;
+  std::optional<std::string> part, to, source;
   std::optional<int> side, to_side;
   std::optional<float> open;
   std::optional<double> day_minutes, tilt_degrees, speed, hour;
@@ -104,7 +104,10 @@ struct AgentSky {
 struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64, part;
-  std::optional<std::vector<std::string>> kinds;
+  std::optional<std::vector<std::string>> kinds, console;
+  /// Of a controller.
+  std::optional<std::string> state, source, why, name;
+  std::optional<uint64_t> scans;
   std::optional<uint64_t> tick;
   std::optional<bool> paused, opening, settled;
   std::optional<std::vector<std::string>> skipped;
@@ -314,6 +317,12 @@ void Agent::handle(const std::string& line, Answer answer) {
     };
     return {machine(ask.part, "part"), machine(ask.to, "to"), ask.side.value_or(0), ask.to_side.value_or(0), ask.on.value_or(true)};
   };
+  const auto controller = [&] {
+    const EntityId id = ask.part ? shown().part(partOf(*ask.part)) : idOf(need(ask.thing, "thing"));
+    if (!id) throw std::runtime_error("that is no machine");
+    return id;
+  };
+  const auto programming = [&]() -> Program { return {controller(), ask.on.value_or(true), ask.source.value_or(""), ask.name}; };
   const auto later = [answer](const std::string& error) {
     AgentReply out;
     out.ok = error.empty();
@@ -434,7 +443,8 @@ void Agent::handle(const std::string& line, Answer answer) {
                             : what == "build"  ? Action(building())
                             : what == "unbuild" ? Action(Unbuild{partOf(need(ask.part, "part"))})
                             : what == "tie"    ? Action(tying())
-                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild or tie");
+                            : what == "program" ? Action(programming())
+                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild, tie or program");
       engine_.ask(idOf(need(ask.player, "player")), action, [answer](const Result& r) {
         AgentReply out;
         out.ok = r.outcome == Outcome::Done, out.outcome = said(r.outcome), out.tick = r.tick;
@@ -456,6 +466,16 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (made.outcome != Outcome::Done) throw std::runtime_error(said(made.outcome));
       if (made.part.construct) reply.part = name(made.part);
       if (const EntityId machine = w.part(made.part)) reply.thing = name(machine);
+    } else if (cmd == "program") {
+      if (const Outcome o = world().program(programming()); o != Outcome::Done) throw std::runtime_error(said(o));
+    } else if (cmd == "get_program") {
+      // From a server it is as it was when last asked for.
+      const EntityId id = controller();
+      if (net::Remote* there = engine_.remote()) there->look(id);
+      const auto p = shown().program(id);
+      if (!p) throw std::runtime_error(engine_.remote() ? "nothing is known of it yet" : "that is no controller");
+      constexpr std::array<const char*, 5> kIs{"empty", "stopped", "compiling", "running", "broken"};
+      reply.state = kIs[size_t(p->is)], reply.source = p->source, reply.why = p->why, reply.console = p->console, reply.scans = p->scans, reply.name = p->name;
     } else if (cmd == "parts") {
       reply.kinds.emplace();
       if (const auto& all = shown().parts())

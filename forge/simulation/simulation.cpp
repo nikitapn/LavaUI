@@ -271,7 +271,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   for (const Request& r : requests) answer(r);
   if (!stale.empty()) putUp();
   moveGates();
-  if (tick % kPowerEvery == 0 && !machines.empty()) electrify();
+  if (tick % kPowerEvery == 0 && !machines.empty()) electrify(), scan();
   if (tick % kWaterEvery == 0) {
     for (auto& in : lands) in->eyes.clear();
     for (const entt::entity e : players) on(e).eyes.push_back(registry.get<Player>(e).walk.at());
@@ -384,6 +384,8 @@ bool Simulation::setParts(const std::filesystem::path& file, std::string& error)
 Simulation::Made Simulation::build(const Build& how, WorldId on) { return world_->build(how, on); }
 Outcome Simulation::unbuild(PartRef part) { return world_->unbuild(part); }
 Outcome Simulation::tie(const Tie& how) { return world_->tie(how); }
+Outcome Simulation::program(const Program& how) { return world_->program(how); }
+std::optional<ProgramState> Simulation::program(EntityId id) const { return world_->program(id); }
 Outcome Simulation::set(const Set& how) { return world_->set(how.machine, how.open); }
 
 void Simulation::dig(DVec3 at, float radius, WorldId on) {

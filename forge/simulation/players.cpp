@@ -55,7 +55,7 @@ Outcome Simulation::World::act(entt::entity player, const Switch& how) {
   Machine* machine = find<Machine>(how.machine);
   const entt::entity e = directory.find(how.machine);
   const Plumbing* plumbing = machine ? registry.try_get<Plumbing>(e) : nullptr;
-  if (!machine || !(registry.any_of<Turbine, Lamp>(e) || (plumbing && plumbing->spec.is == PlumbingSpec::Is::Pump))) return Outcome::NoSuchThing;
+  if (!machine || registry.all_of<Controller>(e) || !(registry.any_of<Turbine, Lamp>(e) || (plumbing && plumbing->spec.is == PlumbingSpec::Is::Pump))) return Outcome::NoSuchThing;
   Land& in = on(e);
   // It is a machine's middle that is known, and it is some metres large.
   if (in.id != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
@@ -75,6 +75,13 @@ Outcome Simulation::World::act(entt::entity player, const Set& how) {
   if (!machine) return Outcome::NoSuchThing;
   if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
   return set(how.machine, how.open);
+}
+
+Outcome Simulation::World::act(entt::entity player, const Program& how) {
+  const Machine* machine = find<Machine>(how.machine);
+  if (!machine) return Outcome::NoSuchThing;
+  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
+  return program(how);
 }
 
 /// How far off something can be put up, taken down or tied, m.
