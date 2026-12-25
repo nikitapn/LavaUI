@@ -112,9 +112,10 @@ Outcome Simulation::World::act(entt::entity player, const Build& how, PartRef& m
 Outcome Simulation::World::act(entt::entity player, const Assemble& how, PartRef& made) {
   const WorldId on = registry.get<On>(player).on;
   const auto known = constructs.find(how.construct);
-  if (how.construct && known == constructs.end()) return Outcome::NoSuchThing;
-  if (how.construct && known->second.on != on) return Outcome::TooFar;
-  const Grid grid = how.construct ? known->second.grid : Grid{how.pose};
+  // One of which nothing is left can be begun again.
+  if (how.construct && known == constructs.end() && !emptied.contains(how.construct)) return Outcome::NoSuchThing;
+  if (known != constructs.end() && known->second.on != on) return Outcome::TooFar;
+  const Grid grid = known != constructs.end() ? known->second.grid : Grid{how.pose};
   bool near = false;
   const auto reached = [&](const CellBox& bounds) {
     const auto [middle, half] = metres(grid, bounds);
