@@ -372,11 +372,8 @@ void Builder::goBack(std::vector<Step>& from, std::vector<Step>& to) {
       to.push_back({.tie = back});
     });
   }
-  const Shown& world = *engine_.shown();
-  Assemble how{0, step.pose, {}, {}};
-  for (const EntityId id : world.everything())
-    if (const auto thing = world.thing(id))
-      if (const auto* p = std::get_if<PiecesSpec>(&*thing); p && p->construct == step.construct) how.construct = step.construct;
+  // Under the numbers they had, so they are what they were.
+  Assemble how{step.construct, step.pose, {}, {}};
   Step back{step.construct, step.pose, step.on, {}, {}};
   for (const Token token : step.here) {
     const auto is = named_.find(token);
@@ -386,19 +383,11 @@ void Builder::goBack(std::vector<Step>& from, std::vector<Step>& to) {
   }
   for (const auto& [token, piece] : step.gone) how.put.push_back(piece);
   busy_ = true;
-  engine_.act(std::move(how), [this, step = std::move(step), back = std::move(back), &to](Outcome o, PartRef first) mutable {
+  engine_.act(std::move(how), [this, step = std::move(step), back = std::move(back), &to](Outcome o, PartRef) mutable {
     busy_ = false, changed();
     if (o != Outcome::Done) return engine_.say(o == Outcome::NoRoom || o == Outcome::NoSuchThing ? "Something else was built or taken away there since." : why(o));
     for (const Token token : step.here) named_.erase(token);
-    uint32_t next = first.part;
-    for (const auto& [token, piece] : step.gone) named_[token] = {first.construct, next++}, back.here.push_back(token);
-    if (!step.gone.empty() && first.construct != step.construct) {
-      // It was begun anew.
-      back.construct = first.construct;
-      for (auto* steps : {&undo_, &redo_})
-        for (Step& s : *steps)
-          if (s.construct == step.construct) s.construct = first.construct;
-    }
+    for (const auto& [token, piece] : step.gone) named_[token] = {step.construct, piece.part}, back.here.push_back(token);
     to.push_back(std::move(back));
   }, back.on);
 }

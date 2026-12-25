@@ -106,7 +106,9 @@ struct Assemble {
   uint32_t construct = 0;
   Pose pose{};
   std::vector<uint32_t> away{};
-  /// Their numbers are for the world to give.
+  /// Their numbers are for the world to give, and 0 here. One that was taken
+  /// away comes back under its own: a machine as it was set, with its program,
+  /// its screen and its cables.
   std::vector<Piece> put{};
 };
 constexpr size_t kMostAtOnce = 256;

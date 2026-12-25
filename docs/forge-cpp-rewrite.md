@@ -61,8 +61,9 @@ everybody; the app's builder changes them, and its laptop the programs
 ([desk](../forge/engine/desk.hpp)). The laptop has no controller of its own, as
 it has in the Swift engine, nor can it clear what a program printed. The app's
 [build tool](../forge/engine/builder.hpp) works in all its modes, also for a
-guest and while the world stands still, with undo; what a machine was set to,
-its cables and its program do not come back with a part that was taken away.
+guest and while the world stands still, with undo. A part that was taken away
+comes back under its old number, and with it what it was set to, its cables,
+its screen and its program with all it remembered; not the water of a tank.
 The [brush](../forge/engine/brush.hpp) digs, fills, paints, stamps models,
 pours water and sets springs, with undo of what it dug; only in a world of
 one's own, so stamps and undo are not sent to guests.

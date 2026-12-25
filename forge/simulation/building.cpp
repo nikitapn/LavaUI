@@ -176,7 +176,17 @@ Simulation::Made Simulation::World::build(const Build& how, WorldId on) {
 Simulation::Made Simulation::World::build(const Assemble& how, WorldId on) {
   Land* land = this->land(on);
   if (!parts || !land || (how.put.empty() && (how.away.empty() || !how.construct)) || how.put.size() > kMostAtOnce) return {Outcome::NoSuchThing};
-  const auto known = constructs.find(how.construct);
+  auto known = constructs.find(how.construct);
+  const auto gone = known == constructs.end() ? emptied.find(how.construct) : emptied.end();
+  if (how.construct && gone != emptied.end() && how.away.empty()) {
+    // All of it was taken away, and this begins it again.
+    if (gone->second + how.put.size() > 0x10000) return {Outcome::NoRoom};
+    Construct* again = construct(how.construct, on, Grid{{how.pose.at, normalized(how.pose.turn)}});
+    again->next = gone->second;
+    emptied.erase(gone);
+    stale.insert(how.construct);  // should nothing come of it
+    known = constructs.find(how.construct);
+  }
   if (how.construct && (known == constructs.end() || known->second.on != on)) return {Outcome::NoSuchThing};
   for (size_t i = 0; i < how.away.size(); ++i)
     if (!find({how.construct, how.away[i]}) || std::ranges::count(how.away, how.away[i]) > 1) return {Outcome::NoSuchThing};
@@ -190,6 +200,9 @@ Simulation::Made Simulation::World::build(const Assemble& how, WorldId on) {
   for (const Piece& p : how.put) {
     const PartDef* def = parts->find(p.kind);
     if (!def || p.rot >= Turned::kWays) return {Outcome::NoSuchThing};
+    if (p.part && (!how.construct || p.part >= known->second.next || (find({how.construct, p.part}) && std::ranges::find(how.away, p.part) == how.away.end()) ||
+                   std::ranges::count(how.put, p.part, &Piece::part) > 1))
+      return {Outcome::NoSuchThing};
     if (std::ranges::any_of(p.cell, [](int c) { return std::abs(c) > kGridEnd; })) return {Outcome::TooFar};
     if (how.construct && !room(known->second, *def, p, how.away)) return {Outcome::NoRoom};
     for (const auto& [other, piece] : all)
@@ -218,10 +231,15 @@ Simulation::Made Simulation::World::build(const Assemble& how, WorldId on) {
   const PartRef first{in.id, in.next};
   for (auto& [def, piece] : all) {
     const auto [middle, half] = metres(grid, piece.on(def->bounds));
-    piece.part = in.next;
-    stand(in, std::move(piece), *def);
+    const PartRef ref{in.id, piece.part ? piece.part : in.next};
+    const auto was = piece.part ? attic.find(ref) : attic.end();
+    piece.part = ref.part;
+    stand(in, std::move(piece), *def, was != attic.end() && was->second.kind == def->id ? was->second.was : Was{});
     rouseIn(*land, round(grid.pose, middle, half));
   }
+  // Once all of them stand, for they may be tied to each other.
+  for (const Piece& p : how.put)
+    if (p.part) bringBack({in.id, p.part});
   return {Outcome::Done, first};
 }
 
@@ -234,6 +252,7 @@ Outcome Simulation::World::unbuild(PartRef ref) {
   const auto [middle, half] = metres(in.grid, part.bounds);
   rouseIn(land, round(in.grid.pose, middle, half + Vec3{0.1f, 0.1f, 0.1f}));
   if (part.machine != entt::null) {
+    putAside(ref, part);
     // The water in a tank runs out where it stood.
     if (land.water && std::holds_alternative<PartDef::Tank>(part.def->plumbing)) land.emptied.push_back(pipeOf(ref));
     remove(id(part.machine));
@@ -245,6 +264,44 @@ Outcome Simulation::World::unbuild(PartRef ref) {
   stale.insert(in.id);
   in.parts.erase(ref.part);
   return Outcome::Done;
+}
+
+void Simulation::World::putAside(PartRef ref, const Construct::Part& part) {
+  constexpr size_t kMost = 4096;
+  const entt::entity e = part.machine;
+  const Machine& m = registry.get<Machine>(e);
+  Attic is{.kind = part.def->id, .was = {.id = {}, .on = m.state.on}, .name = {}, .program = {}, .screen = {}, .cables = {}};
+  if (registry.any_of<Gate>(e)) is.was.open = m.state.open, is.was.set = m.state.set;
+  if (const Plumbing* p = registry.try_get<Plumbing>(e)) is.was.set = m.state.set, is.was.head = p->spec.head, is.was.oneWay = p->spec.oneWay;
+  if (const Controller* c = registry.try_get<Controller>(e)) is.name = c->name, is.program = c->keep();
+  if (const Touchscreen* s = registry.try_get<Touchscreen>(e); s && s->own) is.screen = s->layout;
+  for (const entt::entity c : cables) {
+    const Cable& cable = registry.get<Cable>(c);
+    if (cable.a != e && cable.b != e) continue;
+    const bool first = cable.a == e;
+    if (const PartRef other = registry.get<Machine>(first ? cable.b : cable.a).part; other.construct)
+      is.cables.push_back({other, first ? cable.aSide : cable.bSide, first ? cable.bSide : cable.aSide});
+  }
+  if (attic.insert_or_assign(ref, std::move(is)).second) putAway.push_back(ref);
+  if (putAway.size() > kMost) attic.erase(putAway.front()), putAway.pop_front();
+}
+
+/// What stands again already, but for how it was set.
+void Simulation::World::bringBack(PartRef ref) {
+  const auto it = attic.find(ref);
+  const Construct::Part* part = find(ref);
+  if (it == attic.end() || !part || part->machine == entt::null || it->second.kind != part->def->id) return;
+  const Attic is = std::move(it->second);
+  attic.erase(it), std::erase(putAway, ref);
+  const entt::entity e = part->machine;
+  if (Controller* c = registry.try_get<Controller>(e); c && is.program) {
+    c->name = is.name;
+    c->restore(*is.program);
+    registry.get<Machine>(e).state.on = is.was.on;
+  }
+  if (is.screen) design({id(e), is.screen});
+  for (const Attic::End& end : is.cables)
+    if (const Construct::Part* other = find(end.other); other && other->machine != entt::null) tie({id(e), id(other->machine), end.side, end.otherSide, true});
 }
 
 PiecesSpec Simulation::World::pieces(const Pieces& of) const {
@@ -284,7 +341,7 @@ void Simulation::World::putUp(const std::map<std::pair<uint32_t, Cell>, EntityId
       }
       it = chunk.own.empty() && chunk.near.empty() ? in.chunks.erase(it) : std::next(it);
     }
-    if (in.parts.empty()) constructs.erase(number);
+    if (in.parts.empty()) emptied[number] = in.next, constructs.erase(number);
   }
 }
 

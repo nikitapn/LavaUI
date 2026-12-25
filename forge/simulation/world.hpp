@@ -2,6 +2,7 @@
 // What a world is made of, and what it does in a tick. Private to the
 // simulation: entities, bodies and floods never leave it.
 #include <array>
+#include <deque>
 #include <entt/entity/registry.hpp>
 #include <limits>
 #include <set>
@@ -222,6 +223,20 @@ struct Was {
   std::optional<bool> oneWay{};
 };
 
+/// How a machine was when it was taken away, for it to be put up again.
+struct Attic {
+  std::string kind;
+  Was was;
+  std::string name;
+  std::optional<Controller::Kept> program;
+  std::optional<ScreenLayout> screen;
+  struct End {
+    PartRef other;
+    int side = 0, otherSide = 0;
+  };
+  std::vector<End> cables;
+};
+
 struct Simulation::World {
   /// One at least.
   std::vector<std::unique_ptr<Land>> lands;
@@ -234,6 +249,11 @@ struct Simulation::World {
   std::map<uint32_t, Construct> constructs;
   /// Of the last one there was: a new one gets the next, not that of one gone.
   uint32_t lastConstruct = 0;
+  /// Not in a save. The oldest go first, and of constructs of which nothing is
+  /// left there is what the next part's number would have been.
+  std::map<PartRef, Attic> attic;
+  std::deque<PartRef> putAway;
+  std::map<uint32_t, uint32_t> emptied;
   /// Constructs with a piece to make again, and gates on their way.
   std::set<uint32_t> stale;
   std::vector<entt::entity> moving;
@@ -322,6 +342,8 @@ struct Simulation::World {
   Made build(const Build& how, WorldId on);
   Made build(const Assemble& how, WorldId on);
   Outcome unbuild(PartRef part);
+  void putAside(PartRef ref, const Construct::Part& part);
+  void bringBack(PartRef ref);
   void putUp(const std::map<std::pair<uint32_t, Cell>, EntityId>* ids = nullptr);
   PiecesSpec pieces(const Pieces& of) const;
   std::optional<float> lineVolts(entt::entity machine, int side) const;

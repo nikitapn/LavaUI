@@ -720,12 +720,76 @@ TEST_F(Touched, ItShowsAndWorksTheFirstGateAndTurbine) {
   EXPECT_EQ(press("btn-turb-toggle"), Outcome::Done);
   run(120);
   EXPECT_FALSE(sim->machine(machine(turbine))->on);
-  for (int i = 0; i < 4; ++i) { const auto m = *sim->machine(machine(screen)), u = *sim->machine(machine(turbine)); printf("lvl %g tw %g tl %g on %d\n", m.level, u.watts, u.level, u.on); run(60); }
+  run(240);
   EXPECT_EQ(press("btn-turb-toggle"), Outcome::NoPower);
   // Another gate that is before it, and none any more.
   EXPECT_EQ(sim->unbuild(gate), Outcome::Done);
   run(12);
   EXPECT_EQ(shows().layout, ScreenLayout::ready({}, turbine));
+}
+
+/// Taken down and put up under its old number, a machine is what it was.
+TEST_F(Touched, WhatIsPutUpAgainIsWhatItWas) {
+  start(plc, "VAR_GLOBAL\n n : INT := 0;\nEND_VAR\nPROGRAM Main\n n := n + 1;\n PRINT_INT(n);\nEND_PROGRAM\n", "Dam");
+  ASSERT_EQ(sim->set({machine(gate), 0.5f}), Outcome::Done);
+  ScreenLayout mine = ScreenLayout::ready(gate, turbine);
+  mine.title = "Mine";
+  ASSERT_EQ(sim->design({machine(screen), mine}), Outcome::Done);
+  run(600);
+  const auto cables = [&] { return std::ranges::count_if(sim->everything(), [&](EntityId id) { return std::holds_alternative<CableSpec>(*sim->thing(id)); }); };
+  ASSERT_EQ(cables(), 3);
+  const std::vector<Piece> had = built();
+  ASSERT_EQ(had.size(), 5u);
+  const uint64_t scans = sim->program(machine(plc))->scans;
+  ASSERT_GT(scans, 50u);
+
+  // All of it at once, so that nothing is left of it, and in between a while.
+  Assemble away{c, {}, {}, {}}, back{c, {{-1.5, 0, 6}, {}}, {}, had};
+  for (const Piece& p : had) away.away.push_back(p.part);
+  ASSERT_EQ(sim->build(away).outcome, Outcome::Done);
+  run(30);
+  EXPECT_TRUE(built().empty());
+  EXPECT_EQ(cables(), 0);
+  const Simulation::Made made = sim->build(back);
+  ASSERT_EQ(made.outcome, Outcome::Done);
+  EXPECT_EQ(made.part.construct, c);
+  run(6);
+  EXPECT_EQ(built().size(), had.size());
+  for (size_t i = 0; i < had.size(); ++i) EXPECT_EQ(built()[i].part, had[i].part);
+  EXPECT_EQ(cables(), 3);
+  EXPECT_EQ(sim->machine(machine(gate))->open, 0.5f);
+  EXPECT_EQ(shows().layout.title, "Mine");
+  EXPECT_EQ(sim->program(machine(plc))->name, "Dam");
+  run(300);
+  const ProgramState now = *sim->program(machine(plc));
+  EXPECT_EQ(now.is, ProgramState::Is::Running) << now.why;
+  EXPECT_GT(now.scans, scans + 20);
+  EXPECT_EQ(now.console.back(), std::to_string(now.scans)) << "it counts on";
+
+  // One after the other, the last first.
+  ASSERT_EQ(sim->unbuild(plc), Outcome::Done);
+  ASSERT_EQ(sim->unbuild(other), Outcome::Done);
+  EXPECT_EQ(cables(), 0);
+  const auto one = [&](PartRef ref) { return *std::ranges::find(had, ref.part, &Piece::part); };
+  ASSERT_EQ(sim->build(Assemble{c, {}, {}, {one(other)}}).outcome, Outcome::Done);
+  EXPECT_EQ(cables(), 1);
+  ASSERT_EQ(sim->build(Assemble{c, {}, {}, {one(plc)}}).outcome, Outcome::Done);
+  EXPECT_EQ(cables(), 3);
+
+  // Numbers that cannot be.
+  Piece wall{gate.part, "struct.cement.1", {80, 0, 0}};
+  EXPECT_EQ(sim->build(Assemble{c, {}, {}, {wall}}).outcome, Outcome::NoSuchThing) << "that one stands";
+  wall.part = 5000;
+  EXPECT_EQ(sim->build(Assemble{c, {}, {}, {wall}}).outcome, Outcome::NoSuchThing) << "never given";
+  wall.part = 1;
+  EXPECT_EQ(sim->build(Assemble{0, {}, {}, {wall}}).outcome, Outcome::NoSuchThing);
+  ASSERT_EQ(sim->unbuild(gate), Outcome::Done);
+  wall.part = gate.part;
+  EXPECT_EQ(sim->build(Assemble{c, {}, {}, {wall, wall}}).outcome, Outcome::NoSuchThing);
+  // Something else under its number is not a gate that is half open.
+  ASSERT_EQ(sim->build(Assemble{c, {}, {}, {wall}}).outcome, Outcome::Done);
+  run(6);
+  EXPECT_FALSE(machine(gate));
 }
 
 TEST_F(Touched, WhatIsSentReachesProgramsAndScreens) {

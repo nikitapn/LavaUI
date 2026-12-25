@@ -658,6 +658,8 @@ class TheBuildTool(unittest.TestCase):
                 point(gate, "click")
                 engine("tick", ticks=600)
                 self.assertEqual(state(), 0, "a click shuts one that is open at all")
+                engine("set", thing=engine("things", kind="gate")["things"][0]["id"], open=0.25)
+                engine("tick", ticks=600)
 
                 engine("tool", mode="remove")
                 point(gate, "click")
@@ -665,6 +667,7 @@ class TheBuildTool(unittest.TestCase):
                 for wanted in (piped, piped, had):  # the gate, the cable, the pipe
                     engine("undo")
                     self.assertEqual(built(), wanted)
+                    self.assertEqual(state(), 0.25, "it is set as it was")
                 self.assertEqual(cables(), 0)
                 for _ in range(3):
                     engine("redo")
