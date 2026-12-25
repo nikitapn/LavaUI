@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "forge/net/host.hpp"
+#include "forge/net/nearby.hpp"
 #include "forge/net/remote.hpp"
 #include "forge/water_look.hpp"
 #include "../simulation/levels.hpp"
@@ -595,10 +596,10 @@ TEST_F(Net, OnTwoWorlds) {
     EXPECT_LT(length(seen.at - is.at), 0.02);
     EXPECT_GT(length(is.at - on(is.on, 0)), 4) << "they walked";
     EXPECT_LT(c->world->report().worst, 0.5);
-    EXPECT_EQ(c->world->on(there), moon);
-    EXPECT_EQ(c->world->on(wall), moon);
-    EXPECT_EQ(c->world->on(here), 0);
-    EXPECT_LT(length(c->world->loose(there)->pose.at - sim.loose(there)->pose.at), 0.01);
+    // They know of what is in their own world.
+    EXPECT_EQ(c->world->thing(here).has_value(), c == &a);
+    EXPECT_EQ(c->world->thing(there).has_value(), c == &b);
+    EXPECT_EQ(c->world->thing(wall).has_value(), c == &b);
     // They have both grounds, with the pit in the one it is in.
     const DVec3 pit = on(moon, 0) + DVec3{0, 0, 30}, up = normalized(pit);
     for (const WorldId w : {WorldId(0), moon}) {
@@ -609,9 +610,11 @@ TEST_F(Net, OnTwoWorlds) {
       }
     }
   }
-  // Seen from the other world, and dug there.
-  EXPECT_EQ(a.world->player(b.me())->on, moon);
-  EXPECT_LT(length(a.world->player(b.me())->at - sim.player(b.me())->at), 0.05);
+  EXPECT_EQ(b.world->on(there), moon);
+  EXPECT_EQ(b.world->on(wall), moon);
+  EXPECT_LT(length(b.world->loose(there)->pose.at - sim.loose(there)->pose.at), 0.01);
+  EXPECT_FALSE(a.world->player(b.me()));
+  // What is dug is told to all.
   sim.dig(on(moon, 0) + DVec3{0, 0, -30}, 4, moon);
   run(90);
   EXPECT_EQ(a.cuts.size(), 1u);
@@ -997,6 +1000,145 @@ TEST_F(Net, NonsenseHurtsNobody) {
   good.input.keys = kForward;
   run(60);
   EXPECT_GT(sim.player(good.me())->at.z, 1);
+}
+
+/// One goes far away while another moves things about, and comes back.
+TEST_F(Net, OnlyWhatIsNearIsKnown) {
+  ASSERT_TRUE(sim.addSolidBox({700, 0.5, 700}, {{0, -0.5, 0}, {}}));
+  const EntityId box = crate({1.5, 0.3, 1}), lamp = sim.addLamp({{-2, 0, 1}, 400, 500}), gone = crate({3, 0.3, -2});
+  const EntityId tower = sim.addSolidBox({5, 20, 5}, {{0, 20, -30}, {}});
+  const EntityId far = crate({0, 0.3, 650});
+  // It falls all the while, and past them.
+  const EntityId falls = crate({4, 1500, 4});
+  open();
+  Client& a = come(kRough, 101);
+  Client& b = come(kRough, 102);
+  ASSERT_TRUE(all());
+  run(30);
+  for (Client* c : {&a, &b}) {
+    for (const EntityId id : {box, lamp, gone, tower}) EXPECT_TRUE(c->world->thing(id));
+    EXPECT_FALSE(c->world->thing(far)) << "too far off to see";
+    EXPECT_FALSE(c->world->thing(falls));
+  }
+  a.input.heading = {0, 0, 1}, a.input.keys = kForward | kBoost;
+  ASSERT_TRUE(until([&] { return a.world->thing(falls) || b.world->thing(falls); }, 1500));
+  EXPECT_LT(length(sim.loose(falls)->pose.at), 400);
+  while (sim.player(a.me())->at.z < 600) run(60);
+  a.input.keys = 0;
+  run(30);
+  EXPECT_TRUE(a.world->thing(far));
+  EXPECT_TRUE(a.world->thing(tower)) << "it is large";
+  for (const EntityId id : {box, lamp, gone}) EXPECT_EQ(a.world->thing(id).has_value(), id == lamp) << id.index;
+  EXPECT_TRUE(a.world->player(b.me()));
+  // Meanwhile, and nobody is told of it who is not there.
+  const uint64_t before = a.world->report().received;
+  sim.remove(gone);
+  const EntityId fresh = crate({-1, 0.3, 3});
+  b.world->ask(Lift{box});
+  run(60);
+  ASSERT_EQ(sim.player(b.me())->holding, box);
+  b.input.keys = kForward, b.input.heading = {-1, 0, 0};
+  run(180);
+  b.world->ask(LetGo{});
+  b.input.keys = 0;
+  run(240);
+  ASSERT_TRUE(sim.loose(box)->asleep);
+  b.world->ask(Switch{lamp, false});
+  run(60);
+  EXPECT_LT(a.world->report().received - before, 540 / 3 * 120) << "next to nothing";
+  EXPECT_FALSE(sim.machine(lamp)->on);
+
+  a.input.heading = {0, 0, -1}, a.input.keys = kForward | kBoost;
+  while (sim.player(a.me())->at.z > 5) run(60);
+  a.input.keys = 0;
+  run(120);
+  EXPECT_FALSE(a.world->thing(far));
+  EXPECT_FALSE(a.world->thing(gone));
+  EXPECT_TRUE(a.world->thing(fresh));
+  for (Client* c : {&a, &b}) {
+    ASSERT_TRUE(c->world->loose(box));
+    EXPECT_LT(length(c->world->loose(box)->pose.at - sim.loose(box)->pose.at), 0.002);
+    EXPECT_TRUE(c->world->loose(box)->asleep);
+    EXPECT_FALSE(c->world->machine(lamp)->on);
+    EXPECT_LT(length(c->world->player(a.me())->at - sim.player(a.me())->at), 0.02);
+  }
+  EXPECT_LT(a.world->report().worst, 0.5);
+}
+
+/// It goes out of sight while it moves, with news of it still owed.
+TEST_F(Net, FallsOutOfSight) {
+  ASSERT_TRUE(sim.addSolidBox({20, 0.5, 20}, {{0, -0.5, 0}, {}}));
+  const EntityId falls = crate({30, 5, 0});
+  open();
+  Client& c = come(kRough, 111);
+  ASSERT_TRUE(all());
+  run(30);
+  EXPECT_TRUE(c.world->thing(falls));
+  run(600);
+  EXPECT_LT(sim.loose(falls)->pose.at.y, -400);
+  EXPECT_FALSE(c.world->thing(falls));
+  EXPECT_EQ(host->guests().at(0).known, 2u) << "the floor and oneself";
+  EXPECT_EQ(host->guests().at(0).owed, 0u);
+}
+
+/// By many moves at random, and by going through all of them.
+TEST(Nearby, IsWhatIsNear) {
+  std::mt19937 dice(11);
+  std::uniform_real_distribution<double> unit(-1, 1);
+  const auto anywhere = [&](double wide) { return DVec3{wide * unit(dice), 0.02 * wide * unit(dice), wide * unit(dice)}; };
+  constexpr double kReaches[] = {100, 700, 3000, 16000, std::numeric_limits<double>::infinity()}, kLevels[] = {256, 1024, 4096, 16384, kReaches[4]};
+  struct One {
+    Spot at;
+    int level;
+  };
+  std::map<EntityId, One> things;
+  Nearby near;
+  std::array<Nearby::Watcher, 6> who;
+  std::array<Spot, 6> from;
+  std::array<std::set<EntityId>, 6> known;
+  uint32_t next = 0;
+  const auto spot = [&](double wide) { return Spot{anywhere(wide), WorldId(dice() % 2)}; };
+  for (int i = 0; i < 6; ++i) near.look(who[size_t(i)], from[size_t(i)] = spot(3000));
+  size_t seen = 0;
+  for (int round = 0; round < 3000; ++round) {
+    const uint32_t what = dice() % 10;
+    if (what < 4 || things.size() < 50) {
+      const EntityId id{++next, 1};
+      const One one{spot(6000), int(dice() % 5)};
+      things[id] = one, near.put(id, one.at, kReaches[one.level]);
+    } else if (what < 8) {
+      auto it = std::next(things.begin(), long(dice() % things.size()));
+      it->second.at = what == 7 ? spot(6000) : Spot{it->second.at.at + anywhere(200), it->second.at.on};
+      near.put(it->first, it->second.at, 0);
+    } else if (what == 8) {
+      auto it = std::next(things.begin(), long(dice() % things.size()));
+      near.take(it->first), things.erase(it);
+    }
+    const size_t i = dice() % 6;
+    if (dice() % 40 == 0) near.leave(who[i]), who[i].touched.clear(), known[i].clear();
+    from[i] = dice() % 20 == 0 ? spot(3000) : Spot{from[i].at + anywhere(150), from[i].on};
+    near.look(who[i], from[i]);
+    for (size_t k = 0; k < 6; ++k) {
+      for (const EntityId id : std::exchange(who[k].touched, {})) near.watches(who[k], id) ? void(known[k].insert(id)) : void(known[k].erase(id));
+      if (k != i) continue;
+      for (const auto& [id, one] : things) {
+        const bool is = known[k].contains(id);
+        ASSERT_EQ(is, near.watches(who[k], id)) << "told of what came and went";
+        const double far = one.at.on == from[k].on ? length(one.at.at - from[k].at) : kReaches[4], reach = kLevels[one.level];
+        if (far < reach * 15 / 16) {
+          ASSERT_TRUE(is) << far << " of " << reach;
+          ++seen;
+        }
+        if (one.at.on != from[k].on || far > reach * (1.25 + 1.0 / 16 + 0.44)) {
+          ASSERT_FALSE(is) << far << " of " << reach;
+        }
+      }
+      for (const EntityId id : known[k]) ASSERT_TRUE(things.contains(id));
+    }
+  }
+  EXPECT_GT(seen, 10000u);
+  for (const auto& [id, one] : things) near.take(id);
+  EXPECT_EQ(near.cells(), 0u) << "none stays empty";
 }
 
 TEST(Seen, KnowsWhichCame) {

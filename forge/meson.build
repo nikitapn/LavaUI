@@ -87,12 +87,14 @@ forge_simulation_dep = declare_dependency(link_with: forge_simulation_lib, depen
 
 # Playing in a world from somewhere else, over whatever carries it.
 forge_net_lib = static_library(
-  'forge_net', 'net/host.cpp', 'net/key.cpp', 'net/link.cpp', 'net/remote.cpp',
+  'forge_net', 'net/host.cpp', 'net/key.cpp', 'net/link.cpp', 'net/nearby.cpp', 'net/remote.cpp',
   include_directories: [include_directories('..'), forge_physics_inc],
   dependencies: [forge_simulation_dep, cms_dep, xxhash_dep],
   override_options: ['warning_level=3'],
 )
 forge_net_dep = declare_dependency(link_with: forge_net_lib, include_directories: include_directories('..'), dependencies: forge_simulation_dep)
+
+executable('forge_net_bench', 'tests/bench_net.cpp', dependencies: forge_net_dep, build_by_default: false, override_options: ['warning_level=3'])
 
 # What is seen of a world. The renderer is the one the Swift engine has
 # (CLavaForgeRender in Package.swift), without the canvas for panels: that

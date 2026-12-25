@@ -54,6 +54,9 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
 - Every place is in the space of one world (`WorldId`, `Shown::on`); a place
   without its world is a bug waiting for a second one. `--on` says in which the
   server lets people in.
+- A guest knows only of things near its player (`forge/net/nearby.hpp`): an id
+  that is not there may be of something far off. `forge_net_bench` in a release
+  build tells what a change costs with many things and players.
 - What is read from the network is checked in `wire.hpp` (`needs`): Box3D stops
   the program for numbers no world has.
 - A guest's lakes have levels and no volumes: only the server works them out.

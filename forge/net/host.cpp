@@ -56,6 +56,7 @@ Host::Host(Simulation& world, Options options, std::vector<Person> known) : worl
       if (!ground->recipe.empty()) files_[i].recipe = contentOf(ground->recipe);
       if (!ground->planet.empty()) files_[i].planet = contentOf(ground->planet);
     }
+  for (const EntityId id : world.everything()) put(id);
 }
 
 Host::~Host() {
@@ -86,6 +87,59 @@ std::vector<Host::Person> Host::people() const {
   std::vector<Person> out;
   for (auto& [key, p] : all) out.push_back(std::move(p));
   return out;
+}
+
+void Host::put(EntityId id) {
+  const auto thing = world_.thing(id);
+  if (!thing) return;
+  std::optional<DVec3> at;
+  if (const auto loose = world_.loose(id)) at = loose->pose.at;
+  if (const auto player = world_.player(id)) at = player->at;
+  const Reach reach = reachOf(*thing, at);
+  nearby_.put(id, {reach.middle, world_.on(id)}, reach.metres);
+}
+
+Spot Host::placeOf(const Observer& o) const {
+  const auto me = o.player ? world_.player(o.player) : std::nullopt;
+  return me ? Spot{me->at, me->on} : o.expected;
+}
+
+void Host::meet(Observer& o) {
+  if (o.touched.empty()) return;
+  std::ranges::sort(o.touched);
+  o.touched.erase(std::ranges::unique(o.touched).begin(), o.touched.end());
+  const Spot here = placeOf(o);
+  std::vector<std::pair<double, EntityId>> came;
+  Removed gone{world_.tick(), {}};
+  for (const EntityId id : std::exchange(o.touched, {})) {
+    const bool near = nearby_.watches(o, id);
+    if (near == o.since.contains(id)) continue;
+    if (near) {
+      came.push_back({length(nearby_.at(id)->at - here.at), id});
+      continue;
+    }
+    gone.ids.push_back(id);
+    o.since.erase(id);
+    for (const Kind kind : {Kind::Loose, Kind::Player, Kind::Machine}) o.owed.erase({kind, id});
+  }
+  if (!gone.ids.empty()) say(o, written(ToClient(std::move(gone))));
+  std::ranges::sort(came);
+  Added some{world_.tick(), {}};
+  size_t bytes = 0;
+  const auto flush = [&] {
+    if (some.things.empty()) return;
+    say(o, written(ToClient(some)));
+    for (const auto& one : some.things) o.since[one.id] = o.queued;
+    some.things.clear(), bytes = 0;
+  };
+  for (const auto& [far, id] : came) {
+    if (!world_.thing(id)) continue;  // since the last tick; it is said after the next
+    auto one = described(id);
+    bytes += written(one).size();
+    some.things.push_back(std::move(one));
+    if (bytes > kPartBytes) flush();
+  }
+  flush();
 }
 
 /// What they carry stays where they go from.
@@ -201,24 +255,13 @@ void Host::greet(Observer& o, const Hello& hello) {
       say(o, written(ToClient(Rivers{WorldId(i), std::move(*rivers)})));
   }
 
-  // Some at a time: the ones that things are tied to come before the ties.
-  auto all = world_.everything();
-  std::ranges::stable_partition(all, [&](EntityId id) { return !std::holds_alternative<CableSpec>(world_.thing(id).value_or(PersonSpec{})); });
-  Added some{world_.tick(), {}};
-  size_t bytes = 0;
-  const auto flush = [&] {
-    if (some.things.empty()) return;
-    say(o, written(ToClient(some)));
-    for (const auto& one : some.things) o.since[one.id] = o.queued;
-    some.things.clear(), bytes = 0;
-  };
-  for (const EntityId id : all) {
-    auto one = described(id);
-    bytes += written(one).size();
-    some.things.push_back(std::move(one));
-    if (bytes > kPartBytes) flush();
-  }
-  flush();
+  // Where they were, or will come in.
+  o.expected = {options_.spawn, options_.on};
+  if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) o.expected = {it->second.at, it->second.on};
+  for (const auto& other : observers_)
+    if (other.get() != &o && other->player && !o.key.empty() && other->key == o.key) o.expected = placeOf(*other);
+  nearby_.look(o, o.expected);
+  meet(o);
   say(o, written(ToClient(Whole{})));
 }
 
@@ -265,6 +308,9 @@ void Host::listen(Observer& o, std::vector<Request>& requests) {
     if (const auto* hello = std::get_if<Hello>(&*said); hello && !o.greeted) greet(o, *hello);
     if (std::get_if<Ready>(&*said) && o.greeted && !o.player) {
       enter(o);
+      // What is round them is there before they are.
+      nearby_.look(o, placeOf(o));
+      meet(o);
       say(o, written(ToClient(You{o.player})));
     }
     // Who it is from is not theirs to say.
@@ -308,6 +354,8 @@ void Host::before(std::vector<Request>& requests) {
       leave(*o);
     }
   }
+  for (const auto& o : observers_)
+    if (o->gone) nearby_.leave(*o);
   std::erase_if(observers_, [](const auto& o) { return o->gone; });
 
   std::vector<Spot> round;
@@ -373,7 +421,6 @@ double Host::farOff(const Observer& o, const Key& key) const {
   const auto me = o.player ? world_.player(o.player) : std::nullopt;
   if (!me) return 0;
   if (key.id == me->holding || key.id == me->standing) return -1;
-  // Of another world they are told last.
   constexpr double kElsewhere = 10000;
   const auto far = [&](DVec3 at, WorldId on) { return on == me->on ? length(at - me->at) : kElsewhere; };
   if (key.kind == Kind::Loose) return far(world_.loose(key.id)->pose.at, world_.on(key.id));
@@ -387,38 +434,30 @@ double Host::farOff(const Observer& o, const Key& key) const {
 void Host::after(const Changes& changes) {
   const bool water = takeWater();
   std::vector<Bytes> all;
-  if (!changes.removed.empty()) all.push_back(written(ToClient(Removed{changes.tick, changes.removed})));
   if (!changes.cuts.empty()) all.push_back(written(ToClient(Cuts{changes.cuts})));
   if (changes.sky) all.push_back(written(ToClient(Heavens{world_.sky()})));
   for (const auto& l : changes.levels) all.push_back(written(ToClient(Levels{l.on, l.change})));
   if (changes.tick % kRivers == 0)
     for (size_t i = 0; i < riversAt_.size(); ++i)
       if (auto rivers = world_.sharedRivers(riversAt_[i], WorldId(i))) all.push_back(written(ToClient(Rivers{WorldId(i), std::move(*rivers)})));
-  std::vector<std::pair<EntityId, Bytes>> added;
-  for (const EntityId id : changes.added) {
-    Added one{changes.tick, {}};
-    one.things.push_back(described(id));
-    added.emplace_back(id, written(ToClient(one)));
-  }
-  for (const EntityId id : changes.removed) seen_.erase(id);
-  std::vector<EntityId> moved;
+  for (const EntityId id : changes.removed) nearby_.take(id), seen_.erase(id);
+  for (const EntityId id : changes.added) put(id);
+  const auto changed = [&](Kind kind, EntityId id) {
+    for (Nearby::Watcher* w : nearby_.watching(id)) owe(static_cast<Observer&>(*w), {kind, id}, changes.tick);
+  };
+  for (const auto& [id, state] : changes.loose) nearby_.put(id, {state.pose.at, state.on}, 0), changed(Kind::Loose, id);
   for (auto [id, state] : changes.players) {
+    nearby_.put(id, {state.at, state.on}, 0);
     state.input = 0;
-    if (const auto [it, fresh] = seen_.try_emplace(id, state); fresh || it->second != state) it->second = state, moved.push_back(id);
+    if (const auto [it, fresh] = seen_.try_emplace(id, state); fresh || it->second != state) it->second = state, changed(Kind::Player, id);
   }
+  for (const auto& of : changes.machines) changed(Kind::Machine, of.id);
   for (auto& each : observers_) {
     Observer& o = *each;
     if (!o.greeted) continue;
     for (const Bytes& message : all) say(o, message);
-    for (const EntityId id : changes.removed) {
-      o.since.erase(id);
-      for (const Kind kind : {Kind::Loose, Kind::Player, Kind::Machine}) o.owed.erase({kind, id});
-    }
-    for (const auto& [id, message] : added)
-      if (!o.since.contains(id)) say(o, message), o.since[id] = o.queued;
-    for (const auto& of : changes.loose) owe(o, {Kind::Loose, of.id}, changes.tick);
-    for (const EntityId id : moved) owe(o, {Kind::Player, id}, changes.tick);
-    for (const auto& of : changes.machines) owe(o, {Kind::Machine, of.id}, changes.tick);
+    nearby_.look(o, placeOf(o));
+    meet(o);
     for (const Result& r : changes.results)
       if (r.player == o.player && r.request > o.askedBefore) say(o, written(ToClient(Answer{r.request - o.askedBefore, r.outcome, r.tick})));
     if (water || changes.tick % 15 == 0) tellWater(o);
@@ -507,7 +546,7 @@ void Host::tell(Observer& o) {
 std::vector<Host::Guest> Host::guests() const {
   std::vector<Guest> out;
   for (const auto& o : observers_)
-    out.push_back({o->name, o->player, o->queued - o->got, o->owed.size(), o->roundTrip, uint32_t(o->inputs.size()), o->sent});
+    out.push_back({o->name, o->player, o->queued - o->got, o->owed.size(), o->since.size(), o->roundTrip, uint32_t(o->inputs.size()), o->sent});
   return out;
 }
 

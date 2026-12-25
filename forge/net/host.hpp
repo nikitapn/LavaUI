@@ -7,6 +7,10 @@
 // things are just now goes in packets that may be lost: each observer is owed
 // the newest state of everything until a packet with it was seen, so that the
 // last thing said of something that then lies still arrives too.
+//
+// They are told of what is near them (nearby.hpp). What they come away from is
+// gone for them, and whole again when they come back. The world itself does not
+// ask who is there: it goes on the same everywhere.
 #include <deque>
 #include <map>
 #include <memory>
@@ -14,6 +18,7 @@
 
 #include "forge/net/link.hpp"
 #include "forge/net/messages.hpp"
+#include "forge/net/nearby.hpp"
 
 namespace forge::net {
 
@@ -67,6 +72,8 @@ class Host {
     /// What is on its way to them, and what they are owed.
     uint64_t unread = 0;
     size_t owed = 0;
+    /// Things they know of.
+    size_t known = 0;
     /// Packets there and back, ticks.
     float roundTrip = 0;
     uint32_t waiting = 0;
@@ -94,7 +101,7 @@ class Host {
     Tick at;
     std::vector<std::pair<Key, Tick>> holds;
   };
-  struct Observer {
+  struct Observer : Nearby::Watcher {
     std::unique_ptr<Link> link;
     std::string name;
     Bytes key;
@@ -102,6 +109,8 @@ class Host {
     /// When they were last heard of.
     Tick heardAt = 0;
     EntityId player;
+    /// Where they will be, while they are not there yet.
+    Spot expected;
     /// The last request of somebody they took over from, whose numbers theirs
     /// go on from.
     uint32_t askedBefore = 0, asked = 0;
@@ -134,6 +143,10 @@ class Host {
   /// Whether somebody can stand there now.
   bool room(DVec3 at, WorldId on) const;
   void enter(Observer& o);
+  Spot placeOf(const Observer& o) const;
+  void put(EntityId id);
+  /// Tells them of what came near, the nearest first, and of what is gone.
+  void meet(Observer& o);
   void greet(Observer& o, const Hello& hello);
   void heed(Observer& o, const Steps& steps);
   void feed(Observer& o);
@@ -154,6 +167,7 @@ class Host {
     std::optional<Content> recipe, planet;
   };
   std::vector<Files> files_;
+  Nearby nearby_;
   std::vector<std::unique_ptr<Observer>> observers_;
   /// The world counts all inputs in one line; theirs are only theirs.
   uint32_t inputs_ = 0;

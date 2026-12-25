@@ -46,8 +46,12 @@ dry up arrives too. A player's own walking is guessed at once and corrected.
 and [over QUIC](../forge/tests/test_quic.cpp). The levels of the lakes and what
 is missing in the rivers go the ordered way: all of it to who comes, and then
 what changes. Who comes back is where they went from, known by a key that only
-they and the server have, also once the server went on from a save. Not sent
-yet: flying drops.
+they and the server have, also once the server went on from a save. A player
+is told of what is [near them](../forge/net/nearby.hpp), the farther the larger
+it is, by cells that they watch: so a tick costs as much as is seen, not as much
+as there is. The world itself goes on everywhere the same. Digging, lakes and
+rivers are still told to all. Not sent yet: flying drops.
+[A benchmark](../forge/tests/bench_net.cpp) has the numbers of a large world.
 
 This is the target architecture. The Swift engine remains the working
 implementation today. Other new target names, interfaces and library choices
