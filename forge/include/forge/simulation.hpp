@@ -370,6 +370,7 @@ class Shown {
   virtual std::vector<PiecesSpec> built(DVec3 a, DVec3 b, double within, WorldId on = 0) const = 0;
   /// Where a ray from anywhere meets the ground itself.
   virtual std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const = 0;
+  virtual bool inGround(DVec3 at, WorldId on = 0) const = 0;
 };
 
 class Simulation : public Shown {
@@ -412,6 +413,8 @@ class Simulation : public Shown {
     PartRef part{};
   };
   Made build(const Build& how, WorldId on = 0);
+  /// Says of the first of them which it is.
+  Made build(const Assemble& how, WorldId on = 0);
   Outcome unbuild(PartRef part);
   Outcome tie(const Tie& how);
   Outcome set(const Set& how);
@@ -496,6 +499,7 @@ class Simulation : public Shown {
   Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const override;
   std::vector<PiecesSpec> built(DVec3 a, DVec3 b, double within, WorldId on = 0) const override;
   std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const override;
+  bool inGround(DVec3 at, WorldId on = 0) const override;
   /// With LateWater::Lag, for whoever ticks faster than time goes by: waits
   /// until the water's step is done, so that it is not late for the next tick.
   void awaitWater();

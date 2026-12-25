@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 6;
+constexpr uint32_t kVersion = 7;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;

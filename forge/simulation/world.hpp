@@ -291,9 +291,10 @@ struct Simulation::World {
   // building.cpp
   /// Null when there is one of that id.
   Construct* construct(uint32_t id, WorldId on, const Grid& grid, std::string name = {});
-  bool room(const Construct& in, const PartDef& def, const Piece& piece) const;
+  bool room(const Construct& in, const PartDef& def, const Piece& piece, std::span<const uint32_t> gone = {}) const;
   void stand(Construct& in, Piece piece, const PartDef& def, const Was& was = {});
   Made build(const Build& how, WorldId on);
+  Made build(const Assemble& how, WorldId on);
   Outcome unbuild(PartRef part);
   void putUp(const std::map<std::pair<uint32_t, Cell>, EntityId>* ids = nullptr);
   PiecesSpec pieces(const Pieces& of) const;
@@ -322,6 +323,7 @@ struct Simulation::World {
   Outcome act(entt::entity player, const SetDown& how);
   Outcome act(entt::entity player, const Set& how);
   Outcome act(entt::entity player, const Build& how, PartRef& made);
+  Outcome act(entt::entity player, const Assemble& how, PartRef& made);
   Outcome act(entt::entity player, const Unbuild& how);
   Outcome act(entt::entity player, const Tie& how);
   Outcome act(entt::entity player, const Program& how);

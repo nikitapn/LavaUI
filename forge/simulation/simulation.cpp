@@ -384,6 +384,7 @@ bool Simulation::setParts(const std::filesystem::path& file, std::string& error)
 Simulation::Made Simulation::build(const Build& how, WorldId on) { return world_->build(how, on); }
 Outcome Simulation::unbuild(PartRef part) { return world_->unbuild(part); }
 Outcome Simulation::tie(const Tie& how) { return world_->tie(how); }
+Simulation::Made Simulation::build(const Assemble& how, WorldId on) { return world_->build(how, on); }
 Outcome Simulation::program(const Program& how) { return world_->program(how); }
 std::optional<ProgramState> Simulation::program(EntityId id) const { return world_->program(id); }
 Outcome Simulation::set(const Set& how) { return world_->set(how.machine, how.open); }
@@ -602,6 +603,11 @@ Shown::Hit Simulation::cast(DVec3 origin, Vec3 ray, WorldId on) const {
 std::optional<DVec3> Simulation::groundAlong(DVec3 origin, Vec3 direction, WorldId on) const {
   const Land* in = world_->land(on);
   return in && in->ground ? in->ground->along(origin, direction) : std::nullopt;
+}
+
+bool Simulation::inGround(DVec3 at, WorldId on) const {
+  const Land* in = world_->land(on);
+  return in && in->ground && in->ground->solid(at);
 }
 
 void Simulation::shareWater(const std::vector<Spot>& points, float reach) {

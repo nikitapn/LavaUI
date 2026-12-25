@@ -939,5 +939,9 @@ std::optional<DVec3> Remote::groundAlong(DVec3 origin, Vec3 direction, WorldId o
   const Copy* copy = there(on);
   return copy && copy->ground ? copy->ground->along(origin, direction) : std::nullopt;
 }
+bool Remote::inGround(DVec3 at, WorldId on) const {
+  const Copy* copy = there(on);
+  return copy && copy->ground && copy->ground->solid(at);
+}
 
 }  // namespace forge::net

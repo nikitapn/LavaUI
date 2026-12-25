@@ -14,7 +14,7 @@
 #include "forge/net/nearby.hpp"
 #include "forge/net/remote.hpp"
 #include "forge/ship.hpp"
-#include "forge/snap.hpp"
+#include "forge/lay.hpp"
 #include "forge/water_look.hpp"
 #include "../simulation/levels.hpp"
 #include "lava_forge_physics.h"
@@ -361,13 +361,38 @@ TEST_F(Net, TheyBuildTogether) {
   run(60);
   agree(*a.world), agree(*b.world);
 
+  // A pipe that a guest lays by what they see of it.
+  const Result pump = ask(b, Build{.construct = gate.part.construct, .kind = "pipe.pump", .cell = {20, 0, -8}});
+  ASSERT_EQ(pump.outcome, Outcome::Done);
+  run(60);
+  const Grid grid = std::get<PiecesSpec>(*sim.thing([&] {
+    for (const EntityId id : sim.everything())
+      if (const auto thing = sim.thing(id))
+        if (const auto* p = std::get_if<PiecesSpec>(&*thing); p && p->construct == gate.part.construct) return id;
+    return EntityId{};
+  }())).grid;
+  const auto from = pipeEnd(*b.world, grid.out({5.125f, 0.125f, -1.25f})), to = pipeEnd(*b.world, grid.out({3.125f, 0.125f, -0.625f}));
+  ASSERT_TRUE(from && from->way && to);
+  const auto pipe = layPipe(*b.world, *from, *to);
+  ASSERT_TRUE(pipe);
+  const Result laid = ask(b, *pipe);
+  EXPECT_EQ(laid.outcome, Outcome::Done);
+  run(60);
+  EXPECT_EQ(pieces(sim).size(), 43 + pipe->put.size());
+  for (Client* c : {&a, &b}) EXPECT_EQ(pieces(*c->world), pieces(sim));
+  EXPECT_EQ(ask(b, Assemble{gate.part.construct, {}, [&] {
+    std::vector<uint32_t> all{pump.part.part};
+    for (uint32_t i = 0; i < pipe->put.size(); ++i) all.push_back(laid.part.part + i);
+    return all;
+  }(), {{0, "prop.gauge", {20, 0, -8}, 0, 0}}}).outcome, Outcome::Done);
+
   // Taken away it is gone for all of them, and for who comes now.
   EXPECT_EQ(ask(b, Unbuild{beside.part}).outcome, Outcome::Done);
   Client& late = come(kRough, 9);
   ASSERT_TRUE(all());
   run(60);
   for (Client* c : {&a, &b, &late}) EXPECT_EQ(pieces(*c->world), pieces(sim)), agree(*c->world);
-  EXPECT_EQ(pieces(sim).size(), 41u);
+  EXPECT_EQ(pieces(sim).size(), 42u);
 }
 
 /// A guest writes a program for a controller, and reads how it does.
@@ -1149,7 +1174,7 @@ TEST_F(Net, NonsenseHurtsNobody) {
   far.newest = 0x7ffffff0, far.got = ~uint64_t(0);
   const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me", {}})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
                                   written(steps), written(far),
-                                  written(ToServer(Ask{2, Build{0, {}, "struct.cement.1", {1, 2, 3}, 4, 1}})), written(ToServer(Ask{3, Unbuild{{1, 1}}})),
+                                  written(ToServer(Ask{2, Build{0, {}, "struct.cement.1", {1, 2, 3}, 4, 1}})), written(ToServer(Ask{3, Unbuild{{1, 1}}})), written(ToServer(Ask{7, Assemble{1, {}, {1, 2}, {{0, "pipe.tee", {1, 2, 3}, 4, 0}}}})),
                                   written(ToServer(Ask{4, Tie{{1, 1}, {2, 1}, 0, 1, true}})), written(ToServer(Ask{5, Set{{1, 1}, 0.5f}})),
                                   written(ToServer(Look{{1, 1}})), written(ToServer(Ask{6, Program{{1, 1}, true, "PROGRAM Main END_PROGRAM", "x"}}))};
   Welcome w;

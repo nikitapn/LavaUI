@@ -7,6 +7,7 @@
 #include <numbers>
 #include <unordered_map>
 
+#include "site.hpp"
 #include "world.hpp"
 
 namespace forge {
@@ -87,9 +88,7 @@ Construct* Simulation::World::construct(uint32_t id, WorldId on, const Grid& gri
   return &it->second;
 }
 
-bool Simulation::World::room(const Construct& in, const PartDef& def, const Piece& piece) const {
-  std::vector<CellBox> takes;
-  for (const CellBox& b : def.takes) takes.push_back(piece.on(b));
+bool Simulation::World::room(const Construct& in, const PartDef& def, const Piece& piece, std::span<const uint32_t> gone) const {
   const CellBox bounds = piece.on(def.bounds);
   bool free = true;
   eachChunk(bounds, [&](const Cell& c) {
@@ -97,9 +96,7 @@ bool Simulation::World::room(const Construct& in, const PartDef& def, const Piec
     if (!free || chunk == in.chunks.end()) return;
     for (const uint32_t n : chunk->second.near) {
       const Construct::Part& other = in.parts.at(n);
-      if (!other.bounds.touches(bounds)) continue;
-      for (const CellBox& a : other.def->takes)
-        for (const CellBox& b : takes) free &= !other.piece.on(a).touches(b);
+      if (other.bounds.touches(bounds) && std::ranges::find(gone, n) == gone.end()) free &= !overlap(piece, def, other.piece, *other.def);
     }
   });
   return free;
@@ -172,23 +169,35 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
 }
 
 Simulation::Made Simulation::World::build(const Build& how, WorldId on) {
-  const PartDef* def = parts ? parts->find(how.kind) : nullptr;
+  return build(Assemble{how.construct, how.pose, {}, {Piece{0, how.kind, how.cell, how.rot, how.material}}}, on);
+}
+
+Simulation::Made Simulation::World::build(const Assemble& how, WorldId on) {
   Land* land = this->land(on);
-  if (!def || !land || how.rot >= Turned::kWays) return {Outcome::NoSuchThing};
-  if (std::ranges::any_of(how.cell, [](int c) { return std::abs(c) > kGridEnd; })) return {Outcome::TooFar};
+  if (!parts || !land || how.put.empty() || how.put.size() > kMostAtOnce) return {Outcome::NoSuchThing};
   const auto known = constructs.find(how.construct);
   if (how.construct && (known == constructs.end() || known->second.on != on)) return {Outcome::NoSuchThing};
+  for (size_t i = 0; i < how.away.size(); ++i)
+    if (!find({how.construct, how.away[i]}) || std::ranges::count(how.away, how.away[i]) > 1) return {Outcome::NoSuchThing};
   if (!how.construct && lastConstruct + 1 >= kMostConstructs) return {Outcome::NoRoom};
   // The water names a part by 16 bits.
-  if (how.construct && known->second.next > 0xffff) return {Outcome::NoRoom};
-  Piece piece{how.construct ? known->second.next : 1, how.kind, how.cell, how.rot, how.material};
-  if (how.construct && !room(known->second, *def, piece)) return {Outcome::NoRoom};
+  if (how.construct && known->second.next + how.put.size() > 0x10000) return {Outcome::NoRoom};
 
-  // Nobody is walled in.
   const Grid grid = how.construct ? known->second.grid : Grid{{how.pose.at, normalized(how.pose.turn)}};
+  std::vector<std::pair<const PartDef*, Piece>> all;
   std::vector<BlocksSpec::Block> blocks;
-  for (const CellBox& b : def->solids) blocks.push_back(blockOf(grid, piece.on(b), true));
-  if (def->panel) blocks.push_back(blockOf(grid, piece.on(def->panel->cells), true));
+  for (const Piece& p : how.put) {
+    const PartDef* def = parts->find(p.kind);
+    if (!def || p.rot >= Turned::kWays) return {Outcome::NoSuchThing};
+    if (std::ranges::any_of(p.cell, [](int c) { return std::abs(c) > kGridEnd; })) return {Outcome::TooFar};
+    if (how.construct && !room(known->second, *def, p, how.away)) return {Outcome::NoRoom};
+    for (const auto& [other, piece] : all)
+      if (piece.on(other->bounds).touches(p.on(def->bounds)) && overlap(p, *def, piece, *other)) return {Outcome::NoRoom};
+    all.push_back({def, p});
+    for (const CellBox& b : def->solids) blocks.push_back(blockOf(grid, p.on(b), true));
+    if (def->panel) blocks.push_back(blockOf(grid, p.on(def->panel->cells), true));
+  }
+  // Nobody is walled in.
   for (const entt::entity e : players) {
     if (registry.get<On>(e).on != on || registry.all_of<Aboard>(e)) continue;
     const Walking& walk = registry.get<Player>(e).walk;
@@ -202,12 +211,17 @@ Simulation::Made Simulation::World::build(const Build& how, WorldId on) {
     }
   }
 
+  // Nothing can go wrong any more.
   Construct& in = how.construct ? known->second : *construct(lastConstruct + 1, on, grid);
-  const PartRef ref{in.id, piece.part};
-  const auto [middle, half] = metres(grid, piece.on(def->bounds));
-  stand(in, std::move(piece), *def);
-  rouseIn(*land, round(grid.pose, middle, half));
-  return {Outcome::Done, ref};
+  for (const uint32_t part : how.away) unbuild({in.id, part});
+  const PartRef first{in.id, in.next};
+  for (auto& [def, piece] : all) {
+    const auto [middle, half] = metres(grid, piece.on(def->bounds));
+    piece.part = in.next;
+    stand(in, std::move(piece), *def);
+    rouseIn(*land, round(grid.pose, middle, half));
+  }
+  return {Outcome::Done, first};
 }
 
 Outcome Simulation::World::unbuild(PartRef ref) {

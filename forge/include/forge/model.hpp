@@ -105,6 +105,16 @@ struct Build {
   uint8_t rot = 0;
   uint8_t material = 0;
 };
+/// Several at once, all of them or none: a row of walls, or a pipe, which may
+/// take the place of what was there.
+struct Assemble {
+  uint32_t construct = 0;
+  Pose pose{};
+  std::vector<uint32_t> away{};
+  /// Their numbers are for the world to give.
+  std::vector<Piece> put{};
+};
+constexpr size_t kMostAtOnce = 256;
 /// Takes it away again, with the cables on it.
 struct Unbuild {
   PartRef part;
@@ -125,7 +135,7 @@ struct Program {
   std::optional<std::string> name{};
 };
 constexpr size_t kLongestProgram = 64 << 10;
-using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Unbuild, Tie, Program>;
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program>;
 
 struct Request {
   EntityId player;

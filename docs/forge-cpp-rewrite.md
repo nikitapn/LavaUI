@@ -53,7 +53,9 @@ run ten times a second for as long as it has power, with so many steps a time.
 Its state goes into a save, so nothing is compiled again. A guest asks how a
 program does rather than being told all the time. [Where a part goes](../forge/include/forge/snap.hpp)
 that somebody points at is worked out from what is shown, alike for a guest,
-the owner and the agent. Still to come are laying pipes with a brush and what touchscreens show. [Parts look](../forge/client/part_models.hpp)
+the owner and the agent. [Pipes](../forge/include/forge/lay.hpp) are laid from
+one place to another round what is there, and walls in rows, all of it or none.
+Still to come is what touchscreens show. [Parts look](../forge/client/part_models.hpp)
 as they do in the editor: shapes made by the names in parts.json, the .glb
 models, and walls of one piece of the grid as one mesh. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.

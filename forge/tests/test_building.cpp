@@ -7,7 +7,7 @@
 #include <set>
 #include <thread>
 
-#include "forge/snap.hpp"
+#include "forge/lay.hpp"
 
 namespace forge {
 namespace {
@@ -412,6 +412,146 @@ TEST_F(Pointed, PipesFindTheirEnds) {
   EXPECT_EQ(built().size(), 2u);
   EXPECT_EQ(built()[1].cell, (Cell{0, 0, 4}));
   EXPECT_EQ(c, 1u);
+}
+
+/// Pipes that are laid, and that they hang together from end to end.
+struct Laid : Site {
+  uint32_t c = 0;
+  void SetUp() override {
+    Site::SetUp();
+    c = put("pipe.pump", {0, 0, 0}).part.construct;
+    run(1);
+  }
+  DVec3 middle(Cell at) const { return DVec3(Grid{}.middle(at)); }
+  /// From the way out of the pump, at (0, 0, 3).
+  PipeEnd pump() const { return *pipeEnd(*sim, DVec3{0.125, 0.125, 0.75}); }
+  /// How many ports of pipes have nothing at them.
+  int loose() const {
+    const auto all = built();
+    int n = 0;
+    for (const Piece& p : all) {
+      const PartDef& def = *sim->parts()->find(p.kind);
+      for (const auto& port : def.ports) {
+        const Turned& is = Turned::at(p.rot);
+        const Cell next = p.cell + is(port.cell) + step(is(port.dir));
+        n += std::ranges::none_of(all, [&](const Piece& o) {
+          return std::ranges::any_of(sim->parts()->find(o.kind)->ports, [&](const auto& q) {
+            return o.cell + Turned::at(o.rot)(q.cell) == next && Turned::at(o.rot)(q.dir) == opposite(is(port.dir));
+          });
+        });
+      }
+    }
+    return n;
+  }
+  std::map<std::string, int> kinds() const {
+    std::map<std::string, int> n;
+    for (const Piece& p : built()) ++n[p.kind];
+    return n;
+  }
+  Simulation::Made lay(const PipeEnd& a, const PipeEnd& b) {
+    const auto way = layPipe(*sim, a, b);
+    if (!way) return {Outcome::NoSuchThing};
+    const auto made = sim->build(*way);
+    run(1);
+    return made;
+  }
+};
+
+TEST_F(Laid, StraightAheadAndRoundACorner) {
+  const PipeEnd from = pump();
+  EXPECT_EQ(from.cell, (Cell{0, 0, 3}));
+  EXPECT_EQ(from.way, Way(4));
+  ASSERT_EQ(lay(from, *pipeEnd(*sim, middle({0, 0, 9}))).outcome, Outcome::Done);
+  EXPECT_EQ(kinds(), (std::map<std::string, int>{{"pipe.pump", 1}, {"pipe.straight.4", 1}, {"pipe.straight.2", 1}, {"pipe.straight.1", 1}}));
+  EXPECT_EQ(loose(), 2) << "the pump's way in, and the far end";
+  // On from there, up and aside.
+  const PipeEnd on = *pipeEnd(*sim, DVec3{0.125, 0.125, 2.5});
+  EXPECT_EQ(on.cell, (Cell{0, 0, 10}));
+  ASSERT_EQ(lay(on, *pipeEnd(*sim, middle({6, 5, 12}))).outcome, Outcome::Done);
+  EXPECT_EQ(kinds()["pipe.elbow90"], 2) << "no more bends than it takes";
+  EXPECT_EQ(loose(), 2);
+}
+
+TEST_F(Laid, RoundAWallAndNotThroughIt) {
+  put("struct.cement.4", {-8, -4, 8}, c);
+  run(1);
+  const PipeEnd to = *pipeEnd(*sim, middle({0, 0, 16}));
+  ASSERT_EQ(lay(pump(), to).outcome, Outcome::Done);
+  EXPECT_EQ(loose(), 2);
+  EXPECT_EQ(kinds()["pipe.elbow90"], 3) << "out, on, and back behind it";
+  for (const Piece& p : built())
+    if (p.kind.starts_with("pipe.")) {
+      EXPECT_GE(p.on(sim->parts()->find(p.kind)->bounds).lo[1], 0) << "nor under it, through the ground";
+    }
+  EXPECT_FALSE(layPipe(*sim, pump(), {c, Grid{}, 0, {-4, 2, 9}, {}, {}, {}})) << "into the wall itself";
+}
+
+TEST_F(Laid, PipesAreJoinedByTheirSide) {
+  ASSERT_EQ(lay(pump(), *pipeEnd(*sim, middle({0, 0, 12}))).outcome, Outcome::Done);
+  const int before = int(built().size());
+  // At the third cell of the first long one, from its right.
+  const auto tapped = pipeEnd(*sim, Pointing{{2, 0.125, 1.375}, {-1, 0, 0}});
+  ASSERT_TRUE(tapped);
+  EXPECT_EQ(tapped->cell, (Cell{1, 0, 5}));
+  EXPECT_EQ(tapped->away.size(), 1u);
+  const PipeEnd tank = [&] {
+    put("pipe.tank.small", {8, 0, 4}, c), run(1);
+    return *pipeEnd(*sim, DVec3{2, 0.125, 1.375});
+  }();
+  EXPECT_EQ(tank.way, Way(1));
+  ASSERT_EQ(lay(*tapped, tank).outcome, Outcome::Done);
+  EXPECT_EQ(kinds()["pipe.tee"], 1);
+  EXPECT_EQ(kinds()["pipe.elbow90"], 0);
+  EXPECT_EQ(loose(), 2 + 4) << "the tank has four more";
+  EXPECT_GT(int(built().size()), before + 2);
+  // And from the other side it becomes a cross.
+  const auto across = pipeEnd(*sim, Pointing{{-2, 0.125, 1.375}, {1, 0, 0}});
+  ASSERT_TRUE(across);
+  ASSERT_EQ(lay(*across, *pipeEnd(*sim, middle({-6, 0, 5}))).outcome, Outcome::Done);
+  EXPECT_EQ(kinds()["pipe.tee"], 0);
+  EXPECT_EQ(kinds()["pipe.cross"], 1);
+  EXPECT_EQ(loose(), 2 + 4 + 1);
+}
+
+TEST_F(Laid, AllOfItOrNothing) {
+  const auto way = *layPipe(*sim, pump(), *pipeEnd(*sim, middle({0, 0, 20})));
+  const auto had = built();
+  Assemble bad = way;
+  bad.put.back().cell = {0, 0, 1};
+  EXPECT_EQ(sim->build(bad).outcome, Outcome::NoRoom);
+  bad = way, bad.put.push_back(way.put.front());
+  EXPECT_EQ(sim->build(bad).outcome, Outcome::NoRoom) << "twice in one place";
+  bad = way, bad.away = {had[0].part, had[0].part};
+  EXPECT_EQ(sim->build(bad).outcome, Outcome::NoSuchThing);
+  bad = way, bad.away = {99};
+  EXPECT_EQ(sim->build(bad).outcome, Outcome::NoSuchThing);
+  bad = way, bad.put[1].kind = "no.such";
+  EXPECT_EQ(sim->build(bad).outcome, Outcome::NoSuchThing);
+  run(1);
+  EXPECT_EQ(built(), had);
+  // By somebody who stands there, but not so far.
+  const EntityId who = sim->join({1.5, 0.1, 1});
+  run(30);
+  EXPECT_EQ(ask(who, way).outcome, Outcome::Done);
+  Assemble far{c, {}, {}, {{0, "struct.cement.1", {8, 0, 0}, 0, 0}, {0, "struct.cement.1", {400, 0, 0}, 0, 0}}};
+  EXPECT_EQ(ask(who, far).outcome, Outcome::TooFar);
+}
+
+TEST_F(Laid, ARowOfWallsLeavesOutWhatIsThere) {
+  put("struct.cement.1", {24, 0, 20}, c), run(1);
+  const Placing first{{c, {}, "struct.cement.1", {20, 0, 20}, 0, 1}, Placing::By::Ground, {}, Grid{}, true};
+  // Pointed at the ground ten metres on.
+  const Cell to = alongRow(*sim, first, {{15.4, 8, 5.5}, {0, -1, 0}}, 2);
+  EXPECT_EQ(to, (Cell{60, 0, 20}));
+  const Assemble walls = row(*sim, first, to);
+  EXPECT_EQ(walls.put.size(), 10u) << "eleven, but for one";
+  ASSERT_EQ(sim->build(walls).outcome, Outcome::Done);
+  run(1);
+  EXPECT_EQ(kinds()["struct.cement.1"], 11);
+  EXPECT_EQ(row(*sim, first, to).put.size(), 0u);
+  EXPECT_LE(row(*sim, first, {20000, 4000, 20}).put.size(), kMostAtOnce);
+  // Up a wall and to the left of it.
+  EXPECT_EQ(row(*sim, {{c, {}, "struct.cement.1", {-20, 0, 60}, 0, 1}, Placing::By::Ground, {}, Grid{}, true}, {-32, 8, 60}).put.size(), 12u);
 }
 
 TEST(PointedAtAPlanet, ItStandsUpright) {

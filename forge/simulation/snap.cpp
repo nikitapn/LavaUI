@@ -4,25 +4,19 @@
 #include <cmath>
 #include <limits>
 
+#include "site.hpp"
+
 namespace forge {
 
 namespace {
-/// So near to something built, a part on the ground joins its grid, m.
-constexpr double kJoins = 16;
 /// Ports catch a part so far along the ray, m.
 constexpr double kPorts = 120;
+/// But not behind what is pointed at by more than this.
+constexpr double kBehind = 0.5;
 
 /// How far from the ray a port still does: farther when it is farther away,
 /// as it looks the same then.
 double catches(double cell, double far) { return std::max(cell * 1.15, far * 0.025); }
-
-struct Built {
-  uint32_t construct;
-  const Grid* grid;
-  const Piece* piece;
-  const PartDef* def;
-  CellBox bounds;
-};
 
 /// The ray in the grid's space, in cells.
 struct Line {
@@ -59,24 +53,33 @@ struct Snapper {
   const Wish& wish;
   const PartDef& def;
   Vec3 ray;
-  std::vector<PiecesSpec> pieces;
-  std::vector<Built> built;
+  Site site;
+  const std::vector<Built>& built = site.built;
 
-  bool fits(uint32_t construct, const Piece& piece) const {
-    const CellBox bounds = piece.on(def.bounds);
-    return std::ranges::none_of(built, [&](const Built& b) {
-      if (b.construct != construct || !b.bounds.touches(bounds)) return false;
-      return std::ranges::any_of(b.def->takes, [&](const CellBox& theirs) {
-        return std::ranges::any_of(def.takes, [&](const CellBox& own) { return b.piece->on(theirs).touches(piece.on(own)); });
-      });
-    });
-  }
   Placing placing(const Built& on, Cell cell, uint8_t rot, Placing::By by) const {
     const Piece piece{0, wish.kind, cell, rot, wish.material};
-    return {{on.construct, {}, wish.kind, cell, rot, wish.material}, by, {on.construct, on.piece->part}, *on.grid, fits(on.construct, piece)};
+    return {{on.construct, {}, wish.kind, cell, rot, wish.material}, by, {on.construct, on.piece->part}, *on.grid, site.fits(on.construct, piece, def)};
   }
 
-  std::optional<Placing> toPort() const {
+  /// What the ray meets first.
+  struct Hit {
+    const Built* on = nullptr;
+    double far = 0;
+    Way side = 0;
+  };
+  Hit hit() const {
+    Hit first{nullptr, at.reach, 0};
+    for (const Built& b : built) {
+      const Line line(*b.grid, at.from, ray);
+      if (!line.into(b.bounds)) continue;
+      for (const CellBox& box : b.def->takes)
+        if (const auto in = line.into(b.piece->on(box)); in && in->first < first.far) first = {&b, in->first, in->second};
+    }
+    return first;
+  }
+
+  /// Not to one that is behind something by more than `most`.
+  std::optional<Placing> toPort(double most) const {
     struct {
       double score = std::numeric_limits<double>::infinity();
       const Built* on = nullptr;
@@ -97,9 +100,9 @@ struct Snapper {
         const Vec3 face = b.grid->middle(cell) + Vec3{float(way[0]), float(way[1]), float(way[2])} * (b.grid->cell / 2);
         const DVec3 to = b.grid->out(face) - at.from;
         const double far = dot(to, DVec3(ray)), off = length(to - DVec3(ray) * far);
-        if (far < 0.05 || far > std::min(kPorts, at.reach) || off > catches(b.grid->cell, far)) continue;
+        if (far < 0.05 || far > std::min(kPorts, most) || off > catches(b.grid->cell, far)) continue;
         const double score = off + far * 0.002;
-        if (score < best.score && !taken(b, port, cell + way, dir)) best = {score, &b, cell + way, dir, own};
+        if (score < best.score && !site.taken(b.construct, port, cell + way, dir)) best = {score, &b, cell + way, dir, own};
       }
     }
     if (!best.on) return std::nullopt;
@@ -116,27 +119,8 @@ struct Snapper {
     }
     return first;
   }
-  /// Another one is joined to it already.
-  bool taken(const Built& of, const PartDef::Port& port, const Cell& next, Way dir) const {
-    return std::ranges::any_of(built, [&](const Built& b) {
-      if (b.construct != of.construct || !b.bounds.touches({next, next})) return false;
-      const Turned& turned = Turned::at(b.piece->rot);
-      return std::ranges::any_of(b.def->ports, [&](const PartDef::Port& p) {
-        return p.fits(port) && b.piece->cell + turned(p.cell) == next && turned(p.dir) == opposite(dir);
-      });
-    });
-  }
-
-  std::optional<Placing> toPart(const std::optional<DVec3>& ground) const {
-    double far = at.reach;
-    const Built* hit = nullptr;
-    Way side = 0;
-    for (const Built& b : built) {
-      const Line line(*b.grid, at.from, ray);
-      if (!line.into(b.bounds)) continue;
-      for (const CellBox& box : b.def->takes)
-        if (const auto in = line.into(b.piece->on(box)); in && in->first < far) far = in->first, side = in->second, hit = &b;
-    }
+  std::optional<Placing> toPart(const Hit& first, const std::optional<DVec3>& ground) const {
+    const auto [hit, far, side] = first;
     if (!hit) return std::nullopt;
     // The foot of a wall, down in the ground that is pointed at.
     if (hit->def->footing && ground && far > length(*ground - at.from) + 0.25) return std::nullopt;
@@ -171,20 +155,8 @@ struct Snapper {
   }
 
   Placing toGround(DVec3 ground, const WorldSettings& settings) const {
-    const Built* near = nullptr;
-    double best = kJoins;
-    for (const Built& b : built) {
-      const auto [middle, half] = metres(*b.grid, b.bounds);
-      const DVec3 d = b.grid->inside(ground) - DVec3(middle);
-      const double off = length(DVec3{std::max(std::abs(d.x) - half.x, 0.0), std::max(std::abs(d.y) - half.y, 0.0), std::max(std::abs(d.z) - half.z, 0.0)});
-      if (off < best) best = off, near = &b;
-    }
-    Grid grid = near ? *near->grid : Grid{};
-    if (!near && settings.planetRadius > 0) {
-      const Vec3 up(normalized(ground));
-      const Vec3 side = normalized(cross(std::abs(up.y) < 0.99f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}, up));
-      grid.pose = {ground, fromAxes(side, up, cross(side, up))};
-    }
+    const Built* near = site.joins(ground);
+    const Grid grid = near ? *near->grid : begun(ground, settings);
     Cell cell = grid.cellAt(ground);
     cell[0] = down(cell[0], wish.step), cell[2] = down(cell[2], wish.step);
     const Turned& turned = Turned::at(wish.rot);
@@ -210,13 +182,11 @@ std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& 
   if (ground && length(*ground - at.from) > at.reach) ground.reset();
   // Nothing behind the ground matters, but what is in it a little.
   const double far = ground ? length(*ground - at.from) + 1 : at.reach;
-  Snapper s{*parts, at, wish, *def, ray, world.built(at.from, at.from + DVec3(ray) * far, kJoins, at.on), {}};
-  for (const PiecesSpec& p : s.pieces)
-    for (const Piece& piece : p.pieces)
-      if (const PartDef* d = parts->find(piece.kind)) s.built.push_back({p.construct, &p.grid, &piece, d, piece.on(d->bounds)});
+  const Snapper s{*parts, at, wish, *def, ray, {world, *parts, at.from, at.from + DVec3(ray) * far, kJoins, at.on}};
+  const Snapper::Hit hit = s.hit();
   if (!def->ports.empty())
-    if (auto p = s.toPort()) return p;
-  if (auto p = s.toPart(ground)) return p;
+    if (auto p = s.toPort(std::min(hit.far, far) + kBehind)) return p;
+  if (auto p = s.toPart(hit, ground)) return p;
   if (ground) return s.toGround(*ground, world.settings(at.on));
   return std::nullopt;
 }

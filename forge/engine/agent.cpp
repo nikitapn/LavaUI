@@ -1,6 +1,6 @@
 #include "agent.hpp"
 
-#include "forge/snap.hpp"
+#include "forge/lay.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -16,7 +16,6 @@
 #include <span>
 #include <stdexcept>
 
-#include "forge/snap.hpp"
 
 namespace forge {
 
@@ -25,13 +24,13 @@ namespace forge {
 struct AgentAsk {
   std::string cmd;
   std::optional<std::string> path, player, thing, action, kind, name;
-  std::optional<std::vector<double>> at, target, look_from, near, heading;
+  std::optional<std::vector<double>> from, at, target, look_from, near, heading;
   std::optional<std::vector<std::string>> keys, content;
   std::optional<float> size, density, radius, distance, yaw, pitch, roll, nod;
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
-  std::optional<std::vector<int>> cell;
+  std::optional<std::vector<int>> cell, to_cell;
   std::optional<uint32_t> construct, rot, material, port;
   std::optional<int> step;
   std::optional<std::string> part, to, source;
@@ -110,6 +109,8 @@ struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64, part;
   std::optional<std::vector<std::string>> kinds, console;
+  /// What was put up at once.
+  std::optional<std::vector<AgentPiece>> pieces;
   /// Where a part would go.
   std::optional<std::string> by;
   std::optional<std::array<int, 3>> cell;
@@ -309,6 +310,13 @@ void Agent::handle(const std::string& line, Answer answer) {
     if (!p) throw std::runtime_error("nothing is there to build on, or there is no such part");
     return *p;
   };
+  // A pipe between two places, by the ports that are there; or a row of one part.
+  const auto laying = [&]() -> Assemble {
+    const auto a = pipeEnd(shown(), place(need(ask.from, "from")), on()), b = pipeEnd(shown(), place(need(ask.target, "target")), on());
+    const auto way = a && b ? layPipe(shown(), *a, *b) : std::nullopt;
+    if (!way) throw std::runtime_error("there is no way for a pipe");
+    return *way;
+  };
   // On the grid of a construct, or the first of one at a place, up from the ground.
   const auto building = [&]() -> Build {
     if (ask.look_from) return pointing().build;
@@ -328,6 +336,21 @@ void Agent::handle(const std::string& line, Answer answer) {
       b.pose.turn = fromAxes(normalized(side), up, cross(normalized(side), up));
     }
     return b;
+  };
+  const auto standing = [&]() -> Assemble {
+    Placing first{building(), Placing::By::Ground, {}, {}, true};
+    if (const auto id = first.build.construct) {
+      for (const EntityId e : shown().everything())
+        if (const auto thing = shown().thing(e))
+          if (const auto* p = std::get_if<PiecesSpec>(&*thing); p && p->construct == id) first.grid = p->grid;
+    } else {
+      first.grid.pose = first.build.pose;
+    }
+    const auto& last = need(ask.to_cell, "to_cell");
+    if (last.size() != 3) throw std::runtime_error("a cell has three numbers");
+    Assemble all = row(shown(), first, {last[0], last[1], last[2]}, on());
+    if (all.put.empty()) throw std::runtime_error("there is no room for any of them");
+    return all;
   };
   const auto tying = [&]() -> Tie {
     const auto machine = [&](const std::optional<std::string>& part, const char* what) {
@@ -463,8 +486,10 @@ void Agent::handle(const std::string& line, Answer answer) {
                             : what == "build"  ? Action(building())
                             : what == "unbuild" ? Action(Unbuild{partOf(need(ask.part, "part"))})
                             : what == "tie"    ? Action(tying())
+                            : what == "pipe" ? Action(laying())
+                            : what == "row" ? Action(standing())
                             : what == "program" ? Action(programming())
-                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild, tie or program");
+                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild, tie, pipe, row or program");
       engine_.ask(idOf(need(ask.player, "player")), action, [answer](const Result& r) {
         AgentReply out;
         out.ok = r.outcome == Outcome::Done, out.outcome = said(r.outcome), out.tick = r.tick;
@@ -486,6 +511,13 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (made.outcome != Outcome::Done) throw std::runtime_error(said(made.outcome));
       if (made.part.construct) reply.part = name(made.part);
       if (const EntityId machine = w.part(made.part)) reply.thing = name(machine);
+    } else if (cmd == "pipe" || cmd == "row") {
+      const Assemble all = cmd == "pipe" ? laying() : standing();
+      const Simulation::Made made = world().build(all, on());
+      if (made.outcome != Outcome::Done) throw std::runtime_error(said(made.outcome));
+      reply.part = name(made.part), reply.pieces.emplace();
+      for (size_t i = 0; i < all.put.size(); ++i)
+        reply.pieces->push_back({name(PartRef{made.part.construct, made.part.part + uint32_t(i)}), all.put[i].kind, all.put[i].cell, all.put[i].rot});
     } else if (cmd == "snap") {
       const Placing p = pointing();
       reply.by = p.by == Placing::By::Port ? "port" : p.by == Placing::By::Part ? "part" : "ground";

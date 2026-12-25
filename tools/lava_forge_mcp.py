@@ -137,10 +137,10 @@ WORLD_TOOLS: dict[str, dict] = {
         "Have a player do something, and learn how it went: done, taken, too far...",
         ["player", "action"],
         player=PLAYER,
-        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie", "program"]},
+        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie", "pipe", "row", "program"]},
         thing={"type": "string", "description": "What to lift or switch, or the ship whose helm to take, standing in it, or the gate or valve to set"},
         on={"type": "boolean"},
-        **BUILDING, **TYING, open=OPEN, source=PROGRAM,
+        **BUILDING, **TYING, open=OPEN, source=PROGRAM, to_cell=BUILDING["cell"], **{"from": PLACE},
     ),
     "crate": world_tool(
         "Put a loose crate somewhere.",
@@ -166,6 +166,14 @@ WORLD_TOOLS: dict[str, dict] = {
         "build and act build take the same two instead of a cell.",
         ["kind", "look_from", "target"], world=WORLD, **{k: BUILDING[k] for k in ("kind", "rot", "material", "look_from", "target", "step")},
         port={"type": "integer", "description": "Which of its ports to join by"},
+    ),
+    "pipe": world_tool(
+        "Lay a pipe from one place to another, round what is built: from the open port that is there (its face, within 0.3 m) or from the open.",
+        ["from", "target"], world=WORLD, target=PLACE, **{"from": PLACE},
+    ),
+    "row": world_tool(
+        "Put up as many of a part side by side as reach from cell to to_cell, but where something is.", ["kind", "to_cell"], world=WORLD,
+        to_cell=BUILDING["cell"], **{k: BUILDING[k] for k in ("kind", "construct", "at", "heading", "cell", "rot", "material")},
     ),
     "unbuild": world_tool("Take a part away, with its cables.", ["part"], part=BUILDING["part"]),
     "tie": world_tool("Tie a cable between two parts, or take it away with on false.", ["part", "to"],

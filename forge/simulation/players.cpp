@@ -87,16 +87,35 @@ Outcome Simulation::World::act(entt::entity player, const Program& how) {
 /// How far off something can be put up, taken down or tied, m.
 constexpr double kBuildReach = 12;
 
+/// And the other end of a pipe or a row that begins there.
+constexpr double kBuildAlong = 40;
+
 Outcome Simulation::World::act(entt::entity player, const Build& how, PartRef& made) {
+  return act(player, Assemble{how.construct, how.pose, {}, {Piece{0, how.kind, how.cell, how.rot, how.material}}}, made);
+}
+Outcome Simulation::World::act(entt::entity player, const Assemble& how, PartRef& made) {
   const WorldId on = registry.get<On>(player).on;
-  const PartDef* def = parts ? parts->find(how.kind) : nullptr;
-  if (!def || how.rot >= Turned::kWays) return Outcome::NoSuchThing;
   const auto known = constructs.find(how.construct);
   if (how.construct && known == constructs.end()) return Outcome::NoSuchThing;
   if (how.construct && known->second.on != on) return Outcome::TooFar;
   const Grid grid = how.construct ? known->second.grid : Grid{how.pose};
-  const auto [middle, half] = metres(grid, Piece{0, how.kind, how.cell, how.rot}.on(def->bounds));
-  if (!within(player, grid.out(middle), kBuildReach + length(half))) return Outcome::TooFar;
+  bool near = false;
+  const auto reached = [&](const CellBox& bounds) {
+    const auto [middle, half] = metres(grid, bounds);
+    near |= within(player, grid.out(middle), kBuildReach + length(half));
+    return within(player, grid.out(middle), kBuildAlong + length(half));
+  };
+  for (const Piece& p : how.put) {
+    const PartDef* def = parts ? parts->find(p.kind) : nullptr;
+    if (!def || p.rot >= Turned::kWays) return Outcome::NoSuchThing;
+    if (!reached(p.on(def->bounds))) return Outcome::TooFar;
+  }
+  for (const uint32_t part : how.away) {
+    const Construct::Part* is = find({how.construct, part});
+    if (!is) return Outcome::NoSuchThing;
+    if (!reached(is->bounds)) return Outcome::TooFar;
+  }
+  if (!near) return Outcome::TooFar;
   const Made is = build(how, on);
   made = is.part;
   return is.outcome;

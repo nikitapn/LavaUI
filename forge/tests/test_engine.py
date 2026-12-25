@@ -497,6 +497,15 @@ class ABuilding(unittest.TestCase):
                 beside = engine("build", kind="struct.cement.4", look_from=[12, 1.5, 0.5], target=[4, 1.5, 0.5])["part"]
                 self.assertEqual(engine("snap", kind="struct.cement.4", look_from=[16, 1.5, 0.5], target=[4, 1.5, 0.5])["part"], beside)
                 engine("unbuild", part=beside)
+                walls = engine("row", kind="struct.cement.2", construct=town, cell=[-24, -4, -40], to_cell=[24, -4, -40], material=2)["pieces"]
+                self.assertEqual([w["cell"][0] for w in walls], list(range(-24, 25, 8)))
+                pump = engine("build", kind="pipe.pump", construct=town, cell=[-20, 0, -30])["part"]
+                laid = engine("pipe", **{"from": [-4.875, 0.125, -6.75]}, target=[2.1, 0.125, -5])["pieces"]
+                self.assertEqual({p["kind"] for p in laid} - {"pipe.straight.4", "pipe.straight.2", "pipe.straight.1", "pipe.elbow90"}, set())
+                self.assertEqual(laid[0]["cell"], [-20, 0, -27])
+                for part in [pump] + [p["part"] for p in walls + laid]:
+                    engine("unbuild", part=part)
+                engine("tick", ticks=2)
                 plc = engine("build", kind="logic.plc", construct=town, cell=[8, 0, -12])["part"]
                 self.assertEqual(engine("get_program", part=plc)["state"], "empty")
                 engine("program", part=plc, source="PROGRAM Main\n x := 1;\nEND_PROGRAM\n", name="Mine")

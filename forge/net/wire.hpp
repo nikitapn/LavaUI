@@ -380,6 +380,13 @@ void io(A& a, Build& b) {
   needs(a, b.kind.size() <= 64 && b.rot < Turned::kWays);
 }
 template <class A>
+void io(A& a, Piece& p) { io(a, p.part), io(a, p.kind), io(a, p.cell), io(a, p.rot), io(a, p.material), needs(a, p.rot < Turned::kWays); }
+template <class A>
+void io(A& a, Assemble& m) {
+  io(a, m.construct), io(a, m.pose), io(a, m.away), io(a, m.put);
+  needs(a, m.away.size() <= kMostAtOnce && m.put.size() <= kMostAtOnce);
+}
+template <class A>
 void io(A& a, Program& p) { io(a, p.machine), io(a, p.run), io(a, p.source), io(a, p.name), needs(a, p.source.size() <= kLongestProgram && (!p.name || p.name->size() <= 64)); }
 template <class A>
 void io(A& a, ProgramState& s) {
