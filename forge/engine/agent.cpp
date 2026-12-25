@@ -107,6 +107,8 @@ struct AgentWater {
   bool resting = false, on_gpu = false;
   double added = 0, stored = 0, error = 0, exchanged = 0, in_lakes = 0, lakes_error = 0;
   uint64_t drawings = 0;
+  double took = 0;
+  uint32_t bricks = 0, wet = 0;
 };
 /// How it goes with a server.
 struct AgentServer {
@@ -475,7 +477,7 @@ void Agent::handle(const std::string& line, Answer answer) {
         reply.worlds->push_back({uint32_t(i), is.name, is.gravity, is.planetRadius, is.airless, body, w.sea(WorldId(i))});
       }
       const WaterReport r = w.water(on());
-      reply.water = AgentWater{r.steps, r.late, r.resting, r.onGpu, r.added, r.stored, r.error, r.exchanged, r.inLakes, r.lakesError, r.drawings};
+      reply.water = AgentWater{r.steps, r.late, r.resting, r.onGpu, r.added, r.stored, r.error, r.exchanged, r.inLakes, r.lakesError, r.drawings, r.took, r.bricks, r.wetCells};
       reply.count = uint32_t(w.everything().size());
       reply.players.emplace();
       for (const EntityId id : w.everything())

@@ -185,7 +185,8 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     s.vramUsedMb = r.vram_used_mb, s.vramBudgetMb = r.vram_budget_mb, s.triangles = r.triangles, s.drawCalls = r.draw_calls;
     s.viewportW = r.width, s.viewportH = r.height, s.rayTracing = r.ray_tracing;
     if (Shown* w = engine.shown()) {
-      const WaterReport water = w->water();
+      // Of the world that is looked at: each has a flood of its own.
+      const WaterReport water = w->water(engine.camera().on);
       s.waterActive = water.bricks > 0, s.waterSleeping = water.resting, s.waterTickMs = water.took * 1000, s.waterBudgetMs = 50;
       s.waterBricks = water.bricks, s.waterWetCells = water.wetCells, s.waterStoredM3 = float(water.stored), s.waterMaxSpeed = water.fastest;
       for (const EntityId id : w->machines()) {
