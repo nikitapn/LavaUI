@@ -86,7 +86,7 @@ struct AgentThing {
   double distance = 0;
   std::optional<bool> asleep, on;
   std::optional<std::string> part;
-  std::optional<float> flow, head, level, watts;
+  std::optional<float> flow, head, level, watts, hertz;
   /// Of a ship; what is in one that flies says in which.
   std::optional<bool> engines, landing;
   /// Of a gate or a valve: how far it is open.
@@ -327,7 +327,7 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else {
     return std::nullopt;
   }
-  if (const auto m = world.machine(id)) out.on = m->on, out.flow = m->flow, out.head = m->head, out.level = m->level, out.watts = m->watts, out.open = m->open;
+  if (const auto m = world.machine(id)) out.on = m->on, out.flow = m->flow, out.head = m->head, out.level = m->level, out.watts = m->watts, out.open = m->open, out.hertz = m->hertz;
   if (const PartRef part = world.partOf(id); part.construct) out.part = name(part);
   return out;
 }

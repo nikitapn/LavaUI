@@ -242,6 +242,13 @@ struct HMIBuilderOverlay: View {
                                     title: "POWER USED", binding: .powerUsedKw, unit: "kW", color: HMIWidget.rgb(0xF2B649)
                                 ))
                             }
+                            Button("+ Grid Frequency Gauge", style: btn) {
+                                state.addWidget(HMIWidget(
+                                    kind: .gauge, x: 16, y: 146, w: 230, h: 90,
+                                    title: "GRID FREQUENCY", binding: .gridHz,
+                                    minValue: 45, maxValue: 55, unit: "Hz", color: HMIWidget.rgb(0x42A8E8)
+                                ))
+                            }
                             Button("+ PLC CH1 Readout", style: btn) {
                                 state.addWidget(HMIWidget(
                                     kind: .readout, x: 16, y: 146, w: 230, h: 74,

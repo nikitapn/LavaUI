@@ -199,6 +199,19 @@ void AcGrid::resetGenerator(int id) {
 
 void AcGrid::setMotorOn(int id, bool on) { motorState_.at(size_t(id)).on = on; }
 
+void AcGrid::resumeMotor(int id, bool on, double speed) {
+  MotorState& st = motorState_.at(size_t(id));
+  st.on = on, st.speed = speed;
+  // One behind a drive turns as fast as that has ramped it.
+  if (motorSpec_[size_t(id)].vfd) st.vfdRamp = speed;
+}
+
+void AcGrid::resumeIsland(int node, double frequency, double faultSeconds) {
+  if (topologyDirty_) rebuildIslands();
+  IslandState& is = islands_.at(size_t(nodeIsland_.at(size_t(node))));
+  is.frequency = frequency, is.faultSeconds = faultSeconds;
+}
+
 void AcGrid::rebuildIslands() {
   const size_t n = size_t(count_);
   std::vector<int> parent(n);
@@ -441,6 +454,11 @@ int AcGrid::islandOf(int node) const {
 double AcGrid::nodeFrequency(int node) const {
   const int isl = islandOf(node);
   return isl >= 0 ? islands_[size_t(isl)].frequency : 0.0;
+}
+
+double AcGrid::nodeFaultSeconds(int node) const {
+  const int isl = islandOf(node);
+  return isl >= 0 ? islands_[size_t(isl)].faultSeconds : 0.0;
 }
 
 bool AcGrid::nodeTripped(int node) const {

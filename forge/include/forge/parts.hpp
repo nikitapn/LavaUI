@@ -108,11 +108,17 @@ struct PartDef {
   struct Load {
     float volts = 0, watts = 0;
   };
+  /// Of a pump: started straight on the line it draws `inrush` times its watts,
+  /// until it is up to speed.
+  struct Motor {
+    float volts = 0, watts = 0, inrush = 5, spinUpSeconds = 1;
+  };
   struct Transformer {
     float low = 0, high = 0, ohms = 0, ironWatts = 0;
   };
   std::optional<Turbine> turbine;
   std::optional<Load> load;
+  std::optional<Motor> motor;
   std::optional<Transformer> transformer;
   bool pole = false;
   /// Runs programs.

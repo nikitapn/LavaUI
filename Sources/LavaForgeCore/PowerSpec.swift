@@ -10,6 +10,8 @@ public struct PowerSpec: Equatable, Codable, Sendable {
         /// Draws `watts` at `volts`, as a resistance: half the volts, a
         /// quarter of the power.
         case load(volts: Float, watts: Float)
+        /// A pump's: `inrush` times its `watts` until it is up to speed.
+        case motor(volts: Float, watts: Float, inrush: Float, spinUpSeconds: Float)
         /// Only holds cables up, whatever their volts.
         case pole
         /// Two sides, 0 at `low` volts and 1 at `high`, and power either way.
@@ -35,7 +37,7 @@ public struct PowerSpec: Equatable, Codable, Sendable {
     /// What a side is made for; nil for one that takes any.
     public func volts(side: Int) -> Float? {
         switch role {
-        case .turbine(let volts, _, _), .load(let volts, _): volts
+        case .turbine(let volts, _, _), .load(let volts, _), .motor(let volts, _, _, _): volts
         case .pole: nil
         case .transformer(let low, let high, _, _): side == 0 ? low : high
         }

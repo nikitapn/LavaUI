@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
+#include <regex>
 #include <set>
+#include <sstream>
 #include <thread>
 
 #include "forge/lay.hpp"
@@ -14,14 +17,32 @@ namespace {
 
 const std::filesystem::path kExamples = FORGE_EXAMPLES, kParts = FORGE_PARTS;
 
+std::string textOf(const std::filesystem::path& file) {
+  std::ostringstream text;
+  text << std::ifstream(file, std::ios::binary).rdbuf();
+  return std::move(text).str();
+}
+
 struct Site : testing::Test {
   std::unique_ptr<Simulation> sim = std::make_unique<Simulation>();
   std::filesystem::path folder = std::filesystem::temp_directory_path() / ("forge-built-" + std::to_string(getpid()));
   std::string error;
   uint32_t asked = 0;
 
+  /// The parts there are, with pumps that draw so many watts, or run by
+  /// themselves with none.
+  std::filesystem::path partsWithPumps(int watts) {
+    std::string all = textOf(kParts);
+    const std::string draws = "\"watts\": 8000";
+    if (watts) all.replace(all.find(draws, all.find("\"motor\"")), draws.size(), "\"watts\": " + std::to_string(watts));
+    else all = std::regex_replace(all, std::regex(R"re("power": [^\n]*"motor"[^\n]*\n)re"), "");
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "parts.json") << all;
+    return folder / "parts.json";
+  }
+  virtual std::filesystem::path parts() { return kParts; }
   void SetUp() override {
-    ASSERT_TRUE(sim->setParts(kParts, error)) << error;
+    ASSERT_TRUE(sim->setParts(parts(), error)) << error;
     ASSERT_TRUE(sim->setGround({.recipe = kExamples / "ForgeWater/Flat.procedural", .planet = {}}, error)) << error;
   }
   void TearDown() override { std::filesystem::remove_all(folder); }
@@ -199,6 +220,7 @@ TEST_F(Site, CablesAreForWhatFitsThem) {
 
 /// A pool, and a pump that fills a tank from it.
 struct Pumped : Site {
+  std::filesystem::path parts() override { return partsWithPumps(0); }
   PartRef pump, valve, tank;
   void build() {
     ASSERT_TRUE(sim->startWater(nullptr, {}, error)) << error;
@@ -700,6 +722,93 @@ TEST_F(Programmed, ABadProgramHurtsNobody) {
   EXPECT_FALSE(sim->program(machine(plc))->console.empty());
 }
 
+
+/// A pump on the grid of that small dam, which gives a few kilowatts.
+struct Gridded : Programmed {
+  PartRef pump;
+  std::filesystem::path parts() override { return partsWithPumps(400); }
+  void SetUp() override {
+    Programmed::SetUp();
+    pump = put("pipe.pump", {30, 0, 12}, c).part;
+    run(120);
+  }
+  MachineState of(PartRef part) { return *sim->machine(machine(part)); }
+  /// The most it draws and the lowest the grid goes in so many ticks.
+  std::pair<float, float> watch(int ticks) {
+    float most = 0, least = 100;
+    for (int i = 0; i < ticks; ++i) sim->step(), most = std::max(most, of(pump).watts), least = std::min(least, of(turbine).hertz);
+    return {most, least};
+  }
+};
+
+TEST_F(Gridded, APumpRunsOnElectricityAndDrawsMostAsItStarts) {
+  EXPECT_NEAR(of(turbine).hertz, 50, 0.1);
+  EXPECT_EQ(of(pump).watts, 0) << "it is tied to nothing";
+  ASSERT_EQ(sim->tie({machine(other), machine(pump)}), Outcome::Done);
+  const auto [most, least] = watch(300);
+  EXPECT_NEAR(most, 2000, 100);
+  EXPECT_GT(least, 49.5f) << "that is little for it";
+  EXPECT_NEAR(of(pump).watts, 400, 10);
+  EXPECT_NEAR(of(turbine).hertz, 50, 0.1);
+  EXPECT_TRUE(of(turbine).on);
+
+  // What is built meanwhile does not start it anew, nor does a save.
+  ASSERT_EQ(put("power.lamp", {40, 0, 12}, c).outcome, Outcome::Done);
+  EXPECT_LT(watch(60).first, 420);
+  again();
+  EXPECT_LT(watch(60).first, 420);
+  EXPECT_NEAR(of(pump).watts, 400, 10);
+}
+
+struct Overloaded : Gridded {
+  std::filesystem::path parts() override { return partsWithPumps(20000); }
+};
+
+TEST_F(Overloaded, TooMuchTripsTheTurbineAndSomebodyHasToStartItAgain) {
+  ASSERT_EQ(sim->tie({machine(other), machine(pump)}), Outcome::Done);
+  float most = 0, least = 50;
+  for (int i = 0; i < 180 && of(turbine).on; ++i) {
+    sim->step(), most = std::max(most, of(pump).watts);
+    if (of(turbine).on) least = std::min(least, of(turbine).hertz);
+  }
+  std::printf("[grid] a pump of 20 kW draws %.0f W at first, and the grid goes to %.2f Hz\n", most, least);
+  EXPECT_GT(most, 60000);
+  EXPECT_LT(least, 47.5f);
+  run(6);
+  EXPECT_FALSE(of(turbine).on);
+  EXPECT_EQ(of(turbine).hertz, 0);
+  EXPECT_EQ(of(plc).level, 0) << "all of it is dark";
+  // With the pump still on it is the same again.
+  ASSERT_EQ(sim->flip({machine(turbine), true}), Outcome::Done);
+  run(300);
+  EXPECT_FALSE(of(turbine).on);
+  // Without it there is light.
+  ASSERT_EQ(sim->flip({machine(pump), false}), Outcome::Done);
+  ASSERT_EQ(sim->flip({machine(turbine), true}), Outcome::Done);
+  run(300);
+  EXPECT_TRUE(of(turbine).on);
+  EXPECT_NEAR(of(turbine).hertz, 50, 0.2);
+  EXPECT_GT(of(plc).level, 0.9f);
+}
+
+TEST_F(Gridded, ACableThatIsTooHotIsGone) {
+  const auto cables = [&] { return std::ranges::count_if(sim->everything(), [&](EntityId id) { return std::holds_alternative<CableSpec>(*sim->thing(id)); }); };
+  ASSERT_EQ(cables(), 2);
+  again();
+  const auto file = folder / "world/world.json";
+  const std::string text = textOf(file), hot = std::regex_replace(text, std::regex(R"re("heat":[0-9.eE+-]+)re"), "\"heat\":9");
+  ASSERT_NE(text, hot);
+  std::ofstream(file) << hot;
+  sim = Simulation::load(folder / "world", nullptr, error);
+  ASSERT_TRUE(sim) << error;
+  run(12);
+  EXPECT_EQ(cables(), 0);
+  EXPECT_EQ(of(plc).level, 0);
+  EXPECT_TRUE(of(turbine).on) << "it runs with nothing to do";
+  EXPECT_EQ(sim->tie({machine(turbine), machine(plc)}), Outcome::Done);
+  run(30);
+  EXPECT_GT(of(plc).level, 0.9f);
+}
 
 /// A touchscreen by the dam of the programs.
 struct Touched : Programmed {

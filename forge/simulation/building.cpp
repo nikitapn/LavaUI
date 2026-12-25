@@ -150,6 +150,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
         if (const auto* pump = std::get_if<PartDef::Pump>(&def.plumbing)) p->spec.head = was.head.value_or(pump->maxHeadMeters);
         if (const auto* valve = std::get_if<PartDef::Valve>(&def.plumbing)) p->spec.oneWay = was.oneWay.value_or(valve->checkValve);
       }
+      if (made && def.motor) registry.emplace<Motor>(directory.find(made), *def.motor, 0.0, was.saved && was.on);
       if (Machine* m = find<Machine>(made); m && *is == Is::Valve) m->state.open = m->state.set = std::clamp(was.set.value_or(1), 0.0f, 1.0f);
     }
   }
@@ -351,6 +352,7 @@ std::optional<float> Simulation::World::volts(entt::entity e, int side) const {
   if (const Turbine* t = registry.try_get<Turbine>(e)) return t->spec.volts;
   if (const Lamp* l = registry.try_get<Lamp>(e)) return l->spec.volts;
   if (const Transformer* t = registry.try_get<Transformer>(e)) return side ? t->spec.high : t->spec.low;
+  if (const Motor* m = registry.try_get<Motor>(e)) return m->spec.volts;
   return std::nullopt;
 }
 
@@ -378,7 +380,7 @@ std::optional<float> Simulation::World::lineVolts(entt::entity machine, int side
 Outcome Simulation::World::tie(const Tie& how) {
   const entt::entity a = directory.find(how.a), b = directory.find(how.b);
   const auto good = [&](entt::entity e, int side) {
-    return e != entt::null && registry.any_of<Turbine, Lamp, Pole, Transformer>(e) && side >= 0 && side <= (registry.all_of<Transformer>(e) ? 1 : 0);
+    return e != entt::null && registry.any_of<Turbine, Lamp, Pole, Transformer, Motor>(e) && side >= 0 && side <= (registry.all_of<Transformer>(e) ? 1 : 0);
   };
   if (a == b || !good(a, how.aSide) || !good(b, how.bSide)) return Outcome::NoSuchThing;
   if (registry.get<On>(a).on != registry.get<On>(b).on) return Outcome::TooFar;
@@ -531,7 +533,11 @@ void Simulation::World::plumb(const Construct& in, const Land& land, Pipes& out)
       e.open_fraction = state ? double(state->open) : 1, e.check_valve = spec ? spec->oneWay : v->checkValve;
     } else if (const auto* u = std::get_if<PartDef::Pump>(&part.def->plumbing); u && count > 1) {
       LFCmsPipeEdge& e = edge(id, place(at), place(at + 1), 2, cell * 3, double(u->diameter), kSmooth, 0.4);
-      e.check_valve = 1, e.pump_enabled = !state || state->on, e.pump_max_head = double(spec ? spec->head : u->maxHeadMeters), e.pump_max_flow = double(u->maxFlowM3s);
+      // It lifts by the square of its speed.
+      const Motor* motor = part.machine == entt::null ? nullptr : registry.try_get<Motor>(part.machine);
+      const double speed = motor ? motor->speed : 1;
+      e.check_valve = 1, e.pump_enabled = (!state || state->on) && speed > 0.05;
+      e.pump_max_head = double(spec ? spec->head : u->maxHeadMeters) * speed * speed, e.pump_max_flow = double(u->maxFlowM3s);
     } else if (const auto* i = std::get_if<PartDef::Intake>(&part.def->plumbing)) {
       const uint32_t inner = place(at), mouth = node(id, 2, cellAt(part.piece.cell), {0, 0, -1}, double(i->diameter));
       edge(id | kStub, mouth, inner, 0, cell * 2, double(i->diameter), kSmooth, 0.5);

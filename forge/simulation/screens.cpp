@@ -25,7 +25,7 @@ struct Path {
   std::string path;
 };
 struct Binding {
-  std::optional<Nothing> powerMadeKw, powerUsedKw;
+  std::optional<Nothing> powerMadeKw, powerUsedKw, gridHz;
   std::optional<Of> turbineHead, turbineFlow, gateOpen;
   std::optional<Path> plcSignal;
 };
@@ -48,7 +48,7 @@ struct SendReal {
 struct Action {
   std::optional<SetGate> setGate;
   std::optional<StepGate> stepGate;
-  std::optional<Of> toggleTurbine;
+  std::optional<Of> toggleTurbine, togglePump;
   std::optional<SendBool> publishBool;
   std::optional<SendReal> publishReal;
   std::optional<Nothing> openBuilder;
@@ -89,6 +89,7 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
     if (const auto& b = w.binding) {
       if (b->powerMadeKw) to.reads = Reads::Made;
       else if (b->powerUsedKw) to.reads = Reads::Used;
+      else if (b->gridHz) to.reads = Reads::Hertz;
       else if (b->turbineHead) to.reads = Reads::Head, to.shows = ref(b->turbineHead->part);
       else if (b->turbineFlow) to.reads = Reads::Flow, to.shows = ref(b->turbineFlow->part);
       else if (b->gateOpen) to.reads = Reads::Open, to.shows = ref(b->gateOpen->part);
@@ -98,6 +99,7 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
       if (a->setGate) to.does = Does::Open, to.works = ref(a->setGate->part), to.value = a->setGate->opening;
       else if (a->stepGate) to.does = Does::Step, to.works = ref(a->stepGate->part), to.value = a->stepGate->delta;
       else if (a->toggleTurbine) to.does = Does::Toggle, to.works = ref(a->toggleTurbine->part);
+      else if (a->togglePump) to.does = Does::Pump, to.works = ref(a->togglePump->part);
       else if (a->publishBool) to.does = Does::SendBool, to.channel = a->publishBool->channel, to.value = a->publishBool->value;
       else if (a->publishReal) to.does = Does::SendReal, to.channel = a->publishReal->channel, to.value = a->publishReal->value;
       else if (a->openBuilder) to.does = Does::Edit;
@@ -124,6 +126,7 @@ std::string ScreenLayout::written() const {
       case Reads::Flow: b.turbineFlow = {shows}; break;
       case Reads::Open: b.gateOpen = {shows}; break;
       case Reads::Signal: b.plcSignal = {w.path}; break;
+      case Reads::Hertz: b.gridHz.emplace(); break;
     }
     if (w.reads != Reads::Nothing) to.binding = std::move(b);
     screenfile::Action a;
@@ -135,6 +138,7 @@ std::string ScreenLayout::written() const {
       case Does::SendBool: a.publishBool = {w.channel, w.value != 0}; break;
       case Does::SendReal: a.publishReal = {w.channel, w.value}; break;
       case Does::Edit: a.openBuilder.emplace(); break;
+      case Does::Pump: a.togglePump = {works}; break;
     }
     if (w.does != Does::Nothing) to.action = std::move(a);
   }
@@ -148,7 +152,7 @@ std::string ScreenLayout::written() const {
 bool ScreenLayout::sound() const {
   return title.size() <= kLongest && widgets.size() <= kMost && std::ranges::all_of(widgets, [](const Widget& w) {
     const auto real = [](std::initializer_list<float> all) { return std::ranges::all_of(all, [](float v) { return std::isfinite(v); }); };
-    return w.is <= Widget::Is::Button && w.reads <= Widget::Reads::Signal && w.does <= Widget::Does::Edit && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
+    return w.is <= Widget::Is::Button && w.reads <= Widget::Reads::Hertz && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
            std::max({w.id.size(), w.title.size(), w.path.size(), w.unit.size()}) <= kLongest;
   });
 }
@@ -257,6 +261,7 @@ void Simulation::World::readScreens(const Signals& signals) {
         case Reads::Nothing: break;
         case Reads::Made: r.value = in.made / 1000; break;
         case Reads::Used: r.value = in.used / 1000; break;
+        case Reads::Hertz: r.value = machine.state.hertz; break;
         case Reads::Head:
         case Reads::Flow:
         case Reads::Open:
@@ -309,8 +314,9 @@ Outcome Simulation::World::press(const Press& how) {
     case Does::Step:
       if (works == entt::null || !registry.all_of<Gate>(works)) return Outcome::NoSuchThing;
       return set(id(works), std::clamp(w->value + (w->does == Does::Step ? registry.get<Machine>(works).state.set : 0), 0.0f, 1.0f));
-    case Does::Toggle: {
-      if (works == entt::null || !registry.all_of<Turbine>(works)) return Outcome::NoSuchThing;
+    case Does::Toggle:
+    case Does::Pump: {
+      if (works == entt::null || !(w->does == Does::Pump ? registry.all_of<Motor>(works) : registry.all_of<Turbine>(works))) return Outcome::NoSuchThing;
       bool& on = registry.get<Machine>(works).state.on;
       on = !on, this->on(works).pipesChanged = true;
       return Outcome::Done;

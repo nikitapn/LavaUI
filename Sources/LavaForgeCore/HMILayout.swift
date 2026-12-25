@@ -5,6 +5,7 @@ import LavaForgeMath
 public enum HMIBinding: Equatable, Codable, Sendable {
     case powerMadeKw
     case powerUsedKw
+    case gridHz
     case turbineHead(part: PartRef)
     case turbineFlow(part: PartRef)
     case gateOpen(part: PartRef)
@@ -16,6 +17,7 @@ public enum HMIAction: Equatable, Codable, Sendable {
     case setGate(part: PartRef, opening: Float)
     case stepGate(part: PartRef, delta: Float)
     case toggleTurbine(part: PartRef)
+    case togglePump(part: PartRef)
     case publishBool(channel: Int32, value: Bool)
     case publishReal(channel: Int32, value: Float)
     case openBuilder

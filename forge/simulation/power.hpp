@@ -173,6 +173,13 @@ class AcGrid {
   void resetGenerator(int id);
   void setMotorOn(int id, bool on);
 
+  // A grid that is made anew goes on from where another one was.
+  void resumeGenerator(int id, double gate) { genState_.at(size_t(id)).gate = gate; }
+  void resumeMotor(int id, bool on, double speed);
+  void resumeCable(int id, double heat) { lineState_.at(size_t(id)).heat = heat; }
+  /// Of the island `node` is on, once everything is added.
+  void resumeIsland(int node, double frequency, double faultSeconds);
+
   /// Advances the electrical network, governors, motors, and relays by `dt` s.
   void step(double dt);
 
@@ -183,6 +190,7 @@ class AcGrid {
   const GeneratorState& generator(int id) const { return genState_.at(size_t(id)); }
   const MotorState& motor(int id) const { return motorState_.at(size_t(id)); }
   int islandOf(int node) const;
+  double nodeFaultSeconds(int node) const;
   const IslandState& island(int id) const { return islands_.at(size_t(id)); }
   size_t islandCount() const { return islands_.size(); }
 

@@ -183,6 +183,23 @@ struct Saved {
   std::vector<Of<Standing<PoleSpec>>> poles;
   std::vector<Of<Standing<TransformerSpec>>> transformers;
   std::vector<Of<Tied>> cables;
+  /// How the grid ran. In a save from before there was one it starts anew.
+  struct Turning {
+    EntityId id;
+    double ran = 0, gate = 0, hertz = 0, fault = 0;
+  };
+  struct Motored {
+    EntityId id;
+    double speed = 0;
+    bool ready = false;
+  };
+  struct Warm {
+    EntityId id;
+    double heat = 0;
+  };
+  std::optional<std::vector<Turning>> turning;
+  std::optional<std::vector<Motored>> motors;
+  std::optional<std::vector<Warm>> warm;
 };
 
 struct SavedVersion {
@@ -372,6 +389,13 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
     for (const auto& [at, chunk] : c.chunks)
       if (chunk.pieces != entt::null) to.chunks.push_back({at, id(chunk.pieces)});
   }
+  out.turning.emplace(), out.motors.emplace(), out.warm.emplace();
+  for (const entt::entity e : machines) {
+    if (const Turbine* t = registry.try_get<Turbine>(e)) out.turning->push_back({id(e), t->ran, t->gate, t->hertz, t->fault});
+    if (const Motor* m = registry.try_get<Motor>(e)) out.motors->push_back({id(e), m->speed, m->ready});
+  }
+  for (const entt::entity e : cables)
+    if (const double heat = registry.get<Cable>(e).heat; heat > 0) out.warm->push_back({id(e), heat});
   for (const entt::entity e : cables) {
     const Cable& c = registry.get<Cable>(e);
     out.cables.push_back({id(e), at(e), {id(c.a), id(c.b), c.metres, c.aSide, c.bSide, c.from, c.to}});
@@ -468,7 +492,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
           !room(*made, *def, one.is) || made->parts.contains(one.is.part))
         return "world.json: a part cannot stand where it does";
-      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay});
+      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, true});
       const entt::entity machine = made->parts.at(one.is.part).machine;
       good &= (machine != entt::null) == bool(one.machine);
       Controller* c = machine == entt::null ? nullptr : registry.try_get<Controller>(machine);
@@ -491,6 +515,17 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     const std::pair ends{s.is.from, s.is.to};
     good &= bool(cable(s.is.a, s.is.b, s.is.metres, s.is.aSide, s.is.bSide, &ends, s.id));
   }
+  const auto part = [](double v) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0; };
+  if (in.turning)
+    for (const auto& s : *in.turning)
+      if (Turbine* t = find<Turbine>(s.id); t && std::isfinite(s.ran) && std::isfinite(s.hertz) && std::isfinite(s.fault))
+        t->ran = s.ran, t->gate = part(s.gate), t->hertz = std::clamp(s.hertz, 0.0, 100.0), t->fault = s.fault;
+  if (in.motors)
+    for (const auto& s : *in.motors)
+      if (Motor* m = find<Motor>(s.id)) m->speed = part(s.speed), m->ready = s.ready;
+  if (in.warm)
+    for (const auto& s : *in.warm)
+      if (Cable* c = find<Cable>(s.id); c && std::isfinite(s.heat)) c->heat = s.heat;
   for (const auto& s : in.springs) good &= bool(spring(*lands[s.on], s.is, s.id));
   for (const auto& s : in.loose) {
     LooseSpec spec;
@@ -555,7 +590,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     if (!error.empty()) return error;
   }
   // The lamps were lit, and nobody has to hear of it again.
-  if (!machines.empty()) electrify();
+  if (!machines.empty()) electrify(1e-9);
   next.clear();
   return {};
 }

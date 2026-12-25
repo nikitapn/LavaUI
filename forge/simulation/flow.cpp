@@ -192,16 +192,25 @@ Pipes Simulation::World::pipes(const Land& in) const {
   return out;
 }
 
-/// What the water gives the turbines, and where the electricity goes.
-void Simulation::World::electrify() {
-  PowerGrid grid;
+/// What the water gives the turbines, and where the electricity goes. The grid
+/// is made anew each time from what is there, and goes on from what its
+/// machines and cables remember: so anything may be built meanwhile.
+void Simulation::World::electrify(double seconds) {
+  /// A turbine is let on the grid when it has run so long, s.
+  constexpr double kRunUp = 1.5;
+  /// More than this is for the overhead lines of the high side, V.
+  constexpr float kHigh = 1000;
+  AcGrid grid;
   std::map<entt::entity, int> node, far;  // of a transformer its high side
-  std::map<entt::entity, int> source;
+  std::map<entt::entity, int> source, motor;
+  std::vector<float> madeFor;  // the volts of each node, 0 for any
+  const auto place = [&](float volts) { return madeFor.push_back(volts), grid.addNode(); };
   for (const entt::entity e : machines) {
     MachineState& s = registry.get<Machine>(e).state;
-    if (registry.any_of<Gate, Plumbing>(e)) continue;
-    const int n = node[e] = grid.addNode();
-    if (const Turbine* turbine = registry.try_get<Turbine>(e)) {
+    Motor* const turns = registry.try_get<Motor>(e);
+    if (registry.any_of<Gate, Plumbing>(e) && !turns) continue;
+    const int n = node[e] = place(volts(e, 0).value_or(0));
+    if (Turbine* turbine = registry.try_get<Turbine>(e)) {
       const TurbineSpec& t = turbine->spec;
       double flow = 0, falls = 0;
       for (int lane = 0; on(e).water && lane < 2; ++lane) {
@@ -211,51 +220,113 @@ void Simulation::World::electrify() {
       s.flow = float(flow);
       s.head = float(flow > 0 ? falls / flow : 0);
       const double watts = std::min<double>(t.maxWatts, 1000 * on(e).settings.gravity * falls * t.efficiency);
-      source[e] = grid.addSource(n, t.volts, PowerGrid::kSourceOhms, watts > 1 ? watts : 0);
+      turbine->ran = watts > 1 ? std::min(turbine->ran + seconds, kRunUp) : 0;
+      // Switched off it runs on with the water that is left.
+      const bool runs = turbine->ran >= kRunUp - 1e-6 && (s.on || turbine->hertz > 0);
+      source[e] = grid.addGenerator({.node = n, .volts = t.volts, .maxWatts = t.maxWatts, .availableWatts = runs ? watts : 0, .inertiaSeconds = 4});
+      grid.resumeGenerator(source[e], turbine->gate);
     } else if (const Transformer* transformer = registry.try_get<Transformer>(e)) {
       const TransformerSpec& t = transformer->spec;
-      grid.addTransformer(n, far[e] = grid.addNode(), t.high / t.low, t.ohms);
-      grid.addLoad(n, double(t.low) * t.low / t.ironWatts);
+      grid.addTransformer(n, far[e] = place(t.high), t.high / t.low, t.ohms);
+      grid.addResistiveLoad(n, double(t.low) * t.low / t.ironWatts);
+    } else if (turns) {
+      const PartDef::Motor& m = turns->spec;
+      motor[e] = grid.addMotor({.node = n, .volts = m.volts, .ratedWatts = m.watts, .inrushFactor = m.inrush, .spinUpSeconds = m.spinUpSeconds});
+      grid.resumeMotor(motor[e], s.on, turns->ready ? 1 : turns->speed);
     } else if (registry.all_of<Lamp>(e) && (s.on || registry.all_of<Controller>(e))) {
       const LampSpec& lamp = registry.get<Lamp>(e).spec;
-      grid.addLoad(n, double(lamp.volts) * lamp.volts / lamp.watts);
+      grid.addResistiveLoad(n, double(lamp.volts) * lamp.volts / lamp.watts);
     }
   }
+  // Poles take any volts: what a line is for, the rest of it says.
+  std::vector<int> line(madeFor.size());
+  for (size_t i = 0; i < line.size(); ++i) line[i] = int(i);
+  const auto whole = [&](int n) {
+    while (line[size_t(n)] != n) n = line[size_t(n)] = line[size_t(line[size_t(n)])];
+    return n;
+  };
+  const auto ends = [&](const Cable& c) { return std::pair{(c.aSide ? far : node).at(c.a), (c.bSide ? far : node).at(c.b)}; };
+  for (const entt::entity e : cables) {
+    const auto [a, b] = ends(registry.get<Cable>(e));
+    const int one = whole(a), other = whole(b);
+    if (one == other) continue;
+    line[size_t(other)] = one, madeFor[size_t(one)] = std::max(madeFor[size_t(one)], madeFor[size_t(other)]);
+  }
+  std::map<entt::entity, int> wire;
   for (const entt::entity e : cables) {
     const Cable& c = registry.get<Cable>(e);
-    grid.addLine((c.aSide ? far : node).at(c.a), (c.bSide ? far : node).at(c.b), c.metres * PowerGrid::kOhmsPerMetre);
+    const auto [a, b] = ends(c);
+    using Grade = AcGrid::CableGrade;
+    wire[e] = grid.addCable(a, b, c.metres, madeFor[size_t(whole(a))] > kHigh ? Grade::aluminumHv() : Grade::heavyCopper());
+    grid.resumeCable(wire[e], c.heat);
   }
-  const PowerGrid::Solution solved = grid.solve();
+  for (const auto& [e, g] : source)
+    if (const Turbine& t = registry.get<Turbine>(e); t.hertz > 0) grid.resumeIsland(node.at(e), t.hertz, t.fault);
+
+  grid.step(seconds);
+
   for (auto& in : lands) in->made = in->used = 0;
   for (const entt::entity e : machines) {
     Machine& m = registry.get<Machine>(e);
+    Motor* const turns = registry.try_get<Motor>(e);
     if (const Plumbing* p = registry.try_get<Plumbing>(e)) {
       const Water* water = on(e).water.get();
       if (p->spec.is == PlumbingSpec::Is::Tank) m.state.level = water ? water->tank(pipeOf(m.part)) : 0;
       else m.state.flow = water ? water->turbine(pipeOf(m.part)).flow : 0;
     }
-    if (registry.any_of<Gate, Plumbing>(e)) {
+    if (registry.any_of<Gate, Plumbing>(e) && !turns) {
       if (m.state != m.told) next.machines.push_back({id(e), m.told = m.state});
       continue;
     }
-    const double volts = solved.volts[size_t(node.at(e))];
-    if (const auto s = source.find(e); s != source.end()) {
-      m.state.level = float(volts / registry.get<Turbine>(e).spec.volts);
-      m.state.watts = float(solved.given[size_t(s->second)]);
+    const int n = node.at(e);
+    const double volts = grid.nodeVolts(n);
+    // As fine as it is shown: a grid is never quite still.
+    const float hertz = float(std::round(grid.nodeFrequency(n) * 100) / 100);
+    if (Turbine* t = registry.try_get<Turbine>(e)) {
+      const auto& made = grid.generator(source.at(e));
+      t->gate = made.gate, t->hertz = grid.nodeFrequency(n), t->fault = grid.nodeFaultSeconds(n);
+      if (made.tripped) {
+        // Its breaker is out, and the water shut off. Somebody has to go there.
+        t->ran = t->gate = t->hertz = t->fault = 0;
+        if (std::exchange(m.state.on, false)) on(e).pipesChanged = true;
+      }
+      m.state.level = float(volts / t->spec.volts);
+      m.state.watts = float(made.elecWatts);
+      m.state.hertz = hertz;
       on(e).made += m.state.watts;
     } else if (const Transformer* t = registry.try_get<Transformer>(e)) {
       m.state.level = float(volts / t->spec.low);
       m.state.watts = t->spec.ironWatts * m.state.level * m.state.level;
     } else if (registry.all_of<Pole>(e)) {
       m.state.level = float(volts);
+    } else if (turns) {
+      const auto& now = grid.motor(motor.at(e));
+      const double was = turns->speed;
+      m.state.level = float(volts / turns->spec.volts);
+      m.state.watts = float(now.watts);
+      on(e).used += m.state.watts;
+      // One from a file waits for the first power there is.
+      turns->ready &= m.state.on && m.state.level < kEnough;
+      turns->speed = turns->ready ? 0 : now.speed;
+      // The water is told of a pump in steps, and of one that is there.
+      if (std::floor(was * 8) != std::floor(turns->speed * 8)) on(e).pipesChanged = true;
     } else {
       const LampSpec& lamp = registry.get<Lamp>(e).spec;
       m.state.level = m.state.on || registry.all_of<Controller>(e) ? float(volts / lamp.volts) : 0;
       m.state.watts = lamp.watts * m.state.level * m.state.level;
+      if (registry.all_of<Touchscreen>(e)) m.state.hertz = hertz;
       on(e).used += m.state.watts;
     }
     if (m.state != m.told) next.machines.push_back({id(e), m.told = m.state});
   }
+  // What burnt through is gone, and has to be tied again.
+  std::vector<EntityId> burnt;
+  for (const auto& [e, w] : wire) {
+    registry.get<Cable>(e).heat = grid.cable(w).heat;
+    if (grid.cable(w).blown) burnt.push_back(id(e));
+  }
+  std::ranges::sort(burnt);
+  for (const EntityId e : burnt) remove(e);
 }
 
 }  // namespace forge

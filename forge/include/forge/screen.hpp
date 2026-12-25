@@ -21,10 +21,10 @@ struct ScreenLayout {
     /// Of the world: what is made and used, kW. Of `part`: how far the water
     /// falls, m, what goes through, m3/s, and how far it is open, in hundredths.
     /// Or what is sent on `path`, as a program names it.
-    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal };
+    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz };
     /// Opens `part` by `value`, or by so much more, turns it on or off, sends
     /// on a channel, or has the screen itself changed, which is for the app.
-    enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit };
+    enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit, Pump };
 
     std::string id{};
     Is is = Is::Label;

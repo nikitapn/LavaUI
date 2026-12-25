@@ -46,6 +46,7 @@ struct Power {
   struct Role {
     std::optional<Turbine> turbine;
     std::optional<PartDef::Load> load;
+    std::optional<PartDef::Motor> motor;
     std::optional<PartDef::Transformer> transformer;
     std::optional<Pole> pole;
   };
@@ -163,6 +164,7 @@ std::shared_ptr<const Parts> readParts(const std::filesystem::path& file, std::s
       if (role.turbine && p.hydraulic && p.hydraulic->turbine)
         d.turbine = {role.turbine->volts, role.turbine->maxWatts, role.turbine->efficiency, p.hydraulic->turbine->bore, p.hydraulic->turbine->height};
       d.load = role.load;
+      d.motor = role.motor;
       d.transformer = role.transformer;
       d.pole = role.pole.has_value();
       d.reach = p.power->reach;

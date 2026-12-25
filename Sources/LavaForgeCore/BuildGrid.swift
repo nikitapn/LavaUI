@@ -450,6 +450,8 @@ public struct PartDef: Equatable, Codable, Sendable {
             case .load(let volts, let watts):
                 let kw = watts >= 1000 ? String(format: "%.1f kW", watts / 1000) : String(format: "%.0f W", watts)
                 rows.append(("Power", String(format: "%.0f V · %@ draw", volts, kw)))
+            case .motor(let volts, let watts, let inrush, _):
+                rows.append(("Power", String(format: "%.0f V · %.0f kW · %.0f× to start", volts, watts / 1000, inrush)))
             case .pole:
                 rows.append(("Power", String(format: "Cable support · %.0f m span", p.reach)))
             case .transformer(let low, let high, _, let iron):

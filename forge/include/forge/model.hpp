@@ -249,6 +249,9 @@ struct MachineState {
   /// tank is, 0 to 1.
   float level = 0;
   float watts = 0;
+  /// Of the grid a turbine or a touchscreen is on: 50 when all is well, and 0
+  /// without power.
+  float hertz = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
 };
 

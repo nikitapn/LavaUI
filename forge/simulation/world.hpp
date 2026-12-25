@@ -121,6 +121,18 @@ struct Plumbing {
 };
 struct Turbine {
   TurbineSpec spec;
+  /// For how long it has had water, s: it is on the grid once it is up to speed.
+  double ran = 0;
+  /// How far its governor has opened, the grid's Hz, and for how long those
+  /// have been too far off.
+  double gate = 0, hertz = 0, fault = 0;
+};
+/// What turns a pump.
+struct Motor {
+  PartDef::Motor spec;
+  double speed = 0;  ///< 0 to 1
+  /// It ran when the world was saved, and does again as soon as there is power.
+  bool ready = false;
 };
 struct Lamp {
   LampSpec spec;
@@ -149,6 +161,7 @@ struct Cable {
   float metres;
   int aSide, bSide;
   DVec3 from, to;
+  double heat = 0;  ///< 1 at what it may carry for good
 };
 
 /// One of the worlds: its ground, its water and the solver for what moves
@@ -221,6 +234,8 @@ struct Was {
   bool on = true;
   std::optional<float> open{}, set{}, head{};
   std::optional<bool> oneWay{};
+  /// From a file, not built just now.
+  bool saved = false;
 };
 
 /// How a machine was when it was taken away, for it to be put up again.
@@ -430,7 +445,7 @@ struct Simulation::World {
   Pipes pipes(const Land& in) const;
   void plumb(const Construct& in, const Land& land, Pipes& out) const;
   std::vector<LFCmsSolid> solids(const Land& in) const;
-  void electrify();
+  void electrify(double seconds);
   /// Over the middle of a loose thing, no less than its reach under it.
   std::pair<float, Vec3> sea(const Land& in, const Loose& loose) const;
   /// Wakes those of `lapped` whose water is not what they fell asleep with,

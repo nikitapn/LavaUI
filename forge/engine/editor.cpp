@@ -122,7 +122,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         const auto thing = w->thing(id);
         const auto state = w->machine(id);
         if (std::get_if<TurbineSpec>(&*thing)) s.powerActive = true, s.powerMadeKw += state->watts / 1000, s.turbineFlow += state->flow;
-        else if (std::get_if<LampSpec>(&*thing)) s.powerUsedKw += state->watts / 1000;
+        else if (std::get_if<LampSpec>(&*thing) || std::get_if<PlumbingSpec>(&*thing)) s.powerUsedKw += state->watts / 1000;
       }
       if (const Simulation* here = engine.world()) s.looseCount = here->work().loose, s.looseAwake = here->work().awake;
     }

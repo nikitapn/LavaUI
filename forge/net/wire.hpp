@@ -261,7 +261,7 @@ void io(A& a, ShipState& s) {
   within(a, s.push, 1), within(a, s.lift, 1), io(a, s.height);
 }
 template <class A>
-void io(A& a, MachineState& s) { io(a, s.on), io(a, s.open), io(a, s.set), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts); }
+void io(A& a, MachineState& s) { io(a, s.on), io(a, s.open), io(a, s.set), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts), io(a, s.hertz); }
 
 /// As it is, to the last bit: whoever guesses ahead goes on from it.
 template <class A>
