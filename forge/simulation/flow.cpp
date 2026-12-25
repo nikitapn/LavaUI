@@ -116,6 +116,8 @@ void Simulation::World::giveWater(Land& in) {
   std::vector<DVec3>& eyes = in.eyes;
   for (const entt::entity e : in.lapped)
     if (registry.valid(e) && !registry.all_of<Awake>(e)) eyes.push_back(registry.get<Loose>(e).middle);
+  for (const auto [e, p, on] : registry.view<Plumbing, On>().each())
+    if (on.on == in.id && p.spec.is == PlumbingSpec::Is::Float) eyes.push_back(p.spec.at);
   in.water->watch(eyes);
   in.water->share(in.sharedRound, sharedReach);
   in.water->launch();
@@ -272,7 +274,12 @@ void Simulation::World::electrify(double seconds) {
     if (const Plumbing* p = registry.try_get<Plumbing>(e)) {
       const Water* water = on(e).water.get();
       if (p->spec.is == PlumbingSpec::Is::Tank) m.state.level = water ? water->tank(pipeOf(m.part)) : 0;
-      else m.state.flow = water ? water->turbine(pipeOf(m.part)).flow : 0;
+      else if (p->spec.is != PlumbingSpec::Is::Float) m.state.flow = water ? water->turbine(pipeOf(m.part)).flow : 0;
+      else {
+        const auto wet = water ? water->at(p->spec.at) : std::nullopt;
+        // By the centimetre: waves would tell everybody of nothing.
+        m.state.level = float(wet ? std::round(std::max(wet->over, 0.0) * 100) / 100 : 0);
+      }
     }
     if (registry.any_of<Gate, Plumbing>(e) && !turns) {
       if (m.state != m.told) next.machines.push_back({id(e), m.told = m.state});

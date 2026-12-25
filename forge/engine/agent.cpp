@@ -309,7 +309,7 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
     is("gate", g->pose.at);
   } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-    is(p->is == PlumbingSpec::Is::Pump ? "pump" : p->is == PlumbingSpec::Is::Valve ? "valve" : "tank", p->at);
+    is(p->is == PlumbingSpec::Is::Pump ? "pump" : p->is == PlumbingSpec::Is::Valve ? "valve" : p->is == PlumbingSpec::Is::Tank ? "tank" : "float", p->at);
   } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));
     out.pieces.emplace();

@@ -158,7 +158,7 @@ std::shared_ptr<const Parts> readParts(const std::filesystem::path& file, std::s
       is(h.pipe), is(h.junction), is(h.valve), is(h.pump), is(h.intake), is(h.outlet), is(h.tank);
     }
     // The file knows them by their names alone.
-    d.controller = p.id == "logic.plc", d.screen = p.id == "logic.hmi";
+    d.controller = p.id == "logic.plc", d.screen = p.id == "logic.hmi", d.floats = p.id == "logic.float";
     if (p.power) {
       const auto& role = p.power->role;
       if (role.turbine && p.hydraulic && p.hydraulic->turbine)

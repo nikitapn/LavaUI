@@ -120,10 +120,13 @@ END_VAR
 | `GATE_OPEN` | `(device: INT) -> REAL` | Current gate opening (`0.0 ... 1.0`). |
 | `SET_GATE` | `(device: INT, open: REAL) -> void` | Command sluice gate target opening (`0.0 ... 1.0`). |
 | `SET_TURBINE` | `(device: INT, on: BOOL) -> void` | Enable/disable a turbine. |
+| `SET_PUMP` | `(device: INT, on: BOOL) -> void` | Start or stop a pump. Start them one after the other, or the grid may trip. |
+| `TANK_LEVEL` | `(device: INT) -> REAL` | How full a tank is (`0.0 ... 1.0`). |
+| `WATER_DEPTH` | `(device: INT) -> REAL` | The water where a float sensor (`logic.float`) stands, in meters. |
 | `REMOTE_READ` | `(endpointHash: INT) -> (val, statusCode)` | Read a published signal from another controller (`GOOD` if powered & online, `BAD` if unpowered/missing). |
 | `PUBLISH` | `(signalHash: INT, val) -> void` | Publish a named signal for other controllers to `REMOTE(...)` read. |
 
-`device` names a gate or turbine as `construct * 100000 + part`: `500012` is part 12 of construct 5. Part ids start at 1 in every construct, so a part id alone is ambiguous. One still works: it is looked for in the controller's own construct first, then in the others, and only among parts of the right kind. The laptop's device list inserts the full number.
+`device` names a machine as `construct * 100000 + part`: `500012` is part 12 of construct 5. Part ids start at 1 in every construct, so a part id alone is ambiguous. One still works: it is looked for in the controller's own construct first, then in the others, and only among parts of the right kind. The laptop's device list inserts the full number.
 
 ---
 

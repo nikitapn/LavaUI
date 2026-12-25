@@ -246,7 +246,7 @@ struct MachineState {
   float head = 0;
   /// Its volts over what it is made for, a pylon's as they are, and what it
   /// makes or draws, W. A transformer's are those of its low side. How full a
-  /// tank is, 0 to 1.
+  /// tank is, 0 to 1, and how deep the water at a float, m.
   float level = 0;
   float watts = 0;
   /// Of the grid a turbine or a touchscreen is on: 50 when all is well, and 0

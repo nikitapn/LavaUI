@@ -1,6 +1,6 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed, and nothing is built.** Numbers marked *guess* are to be tuned by
+**Status: agreed. Step 0 is built, the rest is not.** Numbers marked *guess* are to be tuned by
 playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
@@ -198,10 +198,9 @@ takes in 120 needs three, started one after the other or the grid trips.
 
 ### Float switches
 
-Programs work gates and turbines today, but no pumps, and cannot read a level.
-They need `SET_PUMP(n, on)`, `TANK_LEVEL(n)` and a float sensor that tells the
-depth of water where it stands. This is small, useful at once for tanks, and
-depends on nothing else here.
+Programs switch pumps with `SET_PUMP(n, on)`, and read `TANK_LEVEL(n)` and
+`WATER_DEPTH(n)`: the water where a float sensor (`logic.float`) stands. See the
+[PLC functions](forge-plc-programming.md#4-vm-execution-model--hardware-syscall-abi).
 
 ## Steps
 
@@ -209,7 +208,7 @@ Each one can be played before the next is begun.
 
 | | Built | Done when |
 |---|---|---|
-| 0 | `SET_PUMP`, `TANK_LEVEL`, float sensor | A program keeps a tank full through a night |
+| 0, built | `SET_PUMP`, `TANK_LEVEL`, float sensor | A program keeps a tank full through a night |
 | 1 | `rockAt`, traps, core drill, log on a screen | Two people find a dome with cores alone, in a world neither knows |
 | 2 | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
 | 3 | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |

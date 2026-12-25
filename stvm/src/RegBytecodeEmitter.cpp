@@ -609,6 +609,8 @@ void RegFuncEmitter::emitInst(Instruction &inst) {
     if (name == "st.turbine_flow") { syscall1Ret(STVM_SYS_TURBINE_FLOW); return; }
     if (name == "st.turbine_head") { syscall1Ret(STVM_SYS_TURBINE_HEAD); return; }
     if (name == "st.gate_open")    { syscall1Ret(STVM_SYS_GATE_OPEN); return; }
+    if (name == "st.tank_level")   { syscall1Ret(STVM_SYS_TANK_LEVEL); return; }
+    if (name == "st.water_depth")  { syscall1Ret(STVM_SYS_WATER_DEPTH); return; }
 
     auto syscall2 = [&](stvm_syscall_t num) {
       unsigned a0 = argReg(0);
@@ -627,6 +629,7 @@ void RegFuncEmitter::emitInst(Instruction &inst) {
     };
     if (name == "st.set_gate")     { syscall2(STVM_SYS_SET_GATE); return; }
     if (name == "st.set_turbine")  { syscall2(STVM_SYS_SET_TURBINE); return; }
+    if (name == "st.set_pump")     { syscall2(STVM_SYS_SET_PUMP); return; }
     if (name == "st.publish_real") { syscall2(STVM_SYS_PUBLISH_REAL); return; }
     if (name == "st.publish_bool") { syscall2(STVM_SYS_PUBLISH_BOOL); return; }
 

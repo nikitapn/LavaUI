@@ -388,7 +388,8 @@ struct Simulation::World {
   uint64_t presses = 0;
   /// What a program means by a number: construct times 100000 and the part, or
   /// a part alone, of its own construct before the others.
-  entt::entity device(int32_t number, uint32_t own, bool gate) const;
+  enum class Device : uint8_t { Gate, Turbine, Pump, Tank, Float };
+  entt::entity device(int32_t number, uint32_t own, Device is) const;
   const Construct::Part* find(PartRef part) const;
 
   // players.cpp

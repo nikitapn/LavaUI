@@ -123,6 +123,8 @@ struct PartDef {
   bool pole = false;
   /// Runs programs.
   bool controller = false, screen = false;
+  /// Stands in the water and says how deep it is.
+  bool floats = false;
   /// Where the wires are tied, by side: m from the origin of its model. A cable
   /// from here is no longer than `reach`.
   std::vector<std::vector<Vec3>> terminals;

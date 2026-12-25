@@ -37,6 +37,7 @@ public enum ProceduralPartMeshes {
         case "logic.plc.led":   return makePLCStatusLed(cs: cs)
         case "logic.hmi":       return makeHMIHousing(cs: cs)
         case "logic.hmi.screen": return makeHMIScreenQuad(cs: cs)
+        case "logic.float":     return makeFloat(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
         default:                return nil
@@ -519,6 +520,15 @@ public enum ProceduralPartMeshes {
         ]
         let indices: [UInt32] = [0, 1, 2, 0, 2, 3]
         return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
+    }
+
+    /// A rod with a ring that swims on it.
+    private static func makeFloat(cs: Float) -> MeshData {
+        var b = Builder()
+        for (lo, hi, radius, sides) in [(0.5, 0.7, 0.42, 16), (0.5, 6.2, 0.07, 10), (3.1, 3.7, 0.36, 16), (5.9, 6.45, 0.2, 12)] as [(Float, Float, Float, Int)] {
+            b.addCylinder(from: Vec3(0, lo * cs, 0), to: Vec3(0, hi * cs, 0), radiusA: radius * cs, sides: sides)
+        }
+        return b.finish()
     }
 
     private static func makeGauge(cs: Float) -> MeshData {

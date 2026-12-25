@@ -143,8 +143,9 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     if (std::holds_alternative<PartDef::Pump>(def.plumbing)) is = Is::Pump;
     else if (std::holds_alternative<PartDef::Valve>(def.plumbing)) is = Is::Valve;
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
+    else if (def.floats) is = Is::Float;
     if (is) {
-      const DVec3 at = grid.out(metres(grid, piece.on(def.bounds)).first);
+      const DVec3 at = def.floats ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
       if (Plumbing* p = find<Plumbing>(made)) {
         if (const auto* pump = std::get_if<PartDef::Pump>(&def.plumbing)) p->spec.head = was.head.value_or(pump->maxHeadMeters);

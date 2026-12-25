@@ -27,6 +27,7 @@ enum class Builtin {
   // LavaForge hardware & inter-controller I/O builtins.
   PowerMade, PowerUsed, TurbineFlow, TurbineHead, GateOpen,
   SetGate, SetTurbine, PublishReal, PublishBool,
+  SetPump, TankLevel, WaterDepth,
 };
 
 Builtin lookupBuiltin(const std::string &name);

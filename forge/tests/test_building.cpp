@@ -801,6 +801,48 @@ TEST_F(Gridded, DownhillWaterComesByItself) {
   EXPECT_GT(of(pump).flow, still * 0.8f);
 }
 
+/// Pumps that need no cable, so that a small dam is enough for the program.
+struct Automated : Programmed {
+  std::filesystem::path parts() override { return partsWithPumps(0); }
+  std::string number(PartRef part) { return std::to_string(part.construct * 100000 + part.part); }
+};
+
+TEST_F(Automated, AProgramFillsATankAsFarAsItIsToldAndNoFurther) {
+  sim->dig({0, 0, 0}, 3);
+  for (int i = 0; i < 30; ++i) sim->pour({0, 1.2, 0}, 1.4), run(6);
+  lay(16);
+  ASSERT_FALSE(HasFatalFailure());
+  const PartRef wet = put("logic.float", {16, -1, 8}).part, dry = put("logic.float", {60, -1, 60}).part;
+  ASSERT_EQ(sim->flip({machine(pump), false}), Outcome::Done);
+  run(60);
+  const float stood = full();
+  const auto deep = [&](PartRef part) { return sim->machine(machine(part))->level; };
+  std::printf("[float] %.2f m in the pool, %.2f outside\n", deep(wet), deep(dry));
+  EXPECT_GT(deep(wet), 1);
+  EXPECT_LT(deep(wet), 5);
+  EXPECT_EQ(deep(dry), 0);
+
+  const auto fill = [&](PartRef by, float to) {
+    start(plc, "PROGRAM Main\n PRINT_REAL(WATER_DEPTH(" + number(by) + "));\n SET_PUMP(" + number(pump) + ", (WATER_DEPTH(" + number(by) + ") > 0.5) AND (TANK_LEVEL(" + number(tank) +
+                   ") < " + std::to_string(to) + "));\n SET_PUMP(" + number(turbine) + ", FALSE);\nEND_PROGRAM\n");
+    ASSERT_EQ(is(plc), ProgramState::Is::Running) << sim->program(machine(plc))->why;
+  };
+  // Where there is no water it does not run dry.
+  fill(dry, 0.5f);
+  run(120);
+  EXPECT_FALSE(sim->machine(machine(pump))->on);
+  EXPECT_NEAR(full(), stood, 1e-3);
+  fill(wet, 0.5f);
+  run(60);
+  EXPECT_TRUE(sim->machine(machine(pump))->on);
+  EXPECT_NEAR(std::stof(sim->program(machine(plc))->console.back()), deep(wet), 0.3);
+  run(1500);
+  EXPECT_FALSE(sim->machine(machine(pump))->on);
+  EXPECT_GT(full(), 0.49f);
+  EXPECT_LT(full(), 0.56f);
+  EXPECT_TRUE(sim->machine(machine(turbine))->on) << "that is no pump";
+}
+
 struct Overloaded : Gridded {
   std::filesystem::path parts() override { return partsWithPumps(20000); }
 };

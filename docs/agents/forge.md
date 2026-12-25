@@ -76,6 +76,8 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
 - `Controller` knows nothing of the world but `Hardware`. Its number for a
   machine is `construct * 100000 + part`. Tests need `stc`; `LAVA_STC_PATH`
   says where it is, if not in `third-party/llvm-opt-prebuilt`.
+  After a change of `stvm/` build it again: `cmake --build
+  third-party/llvm-opt-prebuilt/build-stc --target stc`, and copy it to `out/bin`.
 - What is read from the network is checked in `wire.hpp` (`needs`): Box3D stops
   the program for numbers no world has.
 - A guest's lakes have levels and no volumes: only the server works them out.
@@ -236,7 +238,7 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   planets, moons and asteroids, surface-local collision worlds, sleep,
   and transfers between frames.
 - The [geology proposal](../forge-geology.md) covers rock layers, ore, oil fields
-  and groundwater. None of it is built.
+  and groundwater, step by step.
 - The [multiplayer proposal](../forge-multiplayer.md) covers server ownership,
   shared physics, water replication and a reproducible bandwidth experiment.
   The [dedicated server plan](../forge-dedicated-server.md) describes headless

@@ -209,7 +209,8 @@ inline Pose panelAt(const GateSpec& gate, float open) { return {gate.pose.at + D
 
 /// Part of the pipes, that can be worked or read.
 struct PlumbingSpec {
-  enum class Is : uint8_t { Pump, Valve, Tank };
+  /// A float tells how deep the water is where it stands.
+  enum class Is : uint8_t { Pump, Valve, Tank, Float };
   Is is = Is::Pump;
   DVec3 at;
   /// How high a pump lifts, m, and whether a valve lets water through one way

@@ -48,6 +48,11 @@ struct Hardware {
   virtual MachineState gate(int32_t number) const = 0;
   virtual void setGate(int32_t number, float open) = 0;
   virtual void setTurbine(int32_t number, bool on) = 0;
+  virtual void setPump(int32_t number, bool on) = 0;
+  /// How full it is, 0 to 1.
+  virtual float tank(int32_t number) const = 0;
+  /// The water at a float, m.
+  virtual float depth(int32_t number) const = 0;
   virtual const Signals& signals() const = 0;
 };
 

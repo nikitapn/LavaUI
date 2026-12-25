@@ -197,6 +197,12 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          b.vertex({r, hi, glass}, {0, 0, 1}, 1, 0), b.vertex({l, hi, glass}, {0, 0, 1}, 0, 0);
          b.m.indices = {0, 1, 2, 0, 2, 3};
        }},
+      // A rod with a ring that swims on it.
+      {"logic.float",
+       [](Builder& b, const PartDef&) {
+         b.tube({0, 0.5f, 0}, {0, 0.7f, 0}, 0.42f, {}, 16), b.tube({0, 0.5f, 0}, {0, 6.2f, 0}, 0.07f, {}, 10);
+         b.tube({0, 3.1f, 0}, {0, 3.7f, 0}, 0.36f, {}, 16), b.tube({0, 5.9f, 0}, {0, 6.45f, 0}, 0.2f, {}, 12);
+       }},
       {"prop.gauge", [](Builder& b, const PartDef&) { b.tube({0, -0.5f, 0}, {0, -0.05f, 0}, 0.1f, {}, 10), b.tube({0, 0.14f, -0.12f}, {0, 0.14f, 0.12f}, 0.34f); }},
       {"prop.bracket",
        [](Builder& b, const PartDef&) {

@@ -210,7 +210,10 @@ typedef enum {
   STVM_SYS_SET_GATE     = 15, /* partId open -- */
   STVM_SYS_SET_TURBINE  = 16, /* partId on -- */
   STVM_SYS_PUBLISH_REAL = 17, /* channel val -- */
-  STVM_SYS_PUBLISH_BOOL = 18  /* channel val -- */
+  STVM_SYS_PUBLISH_BOOL = 18, /* channel val -- */
+  STVM_SYS_SET_PUMP     = 19, /* partId on -- */
+  STVM_SYS_TANK_LEVEL   = 20, /* partId -- 0..1 (f32) */
+  STVM_SYS_WATER_DEPTH  = 21  /* partId -- meters (f32) */
 } stvm_syscall_t;
 
 /* ------------------------------------------------------------------ */

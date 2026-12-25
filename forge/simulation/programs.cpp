@@ -10,11 +10,18 @@ namespace {
 constexpr uint32_t kNumbers = 100'000;
 }  // namespace
 
-entt::entity Simulation::World::device(int32_t number, uint32_t own, bool gate) const {
+entt::entity Simulation::World::device(int32_t number, uint32_t own, Device is) const {
   const auto known = [&](PartRef ref) -> entt::entity {
     const Construct::Part* part = find(ref);
     if (!part || part->machine == entt::null) return entt::null;
-    return (gate ? registry.all_of<Gate>(part->machine) : registry.all_of<Turbine>(part->machine)) ? part->machine : entt::entity(entt::null);
+    const Plumbing* p = registry.try_get<Plumbing>(part->machine);
+    const auto plumbing = [&](PlumbingSpec::Is of) { return p && p->spec.is == of; };
+    const bool right = is == Device::Gate      ? registry.all_of<Gate>(part->machine)
+                       : is == Device::Turbine ? registry.all_of<Turbine>(part->machine)
+                       : is == Device::Pump    ? plumbing(PlumbingSpec::Is::Pump)
+                       : is == Device::Tank    ? plumbing(PlumbingSpec::Is::Tank)
+                                               : plumbing(PlumbingSpec::Is::Float);
+    return right ? part->machine : entt::entity(entt::null);
   };
   if (number <= 0) return entt::null;
   const uint32_t n = uint32_t(number);
@@ -86,13 +93,16 @@ void Simulation::World::scan() {
     uint32_t milliseconds() const override { return uint32_t(world.tick * 1000 / kTickRate); }
     float made() const override { return world.lands[on]->made; }
     float used() const override { return world.lands[on]->used; }
-    MachineState turbine(int32_t n) const override { return state(world.device(n, own, false)); }
-    MachineState gate(int32_t n) const override { return state(world.device(n, own, true)); }
+    MachineState turbine(int32_t n) const override { return state(world.device(n, own, Device::Turbine)); }
+    MachineState gate(int32_t n) const override { return state(world.device(n, own, Device::Gate)); }
+    float tank(int32_t n) const override { return state(world.device(n, own, Device::Tank)).level; }
+    float depth(int32_t n) const override { return state(world.device(n, own, Device::Float)).level; }
     void setGate(int32_t n, float open) override {
-      if (const entt::entity e = world.device(n, own, true); e != entt::null) world.set(world.id(e), open);
+      if (const entt::entity e = world.device(n, own, Device::Gate); e != entt::null) world.set(world.id(e), open);
     }
-    void setTurbine(int32_t n, bool turns) override {
-      const entt::entity e = world.device(n, own, false);
+    void setTurbine(int32_t n, bool turns) override { set(world.device(n, own, Device::Turbine), turns); }
+    void setPump(int32_t n, bool turns) override { set(world.device(n, own, Device::Pump), turns); }
+    void set(entt::entity e, bool turns) {
       if (e == entt::null) return;
       Machine& m = world.registry.get<Machine>(e);
       if (std::exchange(m.state.on, turns) != turns) world.on(e).pipesChanged = true;

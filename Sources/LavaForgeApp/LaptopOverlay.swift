@@ -168,7 +168,7 @@ struct LaptopOverlay: View {
             styleIndex: 1, priority: 2
         ),
         HighlightRule(
-            pattern: "\\b(PRINT_INT|PRINT_REAL|PRINT_BOOL|TICKS_MS|POWER_MADE|POWER_USED|TURBINE_FLOW|TURBINE_HEAD|GATE_OPEN|SET_GATE|SET_TURBINE|PUBLISH_REAL|PUBLISH_BOOL|VALUE_OR|HOLD_LAST|IS_GOOD|IS_BAD|IS_UNCERTAIN|QUALITY_OF|WITH_QUALITY|ABS|MIN|MAX|SQRT)\\b",
+            pattern: "\\b(PRINT_INT|PRINT_REAL|PRINT_BOOL|TICKS_MS|POWER_MADE|POWER_USED|TURBINE_FLOW|TURBINE_HEAD|GATE_OPEN|SET_GATE|SET_TURBINE|SET_PUMP|TANK_LEVEL|WATER_DEPTH|PUBLISH_REAL|PUBLISH_BOOL|VALUE_OR|HOLD_LAST|IS_GOOD|IS_BAD|IS_UNCERTAIN|QUALITY_OF|WITH_QUALITY|ABS|MIN|MAX|SQRT)\\b",
             styleIndex: 2, priority: 3
         ),
         HighlightRule(pattern: "\\b[0-9]+(\\.[0-9]+)?\\b", styleIndex: 3, priority: 1),
@@ -397,6 +397,8 @@ struct LaptopOverlay: View {
                         Text("TURBINE_HEAD(id) / TURBINE_FLOW(id)", color: Theme.current.textSecondary, font: microFont)
                         Text("GATE_OPEN(id) / SET_GATE(id, 0..1)", color: Theme.current.textSecondary, font: microFont)
                         Text("SET_TURBINE(id, TRUE|FALSE)", color: Theme.current.textSecondary, font: microFont)
+                        Text("SET_PUMP(id, TRUE|FALSE)", color: Theme.current.textSecondary, font: microFont)
+                        Text("TANK_LEVEL(id) / WATER_DEPTH(id)", color: Theme.current.textSecondary, font: microFont)
                         Text("PUBLISH_REAL(ch, v) / REMOTE('ch1')", color: Theme.current.textSecondary, font: microFont)
                         Text("VALUE_OR(q, fallback) / IS_BAD(q)", color: Theme.current.textSecondary, font: microFont)
                     }

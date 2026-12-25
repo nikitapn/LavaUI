@@ -432,6 +432,19 @@ QValue IRGenerator::codegenBuiltin(const Expr &e, Builtin b) {
       Value *on = codegenExpr(*e.args[1]).val;
       return QValue::plain(builder_.CreateCall(runtimeFn("st.set_turbine", voidTy, {i32, i1}), {id, on}));
     }
+    case Builtin::SetPump: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      Value *on = codegenExpr(*e.args[1]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.set_pump", voidTy, {i32, i1}), {id, on}));
+    }
+    case Builtin::TankLevel: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.tank_level", f32, {i32}), {id}, "tlevel"));
+    }
+    case Builtin::WaterDepth: {
+      Value *id = codegenExpr(*e.args[0]).val;
+      return QValue::plain(builder_.CreateCall(runtimeFn("st.water_depth", f32, {i32}), {id}, "wdepth"));
+    }
     case Builtin::PublishReal: {
       Value *ch = codegenExpr(*e.args[0]).val;
       Value *v = codegenExpr(*e.args[1]).val;

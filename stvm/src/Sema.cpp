@@ -38,6 +38,9 @@ Builtin lookupBuiltin(const std::string &name) {
   if (n == "SET_TURBINE")  return Builtin::SetTurbine;
   if (n == "PUBLISH_REAL") return Builtin::PublishReal;
   if (n == "PUBLISH_BOOL") return Builtin::PublishBool;
+  if (n == "SET_PUMP")     return Builtin::SetPump;
+  if (n == "TANK_LEVEL")   return Builtin::TankLevel;
+  if (n == "WATER_DEPTH")  return Builtin::WaterDepth;
   return Builtin::None;
 }
 
@@ -340,6 +343,8 @@ Type Analyzer::checkBuiltin(ExprPtr &e, Builtin b) {
     case Builtin::TurbineFlow:
     case Builtin::TurbineHead:
     case Builtin::GateOpen:
+    case Builtin::TankLevel:
+    case Builtin::WaterDepth:
       if (arity(1)) {
         coerce(e->args[0], Type::Int, e->name.c_str());
         requireDischarged(e->args[0], e->name.c_str());
@@ -355,6 +360,7 @@ Type Analyzer::checkBuiltin(ExprPtr &e, Builtin b) {
       }
       return e->type = Type::Void;
     case Builtin::SetTurbine:
+    case Builtin::SetPump:
     case Builtin::PublishBool:
       if (arity(2)) {
         coerce(e->args[0], Type::Int, e->name.c_str());

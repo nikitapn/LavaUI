@@ -359,6 +359,22 @@
     "roughness": 0.34
   },
   {
+    "id": "logic.float",
+    "displayName": "Float Sensor",
+    "category": "power",
+    "hierarchyPath": ["Power", "Automation"],
+    "summary": "Stands in water and tells programs how deep it is there, in meters: WATER_DEPTH(id). Runs on a battery and reports by radio, so it needs no cable.",
+    "footprint": {"box": [1, 7, 1]},
+    "footing": 1,
+    "allowsTerrainOverlap": true,
+    "blocksWater": false,
+    "ports": [],
+    "mesh": {"procedural": {"_0": "logic.float"}},
+    "defaultColor": [0.95, 0.55, 0.12, 1],
+    "metallic": 0.1,
+    "roughness": 0.45
+  },
+  {
     "id": "prop.person",
     "displayName": "Person (1.8 m)",
     "category": "prop",

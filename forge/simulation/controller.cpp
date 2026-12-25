@@ -236,11 +236,14 @@ int Controller::Machine::call(void* user, uint8_t number, stvm_word_t* stack, ui
       const int32_t which = pop().i;
       return world.setGate(which, open), 0;
     }
-    case STVM_SYS_SET_TURBINE: {
+    case STVM_SYS_TANK_LEVEL: return needs(1) ? give(world.tank(pop().i)) : 1;
+    case STVM_SYS_WATER_DEPTH: return needs(1) ? give(world.depth(pop().i)) : 1;
+    case STVM_SYS_SET_TURBINE:
+    case STVM_SYS_SET_PUMP: {
       if (!needs(2)) return 1;
       const bool on = pop().i != 0;
       const int32_t which = pop().i;
-      return world.setTurbine(which, on), 0;
+      return number == STVM_SYS_SET_PUMP ? world.setPump(which, on) : world.setTurbine(which, on), 0;
     }
     case STVM_SYS_PUBLISH_REAL:
     case STVM_SYS_PUBLISH_BOOL: {

@@ -116,7 +116,20 @@ std::string controllerDesk(Engine& engine, const std::string& action, const std:
       } else if (std::holds_alternative<GateSpec>(*thing)) {
         std::snprintf(value, sizeof value, "%.0f%% open", double(s.open) * 100);
         out.devices.push_back({"gate", part.part, part.construct, "Gate #" + named(part), value, "SET_GATE(" + number + ", 0.5);"});
-      } else if (std::holds_alternative<LampSpec>(*thing) || std::holds_alternative<PlumbingSpec>(*thing)) {
+      } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
+        out.powerUsedWatts += double(s.watts);
+        using Is = PlumbingSpec::Is;
+        if (p->is == Is::Pump) {
+          std::snprintf(value, sizeof value, "%s · %.1f l/s", s.on ? "ON" : "OFF", double(s.flow) * 1000);
+          out.devices.push_back({"pump", part.part, part.construct, "Pump #" + named(part), value, "SET_PUMP(" + number + ", TRUE);"});
+        } else if (p->is == Is::Tank) {
+          std::snprintf(value, sizeof value, "%.0f%% full", double(s.level) * 100);
+          out.devices.push_back({"tank", part.part, part.construct, "Tank #" + named(part), value, "level := TANK_LEVEL(" + number + ");"});
+        } else if (p->is == Is::Float) {
+          std::snprintf(value, sizeof value, "%.2f m deep", double(s.level));
+          out.devices.push_back({"float", part.part, part.construct, "Float #" + named(part), value, "depth := WATER_DEPTH(" + number + ");"});
+        }
+      } else if (std::holds_alternative<LampSpec>(*thing)) {
         out.powerUsedWatts += double(s.watts);
       }
       // From a server it comes a moment later: they ask again.
