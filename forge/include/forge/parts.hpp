@@ -120,6 +120,11 @@ struct PartDef {
   std::optional<Load> load;
   std::optional<Motor> motor;
   std::optional<Transformer> transformer;
+  /// Of a generator: its volts, and the most it makes, W.
+  struct Engine {
+    float volts = 0, maxWatts = 0;
+  };
+  std::optional<Engine> engine;
   bool pole = false;
   /// Runs programs.
   bool controller = false, screen = false;
@@ -128,7 +133,8 @@ struct PartDef {
   /// Drills straight down for a look at the rock.
   bool drill = false;
   /// Of an oil well: what makes it, what is put on it, and what shuts it in time.
-  enum class Oil : uint8_t { No, Rig, Head, Preventer };
+  /// And what the oil goes through and is burnt in.
+  enum class Oil : uint8_t { No, Rig, Head, Preventer, Separator, Generator };
   Oil oil = Oil::No;
   /// Where the wires are tied, by side: m from the origin of its model. A cable
   /// from here is no longer than `reach`.
@@ -137,6 +143,12 @@ struct PartDef {
 
   /// The middle of its bounds at ground level, from the middle of its first
   /// cell, in cells: where its model has its origin.
+  /// A pipe can end on it.
+  bool pipes() const {
+    for (const Port& p : ports)
+      if (p.kind == Carries::Water) return true;
+    return false;
+  }
   Vec3 origin() const {
     return {float(bounds.lo[0] + bounds.hi[0]) / 2, float(bounds.lo[1] + footing.value_or(0)) - 0.5f, float(bounds.lo[2] + bounds.hi[2]) / 2};
   }

@@ -97,7 +97,7 @@ struct Saved {
       bool running = true;
       float open = 0, set = 0, head = 0;
       bool oneWay = false;
-      std::optional<double> drilled{};
+      std::optional<double> drilled{}, oil{};
       struct Does {
         std::string name;
         Controller::Kept program;
@@ -396,6 +396,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       one.machine = id(part.machine), one.running = s.on, one.open = s.open, one.set = s.set;
       if (const Plumbing* p = registry.try_get<Plumbing>(part.machine)) one.head = p->spec.head, one.oneWay = p->spec.oneWay;
       if (const Drill* d = registry.try_get<Drill>(part.machine)) one.drilled = d->depth;
+      if (const OilIn* has = registry.try_get<OilIn>(part.machine)) one.oil = has->held;
       if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
       if (const Touchscreen* t = registry.try_get<Touchscreen>(part.machine)) {
         auto& kept = one.screen.emplace();
@@ -410,6 +411,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   out.turning.emplace(), out.motors.emplace(), out.warm.emplace();
   for (const entt::entity e : machines) {
     if (const Turbine* t = registry.try_get<Turbine>(e)) out.turning->push_back({id(e), t->ran, t->gate, t->hertz, t->fault});
+    if (const Generator* g = registry.try_get<Generator>(e)) out.turning->push_back({id(e), g->ran, g->gate, g->hertz, g->fault});
     if (const Motor* m = registry.try_get<Motor>(e)) out.motors->push_back({id(e), m->speed, m->ready});
   }
   for (const entt::entity e : cables)
@@ -518,7 +520,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
           made->parts.contains(one.is.part))
         return "world.json: a part cannot stand where it does";
-      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), true});
+      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), one.oil && *one.oil > 0 ? std::min(*one.oil, 1e6) : 0, true});
       const entt::entity machine = made->parts.at(one.is.part).machine;
       good &= (machine != entt::null) == bool(one.machine);
       Controller* c = machine == entt::null ? nullptr : registry.try_get<Controller>(machine);
@@ -543,9 +545,12 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   }
   const auto part = [](double v) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0; };
   if (in.turning)
-    for (const auto& s : *in.turning)
+    for (const auto& s : *in.turning) {
       if (Turbine* t = find<Turbine>(s.id); t && std::isfinite(s.ran) && std::isfinite(s.hertz) && std::isfinite(s.fault))
         t->ran = s.ran, t->gate = part(s.gate), t->hertz = std::clamp(s.hertz, 0.0, 100.0), t->fault = s.fault;
+      else if (Generator* g = find<Generator>(s.id); g && std::isfinite(s.ran) && std::isfinite(s.hertz) && std::isfinite(s.fault))
+        g->ran = std::clamp(s.ran, 0.0, Generator::kRunUp), g->gate = part(s.gate), g->hertz = std::clamp(s.hertz, 0.0, 100.0), g->fault = s.fault;
+    }
   if (in.motors)
     for (const auto& s : *in.motors)
       if (Motor* m = find<Motor>(s.id)) m->speed = part(s.speed), m->ready = s.ready;

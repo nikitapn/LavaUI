@@ -26,7 +26,7 @@ struct Path {
 };
 struct Binding {
   std::optional<Nothing> powerMadeKw, powerUsedKw, gridHz;
-  std::optional<Of> turbineHead, turbineFlow, gateOpen, core, wellPressure, wellFlow, mudWeight;
+  std::optional<Of> turbineHead, turbineFlow, gateOpen, core, wellPressure, wellFlow, mudWeight, partPower;
   std::optional<Path> plcSignal;
 };
 struct SetGate {
@@ -97,6 +97,7 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
       else if (b->wellPressure) to.reads = Reads::Pressure, to.shows = ref(b->wellPressure->part);
       else if (b->wellFlow) to.reads = Reads::Litres, to.shows = ref(b->wellFlow->part);
       else if (b->mudWeight) to.reads = Reads::Mud, to.shows = ref(b->mudWeight->part);
+      else if (b->partPower) to.reads = Reads::Power, to.shows = ref(b->partPower->part);
       else if (b->plcSignal) to.reads = Reads::Signal, to.path = b->plcSignal->path;
     }
     if (const auto& a = w.action) {
@@ -135,6 +136,7 @@ std::string ScreenLayout::written() const {
       case Reads::Pressure: b.wellPressure = {shows}; break;
       case Reads::Litres: b.wellFlow = {shows}; break;
       case Reads::Mud: b.mudWeight = {shows}; break;
+      case Reads::Power: b.partPower = {shows}; break;
     }
     if (w.reads != Reads::Nothing) to.binding = std::move(b);
     screenfile::Action a;
@@ -160,7 +162,7 @@ std::string ScreenLayout::written() const {
 bool ScreenLayout::sound() const {
   return title.size() <= kLongest && widgets.size() <= kMost && std::ranges::all_of(widgets, [](const Widget& w) {
     const auto real = [](std::initializer_list<float> all) { return std::ranges::all_of(all, [](float v) { return std::isfinite(v); }); };
-    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Mud && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
+    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Power && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
            std::max({w.id.size(), w.title.size(), w.path.size(), w.unit.size()}) <= kLongest;
   });
 }
@@ -265,6 +267,19 @@ ScreenLayout ScreenLayout::wellhead(PartRef head) {
   return out;
 }
 
+ScreenLayout ScreenLayout::generator(PartRef generator) {
+  using Is = Widget::Is;
+  using Reads = Widget::Reads;
+  using Does = Widget::Does;
+  ScreenLayout out{"GENERATOR #" + named(generator), {edit()}};
+  auto& w = out.widgets;
+  w.push_back({.id = "power", .is = Is::Gauge, .x = 16, .y = 60, .w = 234, .h = 100, .title = "MAKES", .reads = Reads::Power, .shows = generator, .hi = 50, .unit = "kW", .color = rgb(0x36D37C)});
+  w.push_back({.id = "hertz", .is = Is::Gauge, .x = 262, .y = 60, .w = 234, .h = 100, .title = "FREQUENCY", .reads = Reads::Hertz, .lo = 45, .hi = 55, .unit = "Hz", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "fuel", .is = Is::Gauge, .x = 16, .y = 172, .w = 480, .h = 100, .title = "OIL IN ITS OWN TANK", .reads = Reads::Head, .shows = generator, .hi = 20, .unit = "l", .color = rgb(0xE8A438)});
+  w.push_back({.id = "btn-run", .is = Is::Button, .x = 16, .y = 288, .w = 480, .h = 80, .title = "GENERATOR ON / OFF", .does = Does::Toggle, .works = generator, .color = rgb(0x2E8B57)});
+  return out;
+}
+
 // MARK: In the world
 
 /// The one pressed last first, so that of two for the same thing the last press
@@ -297,7 +312,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       if (registry.any_of<Drill>(c.a)) drilled.insert(c.b);
       if (registry.any_of<Drill>(c.b)) drilled.insert(c.a);
       for (const auto& [screen, other] : {std::pair{c.a, c.b}, {c.b, c.a}})
-        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
+        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
     }
   /// The nearest ones, in the order of their numbers.
   const auto coresFor = [&](const Machine& of, WorldId where) {
@@ -319,12 +334,12 @@ void Simulation::World::readScreens(const Signals& signals) {
     bool fresh = false;
     if (const auto tied = wells.find(e); !screen.own && tied != wells.end() && find(tied->second)) {
       const Machine& m = registry.get<Machine>(find(tied->second)->machine);
-      const bool rig = registry.get<Plumbing>(find(tied->second)->machine).spec.is == PlumbingSpec::Is::Rig;
+      const PlumbingSpec::Is what = registry.get<Plumbing>(find(tied->second)->machine).spec.is;
       PartRef preventer;
       double near = 15;
       for (const auto [p, plumbing, machine, is] : registry.view<Plumbing, Machine, On>().each())
         if (plumbing.spec.is == PlumbingSpec::Is::Preventer && is.on == in.id && length(machine.at - m.at) < near) near = length(machine.at - m.at), preventer = machine.part;
-      ScreenLayout wanted = rig ? ScreenLayout::rig(tied->second, preventer) : ScreenLayout::wellhead(tied->second);
+      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer) : ScreenLayout::wellhead(tied->second);
       if (screen.layout != wanted) screen.layout = std::move(wanted), fresh = true;
       // Whatever it shows after that is another.
       screen.gate = tied->second, screen.turbine = tied->second;
@@ -359,8 +374,9 @@ void Simulation::World::readScreens(const Signals& signals) {
         case Reads::Pressure:
         case Reads::Litres:
         case Reads::Mud:
+        case Reads::Power:
           if (!shows) r.is = Reading::Is::Nothing;
-          else r.value = w.reads == Reads::Pressure ? shows->state.pressure : w.reads == Reads::Litres ? shows->state.flow * 1000 : 1 + shows->state.open;
+          else r.value = w.reads == Reads::Pressure ? shows->state.pressure : w.reads == Reads::Litres ? shows->state.flow * 1000 : w.reads == Reads::Power ? shows->state.watts / 1000 : 1 + shows->state.open;
           break;
         case Reads::Core:
           if (const Drill* d = part && part->machine != entt::null ? registry.try_get<Drill>(part->machine) : nullptr) {
@@ -419,7 +435,7 @@ Outcome Simulation::World::press(const Press& how) {
       return set(id(works), std::clamp(w->value + (w->does == Does::Step ? registry.get<Machine>(works).state.set : 0), 0.0f, 1.0f));
     case Does::Toggle:
     case Does::Pump: {
-      if (works == entt::null || !(w->does == Does::Pump ? registry.all_of<Motor>(works) || (registry.all_of<Plumbing>(works) && registry.get<Plumbing>(works).spec.is == PlumbingSpec::Is::Preventer) : registry.all_of<Turbine>(works))) return Outcome::NoSuchThing;
+      if (works == entt::null || !(w->does == Does::Pump ? registry.all_of<Motor>(works) || (registry.all_of<Plumbing>(works) && registry.get<Plumbing>(works).spec.is == PlumbingSpec::Is::Preventer) : registry.any_of<Turbine, Generator>(works))) return Outcome::NoSuchThing;
       bool& on = registry.get<Machine>(works).state.on;
       on = !on, this->on(works).pipesChanged = true;
       return Outcome::Done;

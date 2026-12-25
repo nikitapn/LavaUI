@@ -40,6 +40,9 @@ public enum ProceduralPartMeshes {
         case "drill.core":      return makeCoreDrill(cs: cs)
         case "well.head":       return makeWellhead(cs: cs)
         case "well.preventer":  return makePreventer(cs: cs)
+        case "oil.separator":   return makeSeparator(cs: cs)
+        case "pipe.tank.large": return makeTankLarge(cs: cs)
+        case "power.generator": return makeGenerator(cs: cs)
         case "logic.float":     return makeFloat(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
@@ -559,7 +562,7 @@ public enum ProceduralPartMeshes {
     /// Valves one on the other over the hole, and an arm to each side.
     private static func makeWellhead(cs: Float) -> MeshData {
         var b = Builder()
-        let m: Float = 4.5
+        let m: Float = 5
         func tube(_ from: Vec3, _ to: Vec3, _ a: Float, _ sides: Int = 20) {
             b.addCylinder(from: from * cs, to: to * cs, radiusA: a * cs, sides: sides)
         }
@@ -568,10 +571,10 @@ public enum ProceduralPartMeshes {
         }
         b.addBox(min: Vec3(m - 1.7, 5.5, m - 1.5) * cs, max: Vec3(m + 1.7, 8, m + 1.5) * cs)
         for way: Float in [-1, 1] {
-            tube(Vec3(m + way * 1.6, 6.8, m), Vec3(m + way * 4, 6.8, m), 0.75)
-            tube(Vec3(m + way * 3.9, 6.8, m), Vec3(m + way * 4.4, 6.8, m), 1.2)
+            tube(Vec3(m + way * 1.6, 7, m), Vec3(m + way * 5.4, 7, m), 0.5)
+            tube(Vec3(m + way * 5.35, 7, m), Vec3(m + way * 5.5, 7, m), 0.55)
         }
-        for (height, out, wide) in [(6.8, 3, 1.7), (10.6, 2, 1.2)] as [(Float, Float, Float)] {
+        for (height, out, wide) in [(7, 3, 1.7), (10.6, 2, 1.2)] as [(Float, Float, Float)] {
             let middle = Vec3(m, height, m + out)
             tube(Vec3(m, height, m), middle, 0.28, 10)
             func at(_ i: Int) -> Vec3 { middle + Vec3(cos(Float(i) * .pi / 8), sin(Float(i) * .pi / 8), 0) * wide }
@@ -598,6 +601,62 @@ public enum ProceduralPartMeshes {
         tube(Vec3(0.8, 7, 1.6), Vec3(6.05, 7, 1.6), 0.16, nil, 8)
         tube(Vec3(3.5, 4.5, 4.4), Vec3(3.5, 7.4, 5.2), 0.16, nil, 8)
         return b.finish()
+    }
+
+    /// Shapes that are all tubes and boxes, given in cells.
+    private struct Shape {
+        var b = Builder()
+        let cs: Float
+        mutating func tube(_ ax: Float, _ ay: Float, _ az: Float, _ bx: Float, _ by: Float, _ bz: Float, _ wide: Float, _ there: Float? = nil, _ sides: Int = 20) {
+            b.addCylinder(from: Vec3(ax, ay, az) * cs, to: Vec3(bx, by, bz) * cs, radiusA: wide * cs, radiusB: (there ?? wide) * cs, sides: sides)
+        }
+        mutating func box(_ ax: Float, _ ay: Float, _ az: Float, _ bx: Float, _ by: Float, _ bz: Float) {
+            b.addBox(min: Vec3(ax, ay, az) * cs, max: Vec3(bx, by, bz) * cs)
+        }
+    }
+
+    private static func makeSeparator(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        s.box(-0.4, 0, -0.4, 17.5, 1.1, 6.4)
+        s.box(3.8, 1.1, 1, 5.2, 3.6, 5)
+        s.box(12.8, 1.1, 1, 14.2, 3.6, 5)
+        s.tube(3, 5, 3, 15, 5, 3, 2.5, nil, 32)
+        s.tube(1.9, 5, 3, 3, 5, 3, 1.5, 2.5, 32)
+        s.tube(15, 5, 3, 16.1, 5, 3, 2.5, 1.5, 32)
+        s.tube(-0.5, 5, 3, 2, 5, 3, 0.38)
+        s.tube(14, 2, 3, 19.5, 2, 3, 0.38)
+        s.tube(5, 7, 3, 5, 8.4, 3, 0.8)
+        s.tube(5, 8.4, 3, 5, 40, 3, 0.36)
+        s.tube(5, 40, 3, 5, 41, 3, 0.4, 0.75)
+        return s.b.finish()
+    }
+
+    private static func makeTankLarge(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        s.tube(9.5, -0.5, 9.5, 9.5, 0.1, 9.5, 9.8, nil, 48)
+        s.tube(9.5, 0.1, 9.5, 9.5, 17.5, 9.5, 9.4, nil, 48)
+        s.tube(9.5, 17.5, 9.5, 9.5, 19.2, 9.5, 9.4, 0.9, 48)
+        for y: Float in [5.8, 11.6, 17.3] { s.tube(9.5, y, 9.5, 9.5, y + 0.25, 9.5, 9.52, nil, 48) }
+        s.tube(9, 1, 2, 9, 1, -0.5, 0.38)
+        s.tube(9, 1, 17, 9, 1, 19.5, 0.38)
+        s.tube(2, 1, 9, -0.5, 1, 9, 0.38)
+        s.tube(17, 1, 9, 19.5, 1, 9, 0.38)
+        return s.b.finish()
+    }
+
+    private static func makeGenerator(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        s.box(-0.3, 0.1, 0.2, 17.3, 1.2, 6.8)
+        s.tube(1.8, 4, 3.5, 6.4, 4, 3.5, 2.3, nil, 28)
+        s.box(2.6, 1.2, 1.8, 6, 2.4, 5.2)
+        s.box(7, 1.2, 1.9, 14, 6, 5.1)
+        s.box(7.3, 6, 2.5, 13.7, 7, 4.5)
+        s.box(15, 1.2, 0.7, 16.2, 7.6, 6.3)
+        s.box(2.8, 6.1, 2.4, 5.8, 8.6, 4.6)
+        s.tube(10, 7, 3.5, 10, 9.6, 3.5, 0.75)
+        s.tube(10, 9.6, 3.5, 10, 10.4, 3.5, 0.38)
+        s.tube(-0.5, 2, 3, 2.2, 2, 3, 0.38)
+        return s.b.finish()
     }
 
     /// A rod with a ring that swims on it.

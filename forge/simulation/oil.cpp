@@ -18,7 +18,7 @@ Bore::Out Bore::run(OilField* field, const Top& top, double seconds) {
   if (top.pumps) mud += std::clamp(std::clamp(top.mud, kLight, kHeavy) - mud, -kMixes * seconds, kMixes * seconds);
   if (!field || !field->any() || !open()) return oil = 0, Out{};
   Out out;
-  if (top.lets && top.open > 0 && oil < 1) {
+  if (top.lets && top.open > 0 && top.most > 0 && oil < 1) {
     const double goes = std::min(1 - oil, seconds / kClears);
     oil += goes, out.flow += goes * kHolds / seconds;
   }
@@ -30,11 +30,13 @@ Bore::Out Bore::run(OilField* field, const Top& top, double seconds) {
     return out;
   }
   out.pressure = over * (1 - top.open);
-  if (top.open <= 0) {
+  if (top.open <= 0 || top.most <= 0) {
+    out.pressure = over;
     if (top.pumps) oil = std::max(oil - seconds / kRound, 0.0);
     return out;
   }
-  const double amount = std::min(kEase * harm * over * top.open * seconds, field->oil);
+  const double freely = kEase * harm * over * top.open * seconds, amount = std::min({freely, field->oil, top.most});
+  if (freely > 0) out.pressure = over * (1 - top.open * amount / freely);
   field->take(amount);
   out.flow += amount / seconds;
   // Oil is lighter than the mud it pushes out, so the more there is the

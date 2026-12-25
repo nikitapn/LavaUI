@@ -147,6 +147,36 @@ struct Hole {
   DVec3 at;
   Well is;
 };
+/// What a tank or a generator has of oil, and can have, m3.
+struct OilIn {
+  double held = 0, holds = 0;
+};
+/// Burns oil. Its governor, and what its breaker remembers, are as a
+/// turbine's.
+struct Generator {
+  static constexpr double kHolds = 0.02, kRunUp = 3;
+  float volts = 0, maxWatts = 0;
+  double ran = 0, gate = 0, hertz = 0, fault = 0;
+};
+enum class Fluid : uint8_t { Any, Water, Raw, Oil, Mixed };
+/// A part with pipes, as it stands or is to.
+struct Laid {
+  const PartDef* def;
+  Piece piece;
+  entt::entity machine = entt::null;
+};
+struct OilLines {
+  /// From wells to separators, each with the line its oil goes to.
+  struct Raw {
+    std::vector<entt::entity> heads;
+    std::vector<std::pair<entt::entity, size_t>> separators;
+  };
+  struct Oil {
+    std::vector<entt::entity> tanks, generators;
+  };
+  std::vector<Raw> raw;
+  std::vector<Oil> oil;
+};
 /// What turns a pump, or a drill.
 struct Motor {
   PartDef::Motor spec;
@@ -252,6 +282,9 @@ struct Construct {
     bool stale = false;
   };
   std::map<Cell, Chunk> chunks;
+  /// Goes up with every part and every valve, and the oil's lines are of one.
+  uint64_t version = 1, linesOf = 0;
+  std::optional<OilLines> lines;
 };
 
 /// The machine a part is has the id and the state it had in a save.
@@ -262,6 +295,8 @@ struct Was {
   std::optional<bool> oneWay{};
   /// How far down a drill was, m.
   double drilled = 0;
+  /// In a tank or a generator, m3.
+  double oil = 0;
   /// From a file, not built just now.
   bool saved = false;
 };
@@ -488,6 +523,17 @@ struct Simulation::World {
   entt::entity wellAt(WorldId on, DVec3 place, double within) const;
   EntityId well(Land& in, DVec3 at, const Well& is, EntityId as = {});
   void runWells(double seconds);
+  bool oily(const Construct& in) const;
+  std::vector<Laid> laid(const Construct& in) const;
+  std::vector<Fluid> fluids(std::span<const Laid> parts, int* mixed = nullptr) const;
+  const OilLines& oilLines(Construct& in);
+  void openLines(double seconds);
+  void fillTanks(double seconds);
+  double holds(entt::entity e) const;
+  /// Of this step: what each wellhead may let out, what it did, m3, and the
+  /// constructs with oil in them.
+  std::map<entt::entity, double> takes, flows;
+  std::vector<uint32_t> oilOf;
   std::vector<OilSpot> prospect(WorldId on, DVec3 round);
   const Geology& geology(Land& in);
   /// Where ore and oil are goes by this. Guests are never told.

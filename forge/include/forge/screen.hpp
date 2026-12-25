@@ -24,8 +24,9 @@ struct ScreenLayout {
     /// Of the world: what is made and used, kW. Of `part`: how far the water
     /// falls, m, what goes through, m3/s, and how far it is open, in hundredths.
     /// Of a well its pressure, bar, what comes up, l/s, and its mud, kg/l.
+    /// Or what a machine makes or draws, kW.
     /// Or what is sent on `path`, as a program names it.
-    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz, Core, Pressure, Litres, Mud };
+    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz, Core, Pressure, Litres, Mud, Power };
     /// Opens `part` by `value`, or by so much more, turns it on or off, sends
     /// on a channel, or has the screen itself changed, which is for the app.
     enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit, Pump };
@@ -69,6 +70,7 @@ struct ScreenLayout {
   /// wellhead.
   static ScreenLayout rig(PartRef rig, PartRef preventer);
   static ScreenLayout wellhead(PartRef head);
+  static ScreenLayout generator(PartRef generator);
 
   /// As the editor keeps it (Sources/LavaForgeCore/HMILayout.swift).
   static std::optional<ScreenLayout> read(std::string_view json);

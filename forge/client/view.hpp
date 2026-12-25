@@ -306,6 +306,13 @@ class View {
     WorldId on = 0;
   };
   std::map<EntityId, WellLook> wells_;
+  /// Of this picture, for what they light up.
+  struct Flare {
+    DVec3 at;
+    WorldId on;
+    float high;
+  };
+  std::vector<Flare> flares_;
   /// Oil that nobody holds back.
   void gush(const WellLook& well, float flow, double now, DVec3 eye, std::vector<LFInstance>& into) const;
   /// Of these parts, once.

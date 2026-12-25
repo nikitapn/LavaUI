@@ -178,8 +178,10 @@ enum class Outcome : uint8_t {
   CableTooLong,
   /// It has too little of it to work.
   NoPower,
+  /// One line of pipes is for one of water, oil and what comes from a well.
+  WrongPipe,
 };
-constexpr Outcome kLastOutcome = Outcome::NoPower;
+constexpr Outcome kLastOutcome = Outcome::WrongPipe;
 
 struct Result {
   EntityId player;
@@ -256,6 +258,8 @@ struct MachineState {
   /// its wellhead. How far those are open is how heavy the mud is, from 1 to 2
   /// kg/l, and the choke. What a wellhead has given so far, m3, is its head,
   /// and a well pours out oil when it is on. A preventer is shut when it is off.
+  /// A separator burns gas while it is on, and what a generator has left, l, is
+  /// its head.
   float pressure = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
 };

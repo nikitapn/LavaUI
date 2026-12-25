@@ -256,18 +256,18 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
       // Valves one on the other over the hole, and an arm to each side.
       {"well.head",
        [](Builder& b, const PartDef&) {
-         constexpr float kM = 4.5f;
+         constexpr float kM = 5;
          const auto up = [&](float lo, float hi, float wide) { b.tube({kM, lo, kM}, {kM, hi, kM}, wide, {}, 24); };
          up(0, 2.5f, 4.6f), up(2.5f, 3, 2.9f), up(2.6f, 5, 1.3f), up(5, 5.5f, 1.9f);
          b.box({kM - 1.7f, 5.5f, kM - 1.5f}, {kM + 1.7f, 8, kM + 1.5f});
          up(8, 8.5f, 1.9f), up(8.5f, 9.4f, 1.1f), up(9.4f, 12, 0.8f), up(12, 12.4f, 1.3f), up(12.4f, 13.4f, 0.9f);
          for (const float way : {-1.0f, 1.0f}) {
-           b.tube({kM + way * 1.6f, 6.8f, kM}, {kM + way * 4, 6.8f, kM}, 0.75f, {}, 18), b.tube({kM + way * 3.9f, 6.8f, kM}, {kM + way * 4.4f, 6.8f, kM}, 1.2f, {}, 18);
+           b.tube({kM + way * 1.6f, 7, kM}, {kM + way * 4.2f, 7, kM}, 0.6f, {}, 18), b.tube({kM + way * 4.2f, 7, kM}, {kM + way * 5.5f, 7, kM}, Builder::kPipe, {}, 16), b.flange({kM + way * 5.5f, 7, kM}, {way, 0, 0}), b.tube({kM + way * 4, 7, kM}, {kM + way * 4.3f, 7, kM}, 1, {}, 18);
          }
        }},
       {"well.head.wheel",
        [](Builder& b, const PartDef&) {
-         constexpr float kM = 4.5f;
+         constexpr float kM = 5;
          const auto wheel = [&](Vec3 middle, float wide, bool front) {
            const auto at = [&](float turn, float far) {
              const float c = std::cos(turn) * far, s = std::sin(turn) * far;
@@ -276,8 +276,68 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
            for (int i = 0; i < 16; ++i) b.tube(at(float(i) * 0.3927f, wide), at(float(i + 1) * 0.3927f, wide), 0.16f, {}, 8);
            for (int i = 0; i < 4; ++i) b.tube(middle, at(float(i) * 1.5708f, wide), 0.12f, {}, 6);
          };
-         b.tube({kM, 6.8f, kM + 1.4f}, {kM, 6.8f, kM + 3}, 0.3f, {}, 10), wheel({kM, 6.8f, kM + 3}, 1.7f, true);
+         b.tube({kM, 7.0f, kM + 1.4f}, {kM, 7.0f, kM + 3}, 0.3f, {}, 10), wheel({kM, 7.0f, kM + 3}, 1.7f, true);
          b.tube({kM, 10.6f, kM + 0.7f}, {kM, 10.6f, kM + 2}, 0.25f, {}, 10), wheel({kM, 10.6f, kM + 2}, 1.2f, true);
+       }},
+      // A drum on two feet: what comes from the well in at one end, oil out low at
+      // the other, and the gas up a pipe to be burnt.
+      {"oil.separator",
+       [](Builder& b, const PartDef&) {
+         constexpr float kY = 5, kZ = 3;
+         b.box({-0.4f, 0, -0.4f}, {17.5f, 1.1f, 6.4f});
+         for (const float x : {4.5f, 13.5f}) b.box({x - 0.7f, 1.1f, 1}, {x + 0.7f, 3.6f, 5});
+         b.tube({3, kY, kZ}, {15, kY, kZ}, 2.5f, {}, 32), b.tube({1.9f, kY, kZ}, {3, kY, kZ}, 1.5f, 2.5f, 32), b.tube({15, kY, kZ}, {16.1f, kY, kZ}, 2.5f, 1.5f, 32);
+         for (const float x : {3.4f, 9.0f, 14.6f}) b.tube({x - 0.15f, kY, kZ}, {x + 0.15f, kY, kZ}, 2.62f, {}, 32);
+         b.pipe({-0.5f, kY, kZ}, {2, kY, kZ}, true, false);
+         b.pipe({14, 3, kZ}, {14, 2, kZ}, false, false), b.pipe({14, 2, kZ}, {19.5f, 2, kZ}, false, true);
+         b.tube({5, 7, kZ}, {5, 8.4f, kZ}, 0.8f, {}, 18), b.tube({5, 8.4f, kZ}, {5, 40, kZ}, 0.36f, {}, 14), b.tube({5, 40, kZ}, {5, 41, kZ}, 0.4f, 0.75f, 16);
+         for (const float y : {18, 29}) b.tube({5, y, kZ}, {5, y + 0.3f, kZ}, 0.6f, {}, 14);
+         b.tube({10.5f, 7.4f, kZ}, {10.5f, 9, kZ}, 0.3f, {}, 10), b.tube({10.5f, 9.2f, kZ - 0.25f}, {10.5f, 9.2f, kZ + 0.25f}, 0.75f, {}, 18);
+       }},
+      {"pipe.tank.large",
+       [](Builder& b, const PartDef&) {
+         constexpr float kM = 9.5f, kWide = 9.4f, kTop = 17.5f;
+         b.tube({kM, -0.5f, kM}, {kM, 0.1f, kM}, kWide + 0.4f, {}, 56), b.tube({kM, 0.1f, kM}, {kM, kTop, kM}, kWide, {}, 56);
+         b.tube({kM, kTop, kM}, {kM, kTop + 1.7f, kM}, kWide, 0.9f, 56), b.tube({kM, kTop + 1.6f, kM}, {kM, kTop + 2, kM}, 0.9f, {}, 20);
+         for (const float y : {5.8f, 11.6f, 17.3f}) b.tube({kM, y, kM}, {kM, y + 0.25f, kM}, kWide + 0.12f, {}, 56);
+         // Where pipes go on, at the middle of cells.
+         b.pipe({9, 1, 2}, {9, 1, -0.5f}, false, true), b.pipe({9, 1, 17}, {9, 1, 19.5f}, false, true);
+         b.pipe({2, 1, 9}, {-0.5f, 1, 9}, false, true), b.pipe({17, 1, 9}, {19.5f, 1, 9}, false, true);
+         // A ladder up its side.
+         for (const float x : {12.4f, 14.0f}) b.tube({x, -0.3f, 0.75f}, {x, kTop + 0.8f, 0.75f}, 0.12f, {}, 6);
+         for (float y = 0.8f; y < kTop; y += 1.2f) b.tube({12.4f, y, 0.75f}, {14, y, 0.75f}, 0.09f, {}, 6);
+       }},
+      // An engine and what it turns on one frame, with the cooler at the end.
+      {"power.generator",
+       [](Builder& b, const PartDef&) {
+         b.tube({2.2f, 4, 3.5f}, {6.4f, 4, 3.5f}, 2.3f, {}, 28), b.tube({1.8f, 4, 3.5f}, {2.2f, 4, 3.5f}, 1.7f, 2.3f, 28), b.box({2.6f, 1.2f, 1.8f}, {6, 2.4f, 5.2f});
+         b.box({7, 1.2f, 1.9f}, {14, 5.8f, 5.1f});
+         b.box({2.8f, 6.1f, 2.4f}, {5.8f, 8.6f, 4.6f});
+       }},
+      {"power.generator.frame",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.3f, 0.1f, 0.2f}, {17.3f, 1.2f, 6.8f});
+         for (int i = 0; i < 4; ++i) {
+           const float x = 8.1f + 1.6f * float(i);
+           b.box({x - 0.65f, 5.8f, 2.5f}, {x + 0.65f, 6.7f, 4.5f});
+           b.tube({x, 5.2f, 5}, {x, 5.2f, 5.7f}, 0.35f, {}, 12);
+         }
+         b.tube({7.6f, 5.2f, 5.7f}, {13.4f, 5.2f, 5.7f}, 0.32f, {}, 12), b.tube({12.9f, 5.2f, 5.7f}, {12.9f, 8.2f, 5.7f}, 0.32f, {}, 12);
+         b.tube({12.9f, 8.2f, 5.7f}, {12.9f, 9.8f, 5.7f}, 0.7f, {}, 18), b.tube({12.9f, 9.8f, 5.7f}, {12.9f, 10.6f, 5.7f}, 0.32f, {}, 12);
+         b.tube({8, 3, 5.1f}, {8, 3, 5.6f}, 0.55f, {}, 16), b.tube({9.6f, 3, 5.1f}, {9.6f, 3, 5.6f}, 0.55f, {}, 16), b.tube({6.3f, 4, 3.5f}, {7, 4, 3.5f}, 1.2f, {}, 20);
+         b.box({15, 1.2f, 0.7f}, {16.2f, 7.6f, 1.2f}), b.box({15, 1.2f, 5.8f}, {16.2f, 7.6f, 6.3f}), b.box({15, 7, 0.7f}, {16.2f, 7.6f, 6.3f}), b.box({15, 1.2f, 0.7f}, {16.2f, 1.8f, 6.3f}), b.box({15, 1.8f, 1.2f}, {15.2f, 7, 5.8f});
+         b.tube({14, 5.4f, 3.5f}, {15.1f, 5.4f, 3.5f}, 0.35f, {}, 12);
+         b.box({3.1f, 6.7f, 4.6f}, {5.5f, 8.1f, 4.72f});
+         b.pipe({-0.5f, 2, 3}, {2.2f, 2, 3}, true, false);
+       }},
+      // Round its own axle, which is along X.
+      {"power.generator.fan",
+       [](Builder& b, const PartDef&) {
+         b.tube({-0.3f, 0, 0}, {0.35f, 0, 0}, 0.5f, {}, 16);
+         for (int i = 0; i < 6; ++i) {
+           const float a = float(i) * 1.0472f, c = std::cos(a), s = std::sin(a);
+           b.tube({-0.1f, c * 0.4f, s * 0.4f}, {0.1f, c * 2.2f, s * 2.2f}, 0.2f, 0.42f, 8);
+         }
        }},
       // Bottles that hold the pressure to shut it with, and the lever.
       {"well.preventer",
@@ -359,6 +419,9 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
       piece("drill.core.skid", Moves::No, {0.24f, 0.27f, 0.31f, 1}), piece("drill.core.rope", Moves::Rope, {0.12f, 0.12f, 0.13f, 1});
       piece("drill.core.head", Moves::Hoist, {0.95f, 0.75f, 0.12f, 1}), piece("drill.core.string", Moves::String, {0.55f, 0.57f, 0.6f, 1});
     }
+    if (def->oil == PartDef::Oil::Separator) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::Flame, {1, 0.42f, 0.08f, 1}, 0, 1, Vec3{5, 40.6f, 3} * kCell);
+    if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.frame"}}, .model = {}}, Moves::No, {0.1f, 0.11f, 0.125f, 1}, 0.5f, 0.45f);
+    if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.fan"}}, .model = {}}, Moves::Fan, {0.5f, 0.52f, 0.55f, 1}, 0.4f, 0.5f, Vec3{15.7f, 4.4f, 3.5f} * kCell);
     if (def->oil == PartDef::Oil::Head) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::No, {0.75f, 0.1f, 0.08f, 1}, 0.3f, 0.4f);
     if (def->oil == PartDef::Oil::Preventer) add({.procedural = {{"well.preventer.lever"}}, .model = {}}, Moves::Lever, {0.95f, 0.8f, 0.1f, 1}, 0.2f, 0.4f, Vec3{3.5f, 4.5f, 4.5f} * kCell);
     if (look.id == "logic.hmi") add({.procedural = {{"logic.hmi.screen"}}, .model = {}}, Moves::Screen, {0.05f, 0.07f, 0.09f, 1}, 0, 0.25f);

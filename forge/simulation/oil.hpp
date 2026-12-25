@@ -39,6 +39,7 @@ struct Bore {
     bool pumps = false;   ///< mud goes round, and is to weigh this much
     double mud = kLight;
     bool lets = false;    ///< lets the mud out, as a finished well does
+    double most = 1e9;    ///< there is room for so much where it goes, m3
   };
   struct Out {
     double flow = 0, oil = 0;  ///< all that comes up and the oil in it, m3/s

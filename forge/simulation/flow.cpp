@@ -210,7 +210,7 @@ void Simulation::World::electrify(double seconds) {
   for (const entt::entity e : machines) {
     MachineState& s = registry.get<Machine>(e).state;
     Motor* const turns = registry.try_get<Motor>(e);
-    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.all_of<Pole>(e)) continue;
+    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.any_of<Pole, Generator>(e)) continue;
     const int n = node[e] = place(volts(e, 0).value_or(0));
     if (Turbine* turbine = registry.try_get<Turbine>(e)) {
       const TurbineSpec& t = turbine->spec;
@@ -227,6 +227,13 @@ void Simulation::World::electrify(double seconds) {
       const bool runs = turbine->ran >= kRunUp - 1e-6 && (s.on || turbine->hertz > 0);
       source[e] = grid.addGenerator({.node = n, .volts = t.volts, .maxWatts = t.maxWatts, .availableWatts = runs ? watts : 0, .inertiaSeconds = 4});
       grid.resumeGenerator(source[e], turbine->gate);
+    } else if (Generator* g = registry.try_get<Generator>(e)) {
+      // It starts by its own battery, whatever the grid does.
+      const OilIn* fuel = registry.try_get<OilIn>(e);
+      const bool runs = s.on && fuel && fuel->held > 0;
+      g->ran = runs ? std::min(g->ran + seconds, Generator::kRunUp) : 0;
+      source[e] = grid.addGenerator({.node = n, .volts = g->volts, .maxWatts = g->maxWatts, .availableWatts = g->ran >= Generator::kRunUp - 1e-6 ? double(g->maxWatts) : 0, .inertiaSeconds = 2});
+      grid.resumeGenerator(source[e], g->gate);
     } else if (const Transformer* transformer = registry.try_get<Transformer>(e)) {
       const TransformerSpec& t = transformer->spec;
       grid.addTransformer(n, far[e] = place(t.high), t.high / t.low, t.ohms);
@@ -262,8 +269,11 @@ void Simulation::World::electrify(double seconds) {
     wire[e] = grid.addCable(a, b, c.metres, madeFor[size_t(whole(a))] > kHigh ? Grade::aluminumHv() : Grade::heavyCopper());
     grid.resumeCable(wire[e], c.heat);
   }
-  for (const auto& [e, g] : source)
-    if (const Turbine& t = registry.get<Turbine>(e); t.hertz > 0) grid.resumeIsland(node.at(e), t.hertz, t.fault);
+  for (const auto& [e, g] : source) {
+    const Turbine* t = registry.try_get<Turbine>(e);
+    const Generator* o = registry.try_get<Generator>(e);
+    if (const double hertz = t ? t->hertz : o->hertz; hertz > 0) grid.resumeIsland(node.at(e), hertz, t ? t->fault : o->fault);
+  }
 
   grid.step(seconds);
 
@@ -273,7 +283,10 @@ void Simulation::World::electrify(double seconds) {
     Motor* const turns = registry.try_get<Motor>(e);
     if (const Plumbing* p = registry.try_get<Plumbing>(e)) {
       const Water* water = on(e).water.get();
-      if (p->spec.is == PlumbingSpec::Is::Tank) m.state.level = water ? water->tank(pipeOf(m.part)) : 0;
+      if (p->spec.is == PlumbingSpec::Is::Tank) {
+        const OilIn* oil = registry.try_get<OilIn>(e);
+        m.state.level = oil && oil->held > 0 ? float(std::round(oil->held / oil->holds * 1e4) / 1e4) : water ? water->tank(pipeOf(m.part)) : 0;
+      }
       else if (p->spec.is == PlumbingSpec::Is::Pump || p->spec.is == PlumbingSpec::Is::Valve) m.state.flow = water ? water->turbine(pipeOf(m.part)).flow : 0;
       else if (p->spec.is == PlumbingSpec::Is::Float) {
         const auto wet = water ? water->at(p->spec.at) : std::nullopt;
@@ -281,7 +294,7 @@ void Simulation::World::electrify(double seconds) {
         m.state.level = float(wet ? std::round(std::max(wet->over, 0.0) * 100) / 100 : 0);
       }
     }
-    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.all_of<Pole>(e)) {
+    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.any_of<Pole, Generator>(e)) {
       if (m.state != m.told) next.machines.push_back({id(e), m.told = m.state});
       continue;
     }
@@ -299,6 +312,22 @@ void Simulation::World::electrify(double seconds) {
       }
       m.state.level = float(volts / t->spec.volts);
       m.state.watts = float(made.elecWatts);
+      m.state.hertz = hertz;
+      on(e).made += m.state.watts;
+    } else if (Generator* g = registry.try_get<Generator>(e)) {
+      /// J in a m3 of oil that become electricity, and W that it needs to turn.
+      constexpr double kGives = 36e9 * 0.35, kIdles = 3000;
+      const auto& made = grid.generator(source.at(e));
+      g->gate = made.gate, g->hertz = grid.nodeFrequency(n), g->fault = grid.nodeFaultSeconds(n);
+      if (made.tripped) g->ran = g->gate = g->hertz = g->fault = 0, m.state.on = false;
+      m.state.flow = 0;
+      if (g->ran > 0) {
+        OilIn& fuel = registry.get<OilIn>(e);
+        const double burns = std::min(fuel.held, (std::max(made.mechWatts, 0.0) + kIdles) / kGives * seconds);
+        fuel.held -= burns, m.state.flow = float(std::round(burns / seconds * 1e8) / 1e8);
+      }
+      m.state.level = float(volts / g->volts);
+      m.state.watts = float(std::round(made.mechWatts));
       m.state.hertz = hertz;
       on(e).made += m.state.watts;
     } else if (const Transformer* t = registry.try_get<Transformer>(e)) {

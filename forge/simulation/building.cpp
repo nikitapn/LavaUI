@@ -145,7 +145,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
     else if (def.floats) is = Is::Float;
     else if (def.drill) is = Is::Drill;
-    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : Is::Preventer;
+    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : Is::Preventer;
     if (is) {
       const DVec3 at = def.floats || def.drill || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
@@ -162,13 +162,20 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
       }
       // A cable may end on it, for a screen to know what to show.
       if (made && def.pole) registry.emplace<Pole>(directory.find(made), PoleSpec{at});
+      if (made && def.engine) registry.emplace<Generator>(directory.find(made), def.engine->volts, def.engine->maxWatts);
+      if (made && *is == Is::Separator) registry.get<Machine>(directory.find(made)).state.on = false;
+      if (made && was.oil > 0 && (*is == Is::Tank || *is == Is::Generator)) {
+        const auto* tank = std::get_if<PartDef::Tank>(&def.plumbing);
+        const double holds = tank ? double(tank->capacityM3) : Generator::kHolds;
+        registry.emplace<OilIn>(directory.find(made), std::min(was.oil, holds), holds);
+      }
       if (made && def.motor) registry.emplace<Motor>(directory.find(made), *def.motor, 0.0, was.saved && was.on);
       if (Machine* m = find<Machine>(made); m && *is == Is::Valve) m->state.open = m->state.set = std::clamp(was.set.value_or(1), 0.0f, 1.0f);
       // Mud a little heavier than water, and a choke that is shut.
       else if (m && (*is == Is::Rig || *is == Is::Wellhead)) m->state.open = m->state.set = std::clamp(was.set.value_or(*is == Is::Rig ? 0.1f : 0.0f), 0.0f, 1.0f);
     }
   }
-  land.pipesChanged |= !std::holds_alternative<std::monostate>(def.plumbing);
+  land.pipesChanged |= def.pipes(), ++in.version;
 
   Construct::Part part{std::move(piece), &def, {}, made ? directory.find(made) : entt::null};
   part.bounds = part.piece.on(def.bounds);
@@ -240,6 +247,22 @@ Simulation::Made Simulation::World::build(const Assemble& how, WorldId on) {
     }
   }
 
+  // One line, one fluid. Where there is no oil there is only water.
+  if (std::ranges::any_of(all, [](const auto& p) { return p.first->pipes(); }) &&
+      ((how.construct && oily(known->second)) || std::ranges::any_of(all, [](const auto& p) { return p.first->oil != PartDef::Oil::No; }))) {
+    int before = 0, after = 0;
+    std::vector<Laid> then;
+    if (how.construct) {
+      fluids(laid(known->second), &before);
+      for (const auto& [n, part] : known->second.parts)
+        if (part.def->pipes() && std::ranges::find(how.away, n) == how.away.end()) then.push_back({part.def, part.piece, part.machine});
+    }
+    for (const auto& [def, piece] : all)
+      if (def->pipes()) then.push_back({def, piece});
+    fluids(then, &after);
+    if (after > before) return {Outcome::WrongPipe};
+  }
+
   // Nothing can go wrong any more.
   Construct& in = how.construct ? known->second : *construct(lastConstruct + 1, on, grid);
   for (const uint32_t part : how.away) unbuild({in.id, part});
@@ -272,7 +295,7 @@ Outcome Simulation::World::unbuild(PartRef ref) {
     if (land.water && std::holds_alternative<PartDef::Tank>(part.def->plumbing)) land.emptied.push_back(pipeOf(ref));
     remove(id(part.machine));
   }
-  land.pipesChanged |= !std::holds_alternative<std::monostate>(part.def->plumbing);
+  land.pipesChanged |= part.def->pipes(), ++in.version;
   eachChunk(part.bounds, [&](const Cell& c) { in.chunks[c].near.erase(ref.part); });
   Construct::Chunk& home = in.chunks[chunkOf(part.bounds.lo)];
   home.own.erase(ref.part), home.stale = true;
@@ -289,6 +312,7 @@ void Simulation::World::putAside(PartRef ref, const Construct::Part& part) {
   if (registry.any_of<Gate>(e)) is.was.open = m.state.open, is.was.set = m.state.set;
   if (const Plumbing* p = registry.try_get<Plumbing>(e)) is.was.set = m.state.set, is.was.head = p->spec.head, is.was.oneWay = p->spec.oneWay;
   if (const Drill* d = registry.try_get<Drill>(e)) is.was.drilled = d->depth;
+  if (const OilIn* has = registry.try_get<OilIn>(e)) is.was.oil = has->held;
   if (const Controller* c = registry.try_get<Controller>(e)) is.name = c->name, is.program = c->keep();
   if (const Touchscreen* s = registry.try_get<Touchscreen>(e); s && s->own) is.screen = s->layout;
   for (const entt::entity c : cables) {
@@ -368,6 +392,7 @@ std::optional<float> Simulation::World::volts(entt::entity e, int side) const {
   if (const Lamp* l = registry.try_get<Lamp>(e)) return l->spec.volts;
   if (const Transformer* t = registry.try_get<Transformer>(e)) return side ? t->spec.high : t->spec.low;
   if (const Motor* m = registry.try_get<Motor>(e)) return m->spec.volts;
+  if (const Generator* g = registry.try_get<Generator>(e)) return g->volts;
   return std::nullopt;
 }
 
@@ -395,7 +420,7 @@ std::optional<float> Simulation::World::lineVolts(entt::entity machine, int side
 Outcome Simulation::World::tie(const Tie& how) {
   const entt::entity a = directory.find(how.a), b = directory.find(how.b);
   const auto good = [&](entt::entity e, int side) {
-    return e != entt::null && registry.any_of<Turbine, Lamp, Pole, Transformer, Motor>(e) && side >= 0 && side <= (registry.all_of<Transformer>(e) ? 1 : 0);
+    return e != entt::null && registry.any_of<Turbine, Lamp, Pole, Transformer, Motor, Generator>(e) && side >= 0 && side <= (registry.all_of<Transformer>(e) ? 1 : 0);
   };
   if (a == b || !good(a, how.aSide) || !good(b, how.bSide)) return Outcome::NoSuchThing;
   if (registry.get<On>(a).on != registry.get<On>(b).on) return Outcome::TooFar;
@@ -435,7 +460,10 @@ Outcome Simulation::World::set(EntityId id, float open) {
   if (s.set == open) return Outcome::Done;
   s.set = open;
   if (well) s.open = open;
-  else if (valve) s.open = open, on(e).pipesChanged = true;
+  else if (valve) {
+    s.open = open, on(e).pipesChanged = true;
+    if (const auto in = constructs.find(registry.get<Machine>(e).part.construct); in != constructs.end()) ++in->second.version;
+  }
   else if (std::ranges::find(moving, e) == moving.end()) moving.push_back(e);
   return Outcome::Done;
 }
@@ -484,8 +512,15 @@ void Simulation::World::plumb(const Construct& in, const Land& land, Pipes& out)
   std::vector<End> ends;
   std::map<uint32_t, size_t> first;  // of each part
   std::map<std::pair<Cell, Way>, size_t> faces;
+  std::set<uint32_t> oils;  // none of the water's
+  if (oily(in)) {
+    const std::vector<Fluid> is = fluids(laid(in));
+    size_t i = 0;
+    for (const auto& [n, part] : in.parts)
+      if (part.def->pipes() && is[i++] > Fluid::Water) oils.insert(n);
+  }
   for (const auto& [n, part] : in.parts) {
-    if (std::holds_alternative<std::monostate>(part.def->plumbing)) continue;
+    if (std::holds_alternative<std::monostate>(part.def->plumbing) || oils.contains(n)) continue;
     first[n] = ends.size();
     const Turned& turned = Turned::at(part.piece.rot);
     const bool one = std::holds_alternative<PartDef::Junction>(part.def->plumbing) || std::holds_alternative<PartDef::Tank>(part.def->plumbing);

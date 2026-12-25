@@ -222,8 +222,9 @@ struct PlumbingSpec {
   /// And a drill brings up what is below it. A well is a hole that a rig made:
   /// it stays when that goes, and pours out oil when nothing is on it. A
   /// wellhead lets out as much as is wanted, and a preventer shuts one that is
-  /// near.
-  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well };
+  /// near. A separator takes what comes from it and gives oil, which a
+  /// generator burns.
+  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator };
   Is is = Is::Pump;
   DVec3 at;
   /// How high a pump lifts, m, and whether a valve lets water through one way

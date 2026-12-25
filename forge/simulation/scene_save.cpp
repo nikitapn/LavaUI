@@ -440,7 +440,9 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
             say("programRunning", program.source.empty(), value(runs));
             say("controllerName", controller->name.empty(), value(controller->name));
           } else {
-            say("enabled", m.state.on, value(false));
+            // A separator is on when there is something to burn.
+            const Plumbing* p = registry.try_get<Plumbing>(is.machine);
+            say("enabled", m.state.on || (p && p->spec.is == PlumbingSpec::Is::Separator), value(false));
           }
           if (registry.all_of<Gate>(is.machine)) say("openFraction", m.state.set == 0, number(m.state.set));
           if (const Plumbing* p = registry.try_get<Plumbing>(is.machine)) {
@@ -456,6 +458,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
               say("headMeters", pump && pump->maxHeadMeters == p->spec.head, number(p->spec.head));
             }
           }
+          if (const OilIn* has = registry.try_get<OilIn>(is.machine)) say("oil", !(has->held > 0), number(float(has->held)));
           if (const Drill* d = registry.try_get<Drill>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
           if (const Touchscreen* screen = registry.try_get<Touchscreen>(is.machine)) {
             Json layout;

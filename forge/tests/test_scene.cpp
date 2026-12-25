@@ -99,8 +99,11 @@ TEST_F(Scene, SavedForTheEditor) {
         {"id": 4, "partId": "no.such", "cell": [60, 0, 0], "rot": 0},
         {"id": 5, "partId": "logic.plc", "cell": [24, 0, 4], "rot": 0, "state": {"program": "PROGRAM Main\nEND_PROGRAM", "programRunning": true, "controllerName": "dam"}},
         {"id": 6, "partId": "pipe.pump", "cell": [30, 0, 9], "rot": 5, "state": {"enabled": false}},
+        {"id": 7, "partId": "pipe.tank.small", "cell": [70, 0, 9], "rot": 0, "state": {"oil": 0.25}},
         {"id": 8, "partId": "drill.core", "cell": [48, 0, 9], "rot": 0, "state": {"drilled": 62.5, "enabled": false}}]}],
     "geology": {"seed": 4000000000}})")) << error;
+  run(12);
+  EXPECT_NEAR(sim->machine(sim->part({7, 7}))->level, 0.25, 1e-3) << "a tank with oil in it";
   std::vector<EntityId> loose;
   for (const EntityId id : sim->everything())
     if (sim->loose(id)) loose.push_back(id);
@@ -135,7 +138,7 @@ TEST_F(Scene, SavedForTheEditor) {
   std::string json = text.str();
   std::erase_if(json, [](char c) { return c == ' ' || c == '\n'; });
   for (const char* wanted : {"\"environment\":\"../sky.hdr\"", "\"news\":[1,2.5]", "\"path\":\"../lamp.glb\"", "\"script\":{\"name\":\"Glow\",\"parameters\":\"a=1\"}",
-                             "\"no.such\"", "\"openFraction\":0.75", "\"enabled\":false", "\"programRunning\":true", "\"controllerName\":\"dam\"", "\"drilled\":62.5", "\"oilFields\":[{", "\"pores\":1000", "\"wells\":[{", "\"given\":40", "\"geology\":{\"seed\":4000000000}", "\"nextPartId\":10",
+                             "\"no.such\"", "\"openFraction\":0.75", "\"enabled\":false", "\"programRunning\":true", "\"controllerName\":\"dam\"", "\"drilled\":62.5", "\"oil\":0.25", "\"oilFields\":[{", "\"pores\":1000", "\"wells\":[{", "\"given\":40", "\"geology\":{\"seed\":4000000000}", "\"nextPartId\":10",
                              "\"color\":[0.1,1,1,1]", "\"distance\":7", "\"scale\":[1.6666666,3.3333333,1.6666666]"})
     EXPECT_NE(json.find(wanted), std::string::npos) << wanted << "\n" << json;
   EXPECT_EQ(json.find("Gone"), std::string::npos);

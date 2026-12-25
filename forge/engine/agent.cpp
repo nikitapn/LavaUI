@@ -245,6 +245,7 @@ const char* said(Outcome o) {
     case Outcome::NotAtHelm: return "not at the helm";
     case Outcome::NoRoom: return "something is built there";
     case Outcome::InTheWay: return "somebody stands there";
+    case Outcome::WrongPipe: return "that would join pipes of different fluids";
     case Outcome::WrongVolts: return "that needs a transformer between";
     case Outcome::CableTooLong: return "too long for a cable";
     case Outcome::NoPower: return "no power";
@@ -321,7 +322,7 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
     is("gate", g->pose.at);
   } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well"};
+    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well", "separator", "generator"};
     is(kNames[size_t(p->is)], p->at);
   } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));

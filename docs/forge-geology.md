@@ -1,6 +1,6 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed. Steps 0 to 2 are built, the rest is not.** Numbers marked
+**Status: agreed. Steps 0 to 3 are built, the rest is not.** Numbers marked
 *guess* are to be tuned by playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
@@ -118,7 +118,10 @@ wells far apart sweep more than two next to each other.
 |---|---|
 | Oil Rig (`drill.oil`, 8 kW) | Drills to 5 m into the oil, or to 200 m. How far it is `open` is how heavy its mud is: 1 to 2 kg/l, 1.1 at first |
 | Blowout Preventer (`well.preventer`) | Its lever shuts the well within 15 m, without power |
-| Wellhead (`well.head`) | Goes on the hole when the rig is gone, exactly and by itself. Its choke lets out as much as is wanted |
+| Wellhead (`well.head`) | Goes on the hole when the rig is gone, exactly and by itself. Its choke lets out as much as is wanted, and as there is room for at the other end of its pipe |
+| Oil Separator (`oil.separator`) | What comes from the well in at one end, oil out at the other, up to 10 l/s. The gas burns at the top of its pipe |
+| Storage Tank (`pipe.tank.large`) | 70 m³, for water or for oil |
+| Diesel Generator (`power.generator`) | 50 kW at 400 V, with 20 l of its own. Starts in 3 s by its battery, whatever the grid does |
 
 A touchscreen tied to a rig or a wellhead shows what belongs to it. The **well**
 is a thing of its own ([wells.cpp](../forge/simulation/wells.cpp)): it stays when
@@ -155,17 +158,32 @@ which knows one fluid and accounts for every drop of it.
 
 ### Oil in pipes
 
-`PipeNetwork` has no idea what it carries. One network, one fluid: the first thing
-that feeds it decides, and laying a pipe between oil and water is refused, as
-cables of different volts are today. Oil, gas and water come out of a well mixed,
-so a **separator** stands between the well and everything else. In the first
-version it hands oil to one network and water to another, and the gas is burnt.
+One line of pipes, one fluid: water, oil, or what comes from a well. Building
+something that would join two of them is refused, as cables of different volts are.
+What a tank holds decides too, and a valve that is shut does not part two fluids.
+What comes from a well is mixed, so a **separator** stands between it and
+everything else. It hands on oil, and the gas is burnt. Water out of the oil waits
+for step 4.
+
+Lines of oil are not in `PipeNetwork`, which is a part of the water and counts all
+that is in it as water. They are in `forge/simulation/oil_lines.cpp`, by the same
+pipes, valves and tanks. There is no pressure in them: a few litres a second hardly
+need a push in pipes this wide. Ten times a second:
+
+1. Generators fill up from the tanks on their line, and tanks level out.
+2. The room that is left, through each separator, is the most the wellheads may
+   let out. With no room or no pipe a wellhead gives nothing, and keeps its pressure.
+3. What they gave goes to the generators first, then to the tanks.
+
+Not there yet: pumps do nothing in a line of oil, height does not matter to it, and
+oil in a tank that is taken away is gone (put up again by undo it is as it was).
 
 ### What the oil is for
 
-A **diesel generator**. It can start in a dark grid, without a river, which is the
-black start the game lacks today: a dead dam is started by a small generator that
-runs on what the dam's pumps brought up.
+A **diesel generator**. It starts in a dark grid, without a river: a dead dam is
+started by a small generator that runs on what the dam's pumps brought up. It burns
+what it gives, by 35 % of what is in the oil, and 3 kW more to turn at all. Programs
+switch it with `SET_TURBINE`, as they do a turbine.
 
 **Why fields are small.** A litre of oil holds about 36 MJ. A 50 kW generator
 burns some 4 millilitres a second, so 5 litres a second would feed over a thousand
@@ -238,7 +256,7 @@ Each one can be played before the next is begun.
 | 0, built | `SET_PUMP`, `TANK_LEVEL`, float sensor | A program keeps a tank full through a night |
 | 1, built | `rockAt`, traps, core drill, log on a screen | Two people find a dome with cores alone, in a world neither knows |
 | 2, built | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
-| 3 | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
+| 3, built | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
 | 4 | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
 | 5 | Ore veins | One vein is followed 30 m into a hill |
 | 6 | Groundwater, drawdown | A pit by the river drowns without pumps, and not with them |

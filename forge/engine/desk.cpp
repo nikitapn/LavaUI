@@ -117,9 +117,12 @@ std::string controllerDesk(Engine& engine, const std::string& action, const std:
         std::snprintf(value, sizeof value, "%.0f%% open", double(s.open) * 100);
         out.devices.push_back({"gate", part.part, part.construct, "Gate #" + named(part), value, "SET_GATE(" + number + ", 0.5);"});
       } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-        out.powerUsedWatts += double(s.watts);
         using Is = PlumbingSpec::Is;
-        if (p->is == Is::Pump) {
+        (p->is == Is::Generator ? out.powerMadeWatts : out.powerUsedWatts) += double(s.watts);
+        if (p->is == Is::Generator) {
+          std::snprintf(value, sizeof value, "%s · %.1f kW · %.0f l", s.on ? "ON" : "OFF", double(s.watts) / 1000, double(s.head));
+          out.devices.push_back({"generator", part.part, part.construct, "Generator #" + named(part), value, "SET_TURBINE(" + number + ", TRUE);"});
+        } else if (p->is == Is::Pump) {
           std::snprintf(value, sizeof value, "%s · %.1f l/s", s.on ? "ON" : "OFF", double(s.flow) * 1000);
           out.devices.push_back({"pump", part.part, part.construct, "Pump #" + named(part), value, "SET_PUMP(" + number + ", TRUE);"});
         } else if (p->is == Is::Tank) {

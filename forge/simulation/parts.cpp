@@ -49,6 +49,7 @@ struct Power {
     std::optional<PartDef::Motor> motor;
     std::optional<PartDef::Transformer> transformer;
     std::optional<Pole> pole;
+    std::optional<PartDef::Engine> generator;
   };
   Role role;
   float reach = 40;
@@ -159,13 +160,15 @@ std::shared_ptr<const Parts> readParts(const std::filesystem::path& file, std::s
     }
     // The file knows them by their names alone.
     d.controller = p.id == "logic.plc", d.screen = p.id == "logic.hmi", d.floats = p.id == "logic.float", d.drill = p.id == "drill.core";
-    d.oil = p.id == "drill.oil" ? PartDef::Oil::Rig : p.id == "well.head" ? PartDef::Oil::Head : p.id == "well.preventer" ? PartDef::Oil::Preventer : PartDef::Oil::No;
+    d.oil = p.id == "drill.oil" ? PartDef::Oil::Rig : p.id == "well.head" ? PartDef::Oil::Head : p.id == "well.preventer" ? PartDef::Oil::Preventer
+            : p.id == "oil.separator" ? PartDef::Oil::Separator : p.id == "power.generator" ? PartDef::Oil::Generator : PartDef::Oil::No;
     if (p.power) {
       const auto& role = p.power->role;
       if (role.turbine && p.hydraulic && p.hydraulic->turbine)
         d.turbine = {role.turbine->volts, role.turbine->maxWatts, role.turbine->efficiency, p.hydraulic->turbine->bore, p.hydraulic->turbine->height};
       d.load = role.load;
       d.motor = role.motor;
+      d.engine = role.generator;
       d.transformer = role.transformer;
       d.pole = role.pole.has_value();
       d.reach = p.power->reach;

@@ -153,7 +153,7 @@ void Simulation::World::runWells(double seconds) {
     const DVec3 at = plumbing.spec.at;
     const bool shut = has.preventer != entt::null && !registry.get<Machine>(has.preventer).state.on;
     Bore::Top top;
-    if (has.head != entt::null) top.open = registry.get<Machine>(has.head).state.open, top.lets = true;
+    if (has.head != entt::null) top.open = registry.get<Machine>(has.head).state.open, top.lets = true, top.most = takes.contains(has.head) ? takes.at(has.head) : 0;
     if (shut) top.open = 0;
     if (has.rig != entt::null) {
       const Motor* motor = registry.try_get<Motor>(has.rig);
@@ -170,6 +170,7 @@ void Simulation::World::runWells(double seconds) {
     const Bore::Out out = well.bore.run(well.bore.open() ? fieldAt(in, at) : nullptr, top, seconds);
     const bool kept = has.head != entt::null;
     (kept ? well.given : well.spilled) += out.oil * seconds;
+    if (kept) flows[has.head] = out.oil * seconds;
     const auto say = [&](MachineState& s) { s.flow = fine(out.flow, 1e4), s.pressure = fine(out.pressure / 1e5, 10); };
     say(machine.state);
     machine.state.head = fine(well.bore.depth, 10), machine.state.on = !kept && out.oil > 0, machine.state.level = fine(well.spilled, 10);
@@ -179,7 +180,7 @@ void Simulation::World::runWells(double seconds) {
     }
     if (kept) {
       MachineState& s = registry.get<Machine>(has.head).state;
-      say(s), s.head = fine(well.given, 10);
+      say(s), s.head = fine(well.given, 100);
     }
   }
 }

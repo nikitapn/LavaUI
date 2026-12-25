@@ -847,6 +847,7 @@ float View::hoist(const PartRef& part, const MachineState& s, double now, float 
 /// What of the parts moves or shines, by how their machines are.
 void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touch, std::vector<LFInstance>& into) {
   constexpr double kFar = 1500, kSmall = 250, kRead = 40;
+  flares_.clear();
   using Moves = ModelPiece::Moves;
   for (const auto& [id, all] : working_)
     for (const Working& w : all) {
@@ -880,6 +881,36 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
         } else if (d.moves == Moves::Lever) {
           const Pose there{pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({1, 0, 0}, s.on || !machine ? 0.0f : 2.2f)};
           std::ranges::copy(placed(there, {1, 1, 1}, eye), i.model);
+        } else if (d.moves == Moves::Flame) {
+          if (!s.on || !(s.flow > 0)) {
+            into.pop_back();
+            continue;
+          }
+          const DVec3 foot = pose.at + DVec3(pose.turn.turn(d.pivot));
+          const float high = std::clamp(0.45f + s.flow * 130, 0.45f, 1.3f);
+          into.pop_back();
+          // Puffs that rise, swell and cool.
+          constexpr int kPuffs = 64;
+          for (int k = 0; k < kPuffs; ++k) {
+            const float t = float(std::fmod(now * 1.35 + k * 0.618034, 1.0)), a = float(k) * 2.39996f;
+            const float wide = high * 0.46f * (t < 0.22f ? 0.55f + 2.05f * t : std::pow((1 - t) / 0.78f, 0.75f)), away = high * 0.2f * (0.3f + t);
+            const float sway = high * t * t * 0.45f, rises = high * 2.7f * std::pow(t, 0.85f);
+            const Vec3 at = Vec3(foot - eye) + pose.turn.turn({away * std::cos(a) + sway * float(std::sin(now * 2.7 - t * 3)), rises, away * std::sin(a) + sway * float(std::cos(now * 2.1 - t * 2.4))});
+            LFInstance& puff = into.emplace_back();
+            puff = {};
+            std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide * 1.35f, 0, 0, 0, 0, wide, 0, at.x, at.y, at.z, 1}, puff.model);
+            puff.mesh = ball_, puff.roughness = 1;
+            const float cool = std::clamp(t * 1.15f, 0.0f, 1.0f);
+            puff.color[0] = 1, puff.color[1] = 0.62f * (1 - cool) * (1 - cool) + 0.1f, puff.color[2] = 0.2f * std::pow(1 - cool, 4.0f) + 0.008f, puff.color[3] = 1;
+            puff.emissive = 2.6f - 1.7f * cool;
+          }
+          flares_.push_back({foot, on, high});
+        } else if (d.moves == Moves::Fan) {
+          Rotor& r = rotors_[{w.part.construct, w.part.part}];
+          const float passed = float(std::clamp(now - std::exchange(r.at, now), 0.0, 0.25));
+          r.speed += ((s.on && s.flow > 0 ? 26.0f : 0.0f) - r.speed) * (1 - std::exp(-passed / 1.2f));
+          r.angle = std::fmod(r.angle + r.speed * passed, 2 * std::numbers::pi_v<float>);
+          std::ranges::copy(placed({pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({1, 0, 0}, r.angle)}, {1, 1, 1}, eye), i.model);
         } else if (d.moves == Moves::Glow) {
           i.emissive = s.on ? std::clamp(s.level, 0.0f, 1.0f) : 0;
         } else if (d.moves == Moves::Status) {
@@ -1211,6 +1242,16 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     if (glow > 0.05f) lit.push_back({length(bulb - eye), &lamp});
   }
   std::ranges::sort(lit, {}, &std::pair<double, const LampLook*>::first);
+  for (const Flare& f : flares_) {
+    if (f.on != on || lights.size() == 64) continue;
+    LFLight& l = lights.emplace_back();
+    const Vec3 at(f.at + DVec3(up(f.at, on) * 0.9f) - eye);
+    l.kind = LF_LIGHT_POINT;
+    l.position[0] = at.x, l.position[1] = at.y, l.position[2] = at.z;
+    l.direction[1] = -1;
+    l.range = 30, l.radius = 0.4f, l.intensity = 40 * f.high * (1 + 0.12f * float(std::sin(now * 11) + std::sin(now * 17.3)));
+    l.color[0] = 1, l.color[1] = 0.5f, l.color[2] = 0.16f;
+  }
   for (const auto& [far, lamp] : lit) {
     if (lights.size() == 64) break;
     LFLight& l = lights.emplace_back();
