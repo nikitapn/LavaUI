@@ -235,6 +235,8 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
 - The [orbits and local physics proposal](../forge-orbits.md) covers moving
   planets, moons and asteroids, surface-local collision worlds, sleep,
   and transfers between frames.
+- The [geology proposal](../forge-geology.md) covers rock layers, ore, oil fields
+  and groundwater. None of it is built.
 - The [multiplayer proposal](../forge-multiplayer.md) covers server ownership,
   shared physics, water replication and a reproducible bandwidth experiment.
   The [dedicated server plan](../forge-dedicated-server.md) describes headless

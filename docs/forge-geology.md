@@ -1,0 +1,246 @@
+# Forge geology: rock, ore, oil and groundwater
+
+**Status: agreed, and nothing is built.** Numbers marked *guess* are to be tuned by
+playing. What was [decided](#decisions) is at the end.
+
+**Recommendation.** Compute what the ground was made like from a seed, and save
+only what players changed. Treat an oil field as one tank with a pressure, not as
+fluid in voxels. Begin with rock layers and a core drill, then one oil field with
+one well.
+
+The loop to reach first: drill cores, read the layers, find the trap, tap it, and
+keep it under control.
+
+## Three kinds of data
+
+| What | Where it lives | Size |
+|---|---|---|
+| Rock, ore veins, oil traps as they were at first | A function of place and seed | None |
+| Deposits somebody placed by hand | The scene file, next to `constructs` | A line each |
+| Fields that were tapped, wells, core logs | The world's save | Some hundred bytes each |
+
+`world.json` is written last and moved into place, so a save is always whole.
+Geology goes into it as one more optional part, like `turning` and `motors` for
+the grid. It needs a file of its own only if core logs grow to megabytes.
+
+**Ore needs no saved layer.** It is a value of the [material byte](#ore) that the
+voxels have. The function gives it for untouched ground, and the ground's edits
+keep it where somebody dug.
+
+### The seed is a secret
+
+Guests load the same planet files as the server, which only sends hashes of them.
+A guest who knew the geology seed could compute every oil field. So:
+
+- The server draws the seed when a world is first started and keeps it in the save
+  alone. It is not the seed of the terrain, which guests need.
+- Guests are told what instruments found: core logs, gauge readings, ore that is
+  laid bare. Never the seed, nor a field's true size.
+- Deposits written into a scene file can be read by whoever has the file. That is
+  fine for a tutorial, and not for a competition.
+
+## Rock layers
+
+One function, `rockAt(place)`, gives the kind of rock at any point: topsoil, clay,
+sandstone, shale, limestone, granite. Layers go by height over the planet's
+middle, bent by slow noise. They do not follow the surface, so a valley or a pit
+cuts through them and shows them in its walls.
+
+An oil trap bends the layers over it into a dome:
+
+```text
+   surface ────────────────────────────
+   sandstone       ___-------___
+   shale (seal) ___-------------___      <- higher here than all around
+   sandstone       (  gas        )
+     (reservoir)   (  oil        )
+                ~~~~~ water ~~~~~~~
+```
+
+This is what makes prospecting a skill. Someone who finds the shale 20 m higher in
+one core than in another knows which way to go, with nothing drawn on a map.
+
+Traps come from the seed too: the planet is cut into areas of some kilometres
+(*guess*), and an area has one trap or none. Finding the traps near a place is
+then a look at a few areas, not a search.
+
+### The core drill
+
+A part that stands on the ground, needs power, and drills straight down at 0.5 m/s
+(*guess*), to 150 m at most. It leaves a core log: from where to where, and which
+rock. The log is saved, and a touchscreen draws it as a strip. Logs side by side,
+by height, are the strata graph.
+
+## Oil fields
+
+A field is one tank of pore space with an even pressure `p`, whatever its shape.
+Wells take out or put in, and
+
+```text
+dp/dt = (put in - taken out) / (c · V)      c: how springy it is, V: pore volume
+flow of a well = J · (p - pressure at its bottom) · opening of the choke
+```
+
+That is a few additions for each field and tick. All fields can run always,
+however far away the players are, as everything else on the server does.
+
+A first field, with numbers that fit each other (*guess*):
+
+| | |
+|---|---|
+| Depth | 120 m |
+| Pore volume, of it oil | 1000 m³, 700 m³ |
+| Pressure at first | 1.5 MPa |
+| Weight of a full column of oil / of water | 1.0 / 1.2 MPa |
+| `J`, `c` | 10⁻⁸ m³/s per Pa, 2.1 · 10⁻⁷ per Pa |
+
+What follows from them:
+
+- It flows by itself at 5 litres a second, because 1.5 is more than 1.0 MPa.
+- That gets slower, and ends after about 105 m³: a seventh of the oil.
+- The rest needs injected water. One of today's pumps lifts 30 m, which is
+  0.3 MPa, and the water in the well adds 1.2: just enough to push 4.7 litres
+  a second into a tired field. The river does the rest of the work.
+
+Injected water arrives at the wells in time. The share of water in what comes up
+grows with how much of the field was swept, until it is not worth pumping. Two
+wells far apart sweep more than two next to each other.
+
+### Drilling, kicks and blowouts
+
+While drilling, the hole is full of mud whose weight holds the pressure back. The
+player picks how heavy it is.
+
+- **Too light:** at the reservoir oil pushes the mud up. The gauge shows it some
+  seconds before it arrives. That is a kick.
+- **Shut the blowout preventer** in that time, and it is a scare. It works from
+  stored pressure, without electricity. The button on a touchscreen does need
+  power, so there is a lever on the thing itself.
+- **Too late, or none was built:** a gusher, at full flow, until somebody closes
+  it or the pressure is gone.
+- **Too heavy:** the mud goes into the rock and that well is poorer for good.
+
+Later, open the choke too far and the same thing can happen from a finished well.
+
+A gusher is drawn as the jets of a pipe's outlet are, in black. The spilled oil is
+painted on the ground and counted. **It does not go into the water simulation**,
+which knows one fluid and accounts for every drop of it.
+
+### Oil in pipes
+
+`PipeNetwork` has no idea what it carries. One network, one fluid: the first thing
+that feeds it decides, and laying a pipe between oil and water is refused, as
+cables of different volts are today. Oil, gas and water come out of a well mixed,
+so a **separator** stands between the well and everything else. In the first
+version it hands oil to one network and water to another, and the gas is burnt.
+
+### What the oil is for
+
+A **diesel generator**. It can start in a dark grid, without a river, which is the
+black start the game lacks today: a dead dam is started by a small generator that
+runs on what the dam's pumps brought up.
+
+**Why fields are small.** A litre of oil holds about 36 MJ. A 50 kW generator
+burns some 4 millilitres a second, so 5 litres a second would feed over a thousand
+of them. So the fields in the game are about a hundred times smaller than the one
+above, which is there to show how the numbers fit.
+
+## Ore
+
+Veins are thin sheets that follow a crack through the layers, so one that shows on
+a hillside can be followed down.
+
+A vein is a value of the material byte: today that is automatic, rock, dirt, snow
+or ice. The byte is not kept for a whole planet. `Generator::material` computes
+it for a point (procedural recipes use that already), and only bricks that
+somebody edited store it, a byte for each corner. So ore is one more function
+behind `cornerMaterial`, and what is dug comes from the same walk through the
+bricks that digs it: how much solid went from corners that say ore.
+
+Four things have to change for it:
+
+1. **Digging paints.** A cut leaves its own material, rock unless told otherwise,
+   on the wall that it makes. That would hide the vein it just laid bare. A cut that
+   digs has to leave the byte alone.
+2. **Filling has to paint.** Then filled ground says rock and never ore, and
+   nobody can fill a hole and mine it again. Filling with automatic material (0)
+   must become rock where the function says ore.
+3. **There is no room to draw it.** A vertex has 32 bytes, and its two spare
+   numbers hold the shares of dirt, ice, snow and grass. Ore needs a place of its
+   own in the vertex, or has to be worked out in the shader from the veins nearby.
+4. **Guests must not have the function.** The server tells them of a vein once it
+   is laid bare or cored: its few numbers, and they compute that one alike. That is
+   less to send than painted voxels, and it looks the same on both sides.
+
+Layers of rock are not in the byte. Sandstone and shale are asked of `rockAt`
+where they matter, by drills and seeping water. Drawn in a pit's wall they would
+give a guest the shape of a dome, so they wait until that is thought through.
+
+## Groundwater
+
+Today ground is either open or tight: a pit beside a river stays dry until its wall
+is broken. Real flow through soil in 3D is far too much work. Instead:
+
+1. **A level.** At every place the groundwater stands at a height that comes from
+   the rivers and lakes around, lower the farther away they are.
+2. **Seeping.** Where players dug below that level, water comes in like a weak
+   spring: more of it with depth, and by the rock there. Clay and shale are nearly
+   tight, sandstone is not. The water already takes springs.
+3. **Drawdown.** Each pit remembers how much was pumped out of it, and the level
+   around it sinks. A pump that runs for long has less and less to do, and when it
+   stops the water comes back.
+
+Only dug places are asked, a bounded number for each step. The water a pit gets is
+counted as added, so the books still balance.
+
+With pumps of 50 litres a second, a pit that takes in 30 needs one, and one that
+takes in 120 needs three, started one after the other or the grid trips.
+
+### Float switches
+
+Programs work gates and turbines today, but no pumps, and cannot read a level.
+They need `SET_PUMP(n, on)`, `TANK_LEVEL(n)` and a float sensor that tells the
+depth of water where it stands. This is small, useful at once for tanks, and
+depends on nothing else here.
+
+## Steps
+
+Each one can be played before the next is begun.
+
+| | Built | Done when |
+|---|---|---|
+| 0 | `SET_PUMP`, `TANK_LEVEL`, float sensor | A program keeps a tank full through a night |
+| 1 | `rockAt`, traps, core drill, log on a screen | Two people find a dome with cores alone, in a world neither knows |
+| 2 | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
+| 3 | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
+| 4 | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
+| 5 | Ore veins | One vein is followed 30 m into a hill |
+| 6 | Groundwater, drawdown | A pit by the river drowns without pumps, and not with them |
+| 7 | Seismic thumper, fire | |
+
+The thumper gives the same layers as a core, blurred, for a whole line of places
+at once: quick and vague, where a core is slow and exact. Fire is last because
+nothing in the game burns yet.
+
+## Tests
+
+- `rockAt` gives the same for a place on every machine and in every order.
+- A field's oil: what is in the ground, the tanks, the spill and the generator is
+  always what there was at first.
+- A field that nobody is near loses pressure as one that somebody watches.
+- Saved and opened again, a field goes on to the last bit.
+- What the server sends a guest never has the seed, nor a field that no instrument
+  has found.
+- Injecting never gives more energy than its pumps took and the oil held.
+
+## Decisions
+
+1. **Small fields.** They give some tens of millilitres a second, enough for a few
+   generators, so that each find matters. The first field above shrinks by about a
+   hundred, and its ratios stay. The injection well then takes a small part of
+   what a pump gives.
+2. The core drill costs time and power, and nothing else at first.
+3. A field can be emptied for good.
+4. Core logs are for all players of a world.
+5. Spilled oil is only seen at first. Later it burns.
+6. Step 0 comes first.
