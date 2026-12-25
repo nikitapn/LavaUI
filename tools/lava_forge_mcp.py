@@ -167,6 +167,18 @@ WORLD_TOOLS: dict[str, dict] = {
         ["kind", "look_from", "target"], world=WORLD, **{k: BUILDING[k] for k in ("kind", "rot", "material", "look_from", "target", "step")},
         port={"type": "integer", "description": "Which of its ports to join by"},
     ),
+    "tool": world_tool(
+        "Take up the build tool as the app does, or put it down (active false). In route mode two clicks lay a pipe, in cable mode two tie a cable; "
+        "walls are dragged out in rows, and another port during a drag turns the plane.",
+        [], active={"type": "boolean", "default": True}, mode={"enum": ["place", "route", "remove", "operate", "cable"]},
+        **{k: BUILDING[k] for k in ("kind", "rot", "material", "step", "port") if k in BUILDING},
+    ),
+    "pointer": world_tool(
+        "The pointer over the picture, 0 to 1 from the top left, with the build tool. Says what would be built, and whether it may.", ["x", "y"],
+        x={"type": "number"}, y={"type": "number"}, action={"enum": ["hover", "down", "move", "up", "click"]}, moved={"type": "number"},
+    ),
+    "undo": world_tool("Take back the last thing built or taken away with the tool.", []),
+    "redo": world_tool("Do again what undo took back.", []),
     "mouse": world_tool(
         "The mouse of who walks here, while the app would hold the pointer: moves by dx, dy points, then presses button 0 or 1. Says what the "
         "middle is on (0 nothing, 1 something to use, 2 a touchscreen being worked, 3 carrying, 4 to pick up, 5 a helm) and where on a screen.",

@@ -280,22 +280,27 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void Crash() override { std::abort(); }
 
+  void Hover(float x, float y) override { engine.builder().hover(x, y); }
+  void PointerDown(float x, float y) override { engine.builder().down(x, y); }
+  void PointerMove(float x, float y, float, float) override { engine.builder().move(x, y); }
+  void PointerUp(float x, float y, float moved) override { engine.builder().up(x, y, moved); }
+  /// The step is in the low half of `snap`, and what walls are made of in the
+  /// high one.
+  void SetBuildTool(nprpc::flat::Boolean active, uint8_t mode, nprpc::flat::Span<char> part, uint8_t snap, uint8_t rot, uint8_t port) override {
+    engine.builder().set({yes(active), Builder::Tool::Mode(std::min<uint8_t>(mode, 4)), str(part), snap & 15, uint8_t(snap >> 4), rot, port});
+  }
+  void Undo() override { engine.builder().undo(); }
+  void Redo() override { engine.builder().redo(); }
+
   // Sent all the time, and nothing to say about.
   void Select(int32_t) override {}
   void Pick(float, float) override {}
-  void Hover(float, float) override {}
-  void PointerDown(float, float) override {}
-  void PointerMove(float, float, float, float) override {}
-  void PointerUp(float, float, float) override {}
   void SetGizmoMode(uint8_t) override {}
   void SetStudioLight(nprpc::flat::Boolean) override {}
   void SetWaterAging(nprpc::flat::Boolean) override {}
   void SetSpringFlow(float) override {}
   void SelectSpring(int32_t) override {}
   void AuditionClip(int32_t, nprpc::flat::Span<char>, float, uint8_t) override {}
-  void SetBuildTool(nprpc::flat::Boolean active, uint8_t, nprpc::flat::Span<char>, uint8_t, uint8_t, uint8_t) override {
-    if (yes(active)) unable("Building");
-  }
   void SetSculptBrush(nprpc::flat::Boolean active, uint8_t, uint8_t, float, uint8_t, float, float, float, uint8_t, float, float) override {
     if (yes(active)) unable("Sculpting");
   }
@@ -314,8 +319,6 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void DeleteNode(int32_t) override { unable("Editing a scene"); }
   int32_t DuplicateNode(int32_t) override { return unable("Editing a scene"), -1; }
   void RenameNode(int32_t, nprpc::flat::Span<char>) override { unable("Editing a scene"); }
-  void Undo() override { unable("Undo"); }
-  void Redo() override { unable("Redo"); }
   void SaveScene(nprpc::flat::Span<char>) override { later("Saving a scene"); }
   void SetPreviewCamera(int32_t node) override {
     if (node >= 0) later("A preview");

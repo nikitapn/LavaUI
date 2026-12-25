@@ -59,7 +59,10 @@ one place to another round what is there, and walls in rows, all of it or none.
 show what the world works out for them and do what their buttons say, alike for
 everybody; the app's builder changes them, and its laptop the programs
 ([desk](../forge/engine/desk.hpp)). The laptop has no controller of its own, as
-it has in the Swift engine, nor can it clear what a program printed. [Parts look](../forge/client/part_models.hpp)
+it has in the Swift engine, nor can it clear what a program printed. The app's
+[build tool](../forge/engine/builder.hpp) works in all its modes, also for a
+guest and while the world stands still, with undo; what a machine was set to,
+its cables and its program do not come back with a part that was taken away. [Parts look](../forge/client/part_models.hpp)
 as they do in the editor: shapes made by the names in parts.json, the .glb
 models, and walls of one piece of the grid as one mesh. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.

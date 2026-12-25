@@ -33,6 +33,8 @@ struct AgentAsk {
   std::optional<std::string> widget;
   std::optional<float> x, y, dx, dy;
   std::optional<bool> hold;
+  std::optional<std::string> mode;
+  std::optional<float> moved;
   std::optional<uint32_t> button;
   std::optional<std::vector<int>> cell, to_cell;
   std::optional<uint32_t> construct, rot, material, port;
@@ -595,6 +597,35 @@ void Agent::handle(const std::string& line, Answer answer) {
     } else if (cmd == "set_walking") {
       engine_.setWalking(need(ask.active, "active"));
       reply.player = name(engine_.me());
+    } else if (cmd == "tool") {
+      static const std::map<std::string, Builder::Tool::Mode> known{{"place", Builder::Tool::Mode::Place}, {"route", Builder::Tool::Mode::Route}, {"remove", Builder::Tool::Mode::Remove},
+                                                                   {"operate", Builder::Tool::Mode::Operate}, {"cable", Builder::Tool::Mode::Cable}};
+      const auto mode = known.find(ask.mode.value_or("place"));
+      if (mode == known.end()) throw std::runtime_error("a mode is place, route, remove, operate or cable");
+      engine_.builder().set({ask.active.value_or(true), mode->second, ask.kind.value_or(""), int(ask.step.value_or(1)), uint8_t(ask.material.value_or(0)),
+                             uint8_t(ask.rot.value_or(0)), uint8_t(ask.port.value_or(0))});
+    } else if (cmd == "pointer") {
+      // Over the picture, 0 to 1 from the top left.
+      Builder& tool = engine_.builder();
+      const float x = need(ask.x, "x"), y = need(ask.y, "y");
+      const std::string what = ask.action.value_or("hover");
+      if (what == "hover") tool.hover(x, y);
+      else if (what == "down") tool.down(x, y);
+      else if (what == "move") tool.move(x, y);
+      else if (what == "up") tool.up(x, y, ask.moved.value_or(10));
+      else if (what == "click") tool.down(x, y), tool.up(x, y, 0);
+      else throw std::runtime_error("a pointer does hover, down, move, up or click");
+      tool.frame();
+      reply.fits = tool.fits();
+      if (const auto part = tool.pointed()) reply.part = name(*part);
+      if (const View::Ghost* ghost = tool.ghost()) {
+        reply.pieces.emplace();
+        for (const Piece& p : ghost->pieces) reply.pieces->push_back({"", p.kind, p.cell, p.rot});
+      }
+    } else if (cmd == "undo") {
+      engine_.builder().undo();
+    } else if (cmd == "redo") {
+      engine_.builder().redo();
     } else if (cmd == "mouse") {
       // Of who walks here, as it is while the app holds the pointer.
       if (!engine_.walking()) throw std::runtime_error("nobody walks here");

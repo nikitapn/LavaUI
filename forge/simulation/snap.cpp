@@ -153,7 +153,9 @@ struct Snapper {
             if (std::abs(2 * other - wanted) < std::abs(2 * to[a] - wanted)) to[a] = other;
       }
     }
-    return placing(*hit, to, wish.rot, Placing::By::Part);
+    Placing put = placing(*hit, to, wish.rot, Placing::By::Part);
+    put.side = side, put.at = at.from + DVec3(ray) * far;
+    return put;
   }
 
   Placing toGround(DVec3 ground, const WorldSettings& settings) const {
@@ -189,8 +191,10 @@ std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& 
   if (!def->ports.empty())
     if (auto p = s.toPort(std::min(hit.far, far) + kBehind)) return p;
   if (auto p = s.toPart(hit, ground)) return p;
-  if (ground) return s.toGround(*ground, world.settings(at.on));
-  return std::nullopt;
+  if (!ground) return std::nullopt;
+  Placing p = s.toGround(*ground, world.settings(at.on));
+  p.at = *ground;
+  return p;
 }
 
 std::optional<PartSpot> partAt(const Shown& world, DVec3 from, Vec3 ray, WorldId on) {

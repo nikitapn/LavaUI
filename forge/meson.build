@@ -143,7 +143,7 @@ if libdrm_dep.found() and nprpc_peers
     cpp_args: ['-w'], dependencies: nprpc_dep,
   )
   forge_engine_lib = static_library(
-    'forge_engine', 'engine/agent.cpp', 'engine/desk.cpp', 'engine/editor.cpp', 'engine/engine.cpp',
+    'forge_engine', 'engine/agent.cpp', 'engine/builder.cpp', 'engine/desk.cpp', 'engine/editor.cpp', 'engine/engine.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include'],
     link_with: forge_peers_lib,
     dependencies: [forge_client_dep, forge_net_dep, nprpc_dep],

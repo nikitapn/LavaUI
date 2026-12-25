@@ -7,6 +7,7 @@
 #include <set>
 #include <utility>
 
+#include "builder.hpp"
 #include "forge/client/view.hpp"
 #include "forge/net/remote.hpp"
 
@@ -92,6 +93,23 @@ class Engine {
   const std::vector<std::string>& skipped() const { return skipped_; }
   bool opening() const { return opening_.valid() || joining_ || coming_.valid(); }
 
+  /// By whoever sits here: at once where the world is ours, and else as who
+  /// they are there. `then` hears how it went, and what was built.
+  using Heard = std::function<void(Outcome, PartRef)>;
+  void act(const Action& action, Heard then, WorldId on = 0);
+  void say(const std::string& text) {
+    if (display_) display_->notice(text);
+    else std::fprintf(stderr, "%s\n", text.c_str());
+  }
+  Builder& builder() { return builder_; }
+  float aspect() const { return float(std::max(width_, 1u)) / float(std::max(height_, 1u)); }
+  Vec3 upAt(DVec3 at, WorldId on) const;
+  /// Somebody can do something with it by hand.
+  bool usable(const PartSpot& part) const;
+  /// And does: switches it, opens it, presses what is there, or has the app
+  /// show its program.
+  void work(const PartSpot& part, DVec3 from, Vec3 ray);
+
   /// Before the next tick. `then` hears how it went after it.
   void ask(EntityId player, const Action& action, std::function<void(const Result&)> then = {});
   /// What they hold down until told otherwise.
@@ -175,11 +193,11 @@ class Engine {
   void followHelm(const PlayerState& state, float between);
   EntityId helmAhead(const PlayerState& state);
   void aim();
-  void use(PartRef part, const std::string& kind);
   void moveCursor(float dx, float dy);
   void leaveScreen();
-  Vec3 upAt(DVec3 at, WorldId on) const;
   void carryCamera();
+  /// What a click does to a machine.
+  std::optional<Action> turned(EntityId machine);
   std::optional<uint32_t> freeSlot() const;
   void draw();
   void answerPictures(uint32_t slot);
@@ -203,6 +221,7 @@ class Engine {
   std::vector<std::filesystem::path> content_;
   std::deque<Done> saved_;
 
+  Builder builder_{*this};
   bool paused_ = false;
   double owed_ = 0;
 

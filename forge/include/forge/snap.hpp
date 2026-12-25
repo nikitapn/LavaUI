@@ -33,12 +33,15 @@ struct Placing {
   enum class By : uint8_t { Port, Part, Ground };
   Build build;
   By by = By::Ground;
-  /// What it was put to.
+  /// What it was put to, and the side of that which was pointed at.
   PartRef to{};
   /// The grid it is on, also one that is still to be begun.
   Grid grid{};
   /// There is room for it as far as is known here.
   bool fits = true;
+  Way side = 2;
+  /// The very place.
+  DVec3 at{};
 };
 
 /// None when it is pointed at nothing, or there is no such kind.

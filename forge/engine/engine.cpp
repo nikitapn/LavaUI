@@ -182,6 +182,7 @@ void Engine::close() {
   camera_.on = 0;
   if (view_) view_->show(nullptr, camera_, ignored);
   world_.reset(), remote_.reset();
+  builder_.reset();
   name_.clear(), path_.clear(), skipped_.clear();
   owed_ = 0;
 }
@@ -317,6 +318,40 @@ void Engine::ask(EntityId player, const Action& action, std::function<void(const
   if (then) waiting_[{player, id}] = std::move(then);
 }
 
+void Engine::act(const Action& action, Heard then, WorldId on) {
+  if (!then) then = [this](Outcome o, PartRef) {
+    if (o == Outcome::TooFar) say("That is too far off.");
+    else if (o == Outcome::NoPower) say("It has no power.");
+  };
+  if (remote_) return ask(remote_->you(), action, [then = std::move(then)](const Result& r) { then(r.outcome, r.part); });
+  Simulation& world = own();
+  std::visit([&](const auto& how) {
+    using A = std::decay_t<decltype(how)>;
+    if constexpr (std::is_same_v<A, Build> || std::is_same_v<A, Assemble>) {
+      const Simulation::Made made = world.build(how, on);
+      then(made.outcome, made.part);
+    } else if constexpr (std::is_same_v<A, Unbuild>) {
+      then(world.unbuild(how.part), {});
+    } else if constexpr (std::is_same_v<A, Tie>) {
+      then(world.tie(how), {});
+    } else if constexpr (std::is_same_v<A, Set>) {
+      then(world.set(how), {});
+    } else if constexpr (std::is_same_v<A, Switch>) {
+      then(world.flip(how), {});
+    } else if constexpr (std::is_same_v<A, Press>) {
+      then(world.press(how), {});
+    } else if constexpr (std::is_same_v<A, Program>) {
+      then(world.program(how), {});
+    } else if constexpr (std::is_same_v<A, Design>) {
+      then(world.design(how), {});
+    } else {
+      then(Outcome::NoSuchPlayer, {});  // only who is there can do that
+    }
+  }, action);
+  // One that stands still shows it at once.
+  if (paused_ && world_ && view_) view_->apply(world_->catchUp()), builder_.changed();
+}
+
 // MARK: Time
 
 Input Engine::inputOf(EntityId player) {
@@ -345,6 +380,7 @@ void Engine::step() {
       return;
     }
     view_->apply(changes);
+  if (!changes.added.empty() || !changes.removed.empty()) builder_.changed();
     answer(changes);
     slowTick_ = std::max(slowTick_, since(began));
     return;
@@ -357,6 +393,7 @@ void Engine::step() {
   const std::vector<Request> requests = std::exchange(requests_, {});
   const Changes& changes = world_->step(requests);
   view_->apply(changes);
+  if (!changes.added.empty() || !changes.removed.empty()) builder_.changed();
   answer(changes);
   for (const std::string& error : changes.saves)
     if (!saved_.empty()) {
@@ -410,6 +447,7 @@ void Engine::frame(double delta) {
   sinceLast_ += delta;
   if (touch_.down && (pressed_ -= delta) <= 0) touch_.down = false;
   moveCamera(float(delta));
+  builder_.frame();
   for (Wanted& w : pictures_) w.patience -= delta;
   if (view_ && width_ && (display_ || !pictures_.empty())) draw();
   slowFrame_ = std::max(slowFrame_, since(began));
@@ -679,11 +717,14 @@ void Engine::aim() {
   // They go on with it from where they stand, as long as it is there.
   if (touch_.cursor && (state->helm || state->holding || !world->screen(touch_.screen))) leaveScreen();
   if (!touch_.cursor) touch_ = {};
-  if (touch_.cursor) {
+  const bool building = builder_.tool().active && builder_.tool().mode != Builder::Tool::Mode::Operate && !state->helm && !state->holding;
+  if (touch_.cursor && !building) {
     at = 2;
   } else if (state->helm) {
     const auto ship = world->ship(state->aboard);
     at = !ship || !ship->engines ? 6 : ship->landing ? 8 : 7;
+  } else if (building) {
+    touch_ = {}, builder_.hover(0.5f, 0.5f);
   } else if (state->holding) {
     at = 3;
   } else {
@@ -700,8 +741,11 @@ void Engine::aim() {
     } else {
       // What is built says which part it is. Another machine goes by where it
       // stands: what of it is solid does not say whose.
-      if (const auto part = partAt(*world, eye, ray, state->on); part && part->far < hit.far * length(ray) + 0.3f && length(eye + DVec3(normalized(ray) * part->far) - head) < kArms)
-        use(part->part, part->kind);
+      if (const auto part = partAt(*world, eye, ray, state->on); part && part->far < hit.far * length(ray) + 0.3f && length(eye + DVec3(normalized(ray) * part->far) - head) < kArms && usable(*part)) {
+        const PartDef& def = *world->parts()->find(part->kind);
+        // On the rim of a touchscreen there is nothing to press.
+        if (!def.screen) aimedThing_ = world->part(part->part), aimedProgram_ = def.controller;
+      }
       at = aimedThing_ ? 1 : 0;
       double best = 3;
       for (const EntityId id : world->machines()) {
@@ -719,16 +763,47 @@ void Engine::aim() {
   if (std::exchange(aimedAt_, at) != at && display_) display_->aimed(at);
 }
 
-/// Machines that somebody can do something with by hand.
-void Engine::use(PartRef part, const std::string& kind) {
-  const PartDef* def = shown()->parts()->find(kind);
-  if (!def || def->screen) return;
-  const bool plumbing = std::holds_alternative<PartDef::Pump>(def->plumbing) || std::holds_alternative<PartDef::Valve>(def->plumbing);
-  if (def->controller || def->turbine || def->load || def->panel || plumbing) aimedThing_ = shown()->part(part), aimedProgram_ = def->controller;
+bool Engine::usable(const PartSpot& part) const {
+  const Shown* world = remote_ ? static_cast<const Shown*>(remote_.get()) : world_.get();
+  const PartDef* def = world && world->parts() ? world->parts()->find(part.kind) : nullptr;
+  const bool plumbing = def && (std::holds_alternative<PartDef::Pump>(def->plumbing) || std::holds_alternative<PartDef::Valve>(def->plumbing));
+  return def && (def->controller || def->screen || def->turbine || def->load || def->panel || plumbing) && world->part(part.part);
+}
+
+std::optional<Action> Engine::turned(EntityId id) {
+  const auto machine = shown()->machine(id);
+  const auto thing = shown()->thing(id);
+  if (!machine || !thing) return std::nullopt;
+  const auto* plumbing = std::get_if<PlumbingSpec>(&*thing);
+  if (std::holds_alternative<GateSpec>(*thing) || (plumbing && plumbing->is == PlumbingSpec::Is::Valve)) return Set{id, machine->set > 0 ? 0.0f : 1.0f};
+  return Switch{id, !machine->on};
+}
+
+void Engine::work(const PartSpot& part, DVec3 from, Vec3 ray) {
+  const PartDef* def = usable(part) ? shown()->parts()->find(part.kind) : nullptr;
+  const EntityId id = def ? shown()->part(part.part) : EntityId{};
+  if (!id) return;
+  if (def->controller) return display_ ? display_->programming(part.part) : void();
+  if (!def->screen) {
+    if (const auto action = turned(id)) act(*action, {});
+    return;
+  }
+  const auto spot = screenAt(*shown(), from, normalized(ray) * (part.far + 1), camera_.on);
+  const auto screen = shown()->screen(id);
+  if (!spot || spot->machine != id || !screen || shown()->machine(id)->level < 0.5f) return;
+  const auto* button = screen->layout.button(spot->x, spot->y);
+  if (button && button->does == ScreenLayout::Widget::Does::Edit) return display_ ? display_->designing(part.part) : void();
+  if (button) act(Press{id, spot->x, spot->y}, {});
 }
 
 void Engine::button(uint8_t which, bool pressed) {
-  if (!me_ || !aiming_ || !pressed) return;
+  if (!me_ || !aiming_) return;
+  const auto state = shown()->player(me_);
+  if (builder_.tool().active && builder_.tool().mode != Builder::Tool::Mode::Operate && state && !state->helm && !state->holding) {
+    if (which == 0) pressed ? builder_.down(0.5f, 0.5f) : builder_.up(0.5f, 0.5f, 0);
+    return;
+  }
+  if (!pressed) return;
   if (aimedAt_ == 3) return ask(me_, LetGo{which == 1});
   if (which == 0 && aimedAt_ == 6) return ask(me_, LeaveHelm{});
   if (which == 0 && aimedAt_ > 6) return ask(me_, SetDown{aimedAt_ == 7});
@@ -749,12 +824,7 @@ void Engine::button(uint8_t which, bool pressed) {
   if (aimedAt_ == 5) return ask(me_, Helm{aimedThing_});
   if (aimedAt_ == 4) return ask(me_, Lift{aimedThing_});
   if (aimedProgram_) return display_ ? display_->programming(shown()->partOf(aimedThing_)) : void();
-  const auto machine = shown()->machine(aimedThing_);
-  const auto thing = shown()->thing(aimedThing_);
-  if (!machine || !thing) return;
-  const auto* plumbing = std::get_if<PlumbingSpec>(&*thing);
-  if (std::holds_alternative<GateSpec>(*thing) || (plumbing && plumbing->is == PlumbingSpec::Is::Valve)) ask(me_, Set{aimedThing_, machine->set > 0 ? 0.0f : 1.0f});
-  else ask(me_, Switch{aimedThing_, !machine->on});
+  if (const auto action = turned(aimedThing_)) ask(me_, *action);
 }
 
 /// The mouse moves the cursor as fast across the view as a pointer would go.
@@ -788,7 +858,7 @@ void Engine::leaveScreen() {
 void Engine::draw() {
   const auto slot = freeSlot();
   if (!slot) return;
-  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_};
+  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_, .ghost = builder_.ghost()};
   if (followed_ && room_ < 0.6f) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);

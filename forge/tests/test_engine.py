@@ -6,6 +6,7 @@ looks at the pictures. Nothing is shown and no compositor is needed.
 """
 import base64
 import json
+import collections
 import math
 import os
 import pathlib
@@ -553,12 +554,122 @@ class ABuilding(unittest.TestCase):
                 engine("mouse", button=0)
                 engine("tick", ticks=60)
                 self.assertGreater(next(t["open"] for t in engine("things", kind="gate")["things"] if t["part"] == sluice), 0)
+                # With the build tool in hand the same click builds.
+                engine("tool", kind="pipe.pump")
+                engine.picture()
+                self.assertEqual(engine("mouse")["aimed"], 0)
+                engine("mouse", button=0)
+                engine("tick", ticks=2)
+                pumps = [p["part"] for t in engine("things", kind="pieces")["things"] for p in t["pieces"] if p["kind"] == "pipe.pump"]
+                self.assertEqual(len(pumps), 1)
+                engine("undo")
+                engine("tool", active=False)
                 engine("mouse", hold=False)
                 engine("set_walking", active=False)
                 engine("unbuild", part=sluice)
                 engine("act", player=me, action="unbuild", part=made["part"])
                 engine("tick", ticks=2)
                 self.assertEqual(engine("things", kind="lamp")["things"], [])
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+
+class TheBuildTool(unittest.TestCase):
+    """As the app has it: a pointer over the picture, and what it is about to build."""
+
+    @staticmethod
+    def onto(p):
+        """Where a place is in the picture, seen from (0, 7, 10) towards (0, 0.5, 0)."""
+        eye, ahead = (0, 7, 10), (0, -6.5 / math.hypot(6.5, 10), -10 / math.hypot(6.5, 10))
+        up = (0, -ahead[2], ahead[1])
+        off = [p[k] - eye[k] for k in range(3)]
+        dot = lambda a, b: sum(x * y for x, y in zip(a, b))
+        far, half = dot(off, ahead), math.tan(math.radians(25))
+        return {"x": 0.5 + off[0] / far / half / 2 * 720 / 1280, "y": 0.5 - dot(off, up) / far / half / 2}
+
+    def test_all_that_it_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "scene.json"
+            scene.write_text(json.dumps({"version": 1, "nodes": [{"id": 1, "parent": -1, "name": "Ground", "voxel": {
+                "seed": 9, "extent": 16384, "brickDepth": 13, "procedural": str(ROOT / "Examples/ForgeWater/Flat.procedural")}}]}))
+            engine = Engine()
+            try:
+                engine("load_scene", path=str(scene))
+                engine("set_paused", paused=True)
+                engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+                point = lambda p, what="hover", **more: engine("pointer", action=what, **self.onto(p), **more)
+                built = lambda: collections.Counter(p["kind"] for t in engine("things")["things"] for p in t.get("pieces", []))
+                cables = lambda: sum(t["kind"] == "cable" for t in engine("things")["things"])
+
+                # A wall dragged out over the ground, and then up. All of this
+                # while the world stands still.
+                engine("tool", kind="struct.cement.2")
+                empty = engine.picture()
+                point([-3, 0, -5], "down")
+                self.assertEqual(len(point([3, 0, -5], "move")["pieces"]), 4)
+                engine("tool", kind="struct.cement.2", port=1)
+                shown = point([3, 3, -5], "move")["pieces"]
+                self.assertEqual(len(shown), 8)
+                green = lambda p: p[1] > p[0] + 40 and p[1] > p[2] + 30
+                self.assertGreater(count(engine.picture(), green), 3 * count(empty, green), "it is seen before it is there")
+                self.assertEqual(built(), {})
+                point([3, 3, -5], "up")
+                self.assertEqual(built(), {"struct.cement.2": 8})
+                engine("undo")
+                self.assertEqual(built(), {})
+                engine("redo")
+                self.assertEqual(built(), {"struct.cement.2": 8})
+                engine("undo")
+
+                town = int(engine("build", kind="pipe.pump", at=[0, 0, 0], heading=[0, 0, 1], cell=[-8, 0, 0])["part"].split(":")[0])
+                for kind, cell in ("pipe.tank.small", [8, 0, 4]), ("struct.gate.sluice", [-6, -4, -20]), ("power.lamp", [-16, 0, 0]), ("power.pole", [14, 0, -8]):
+                    engine("build", kind=kind, construct=town, cell=cell)
+                engine("tick", ticks=1)
+                had = built()
+                engine("tool", mode="route")
+                point([-1.875, 0.125, 0.75], "click")
+                way = point([2, 0.125, 1.375])["pieces"]
+                self.assertEqual((way[0]["cell"], sum(p["kind"] == "pipe.elbow90" for p in way)), ([-8, 0, 3], 1))
+                point([2, 0.125, 1.375], "click")
+                piped = built()
+                without = piped - collections.Counter(["struct.gate.sluice"])
+                self.assertEqual((piped - had).total(), len(way))
+
+                engine("tool", mode="cable")
+                lamp, pole = [-3.9, 0.6, 0.125], [3.6, 0.6, -1.9]
+                point(lamp, "click")
+                point(pole, "click")
+                self.assertEqual(cables(), 1)
+                # The same two again, and it goes.
+                point(lamp, "click")
+                self.assertEqual(cables(), 0, "on from the pole, back to the lamp")
+                engine("undo")
+                self.assertEqual(cables(), 1)
+
+                engine("tool", mode="operate")
+                gate = [0, 1, -4.8]
+                self.assertEqual(point(gate)["part"], f"{town}:3")
+                point(gate, "down")
+                point([0, 1.8, -4.8], "move")
+                point([0, 1.8, -4.8], "up")
+                engine("tick", ticks=600)
+                state = lambda: engine("things", kind="gate")["things"][0]["open"]
+                self.assertTrue(0.1 < state() < 0.9, state())
+                point(gate, "click")
+                engine("tick", ticks=600)
+                self.assertEqual(state(), 0, "a click shuts one that is open at all")
+
+                engine("tool", mode="remove")
+                point(gate, "click")
+                self.assertEqual(built(), without)
+                for wanted in (piped, piped, had):  # the gate, the cable, the pipe
+                    engine("undo")
+                    self.assertEqual(built(), wanted)
+                self.assertEqual(cables(), 0)
+                for _ in range(3):
+                    engine("redo")
+                self.assertEqual((built(), cables()), (without, 1))
+                engine("tool", active=False)
             finally:
                 self.assertEqual(engine.stop(), 0)
 
@@ -639,6 +750,20 @@ class InOneWorld(unittest.TestCase):
         time.sleep(1)
         seen = {p["id"]: p for p in a("get_scene")["players"]}
         self.assertEqual(seen[other["player"]]["holding"], thing["id"])
+
+        # The build tool asks the server, and takes back what it put up.
+        kinds = lambda e: [p["kind"] for t in e("things", kind="pieces").get("things", []) for p in t["pieces"]]
+        until = lambda e, wanted: any(kinds(e) == wanted or time.sleep(0.05) for _ in range(100))
+        a("tool", kind="pipe.tank.small")
+        self.assertTrue(a("pointer", x=0.5, y=0.7, action="click")["fits"])
+        self.assertTrue(until(b, ["pipe.tank.small"]), kinds(b))
+        time.sleep(0.3)  # until the answer is here as well
+        a("undo")
+        self.assertTrue(until(b, []), (kinds(b), a.said()))
+        time.sleep(0.3)
+        a("redo")
+        self.assertTrue(until(b, ["pipe.tank.small"]), kinds(b))
+        a("tool", active=False)
         self.assertGreater(seen[me["player"]]["at"][0], 2)
         for p in b("get_scene")["players"]:
             self.assertLess(math.dist(p["at"], seen[p["id"]]["at"]), 0.02)

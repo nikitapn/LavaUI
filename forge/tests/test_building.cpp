@@ -464,6 +464,10 @@ TEST_F(Laid, StraightAheadAndRoundACorner) {
   ASSERT_EQ(lay(from, *pipeEnd(*sim, middle({0, 0, 9}))).outcome, Outcome::Done);
   EXPECT_EQ(kinds(), (std::map<std::string, int>{{"pipe.pump", 1}, {"pipe.straight.4", 1}, {"pipe.straight.2", 1}, {"pipe.straight.1", 1}}));
   EXPECT_EQ(loose(), 2) << "the pump's way in, and the far end";
+  const auto open = openPorts(*sim, {0, 0, 0}, 8);
+  ASSERT_EQ(open.size(), 2u);
+  EXPECT_NEAR(open[0].at.z + open[1].at.z, 2.5 + 0.0, 1e-5);
+  EXPECT_EQ(openPorts(*sim, {0, 0, 0}, 1).size(), 1u);
   // On from there, up and aside.
   const PipeEnd on = *pipeEnd(*sim, DVec3{0.125, 0.125, 2.5});
   EXPECT_EQ(on.cell, (Cell{0, 0, 10}));
@@ -539,9 +543,10 @@ TEST_F(Laid, AllOfItOrNothing) {
 
 TEST_F(Laid, ARowOfWallsLeavesOutWhatIsThere) {
   put("struct.cement.1", {24, 0, 20}, c), run(1);
-  const Placing first{{c, {}, "struct.cement.1", {20, 0, 20}, 0, 1}, Placing::By::Ground, {}, Grid{}, true};
+  const Placing first{{c, {}, "struct.cement.1", {20, 0, 20}, 0, 1}, Placing::By::Ground, {}, Grid{}, true, 2, {5.4, 0, 5.5}};
+  EXPECT_EQ(alongRow(first, {{5.4, 0.2, 9}, {0, -0.2f, -3.5f}}, 2), first.build.cell) << "one click is one of them, from any side";
   // Pointed at the ground ten metres on.
-  const Cell to = alongRow(*sim, first, {{15.4, 8, 5.5}, {0, -1, 0}}, 2);
+  const Cell to = alongRow(first, {{15.4, 8, 5.5}, {0, -1, 0}}, 2);
   EXPECT_EQ(to, (Cell{60, 0, 20}));
   const Assemble walls = row(*sim, first, to);
   EXPECT_EQ(walls.put.size(), 10u) << "eleven, but for one";

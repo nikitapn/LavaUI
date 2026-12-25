@@ -320,6 +320,9 @@ struct Simulation::World {
   Outcome program(const Program& how);
   std::optional<ProgramState> program(EntityId id) const;
   void scan();
+  /// Switches a machine, whoever wants it.
+  Outcome flip(const Switch& how);
+  const Changes& catchUp();
   // screens.cpp
   void hear(Signals& signals) const;
   void readScreens(const Signals& signals);

@@ -423,6 +423,7 @@ class Simulation : public Shown {
   Outcome program(const Program& how);
   Outcome design(const Design& how);
   Outcome press(const Press& how);
+  Outcome flip(const Switch& how);
   EntityId join(DVec3 at, Vec3 heading = {0, 0, 1}, WorldId on = 0);
   /// False for an id of something that is gone. A player lets go of everything.
   bool remove(EntityId id);
@@ -439,6 +440,9 @@ class Simulation : public Shown {
   /// One tick: the requests in the order given, then everything that moves.
   /// The answer is good until the next call.
   const Changes& step(std::span<const Request> requests = {});
+  /// What was done from outside since the last tick, for who looks at a world
+  /// that stands still.
+  const Changes& catchUp();
 
   /// Writes the world into a folder at the next tick where all of it agrees;
   /// Changes::saves says how it went. What was saved there before stays good

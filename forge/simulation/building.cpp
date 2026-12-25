@@ -175,7 +175,7 @@ Simulation::Made Simulation::World::build(const Build& how, WorldId on) {
 
 Simulation::Made Simulation::World::build(const Assemble& how, WorldId on) {
   Land* land = this->land(on);
-  if (!parts || !land || how.put.empty() || how.put.size() > kMostAtOnce) return {Outcome::NoSuchThing};
+  if (!parts || !land || (how.put.empty() && (how.away.empty() || !how.construct)) || how.put.size() > kMostAtOnce) return {Outcome::NoSuchThing};
   const auto known = constructs.find(how.construct);
   if (how.construct && (known == constructs.end() || known->second.on != on)) return {Outcome::NoSuchThing};
   for (size_t i = 0; i < how.away.size(); ++i)

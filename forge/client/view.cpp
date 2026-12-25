@@ -723,6 +723,31 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
       for (const Vec3 p : {at(float(i) / kPieces), at(float(i + 1) / kPieces)}) lines.push_back({{p.x, p.y, p.z}, {0.05f, 0.05f, 0.06f, 1}});
   }
 
+  if (shot.ghost && shot.ghost->on == on && world_ && world_->parts()) {
+    learn(world_->parts());
+    const View::Ghost& g = *shot.ghost;
+    for (const Piece& p : g.pieces) {
+      const auto model = models_.find(p.kind);
+      if (model == models_.end()) continue;
+      if (model->second.blocks)
+        for (const CellBox& cells : learned_->find(p.kind)->solids) {
+          const auto [middle, half] = metres(g.grid, p.on(cells));
+          box({g.grid.out(middle), g.grid.pose.turn}, half * 2.0f, g.color, 0.25f, eye, instances);
+        }
+      const Pose pose{g.grid.out(g.grid.middle(p.cell)), g.grid.turnOf(p)};
+      for (const Drawn& d : model->second.pieces) {
+        LFInstance& i = instances.emplace_back(instance(d, pose, eye));
+        i.color[0] = g.color.x, i.color[1] = g.color.y, i.color[2] = g.color.z, i.emissive = 0.25f, i.metallic = 0.1f, i.roughness = 0.5f;
+      }
+    }
+    for (const auto& [a, b, c] : g.lines)
+      for (const DVec3& p : {a, b}) {
+        const Vec3 at(p - eye);
+        // They are lit as if by the sun.
+        lines.push_back({{at.x, at.y, at.z}, {c.x * c.x * 0.3f, c.y * c.y * 0.3f, c.z * c.z * 0.3f, 1}});
+      }
+  }
+
   LFCamera camera{};
   std::ranges::copy(shot.camera.viewProjection(aspect, planet ? 262144.0f : 5000.0f), camera.view_proj);
   camera.eye[3] = 1;  // how much of the light from all round

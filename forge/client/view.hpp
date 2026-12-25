@@ -38,6 +38,18 @@ class View {
   /// After each of its ticks.
   void apply(const Changes& changes);
 
+  /// What is about to be built, and lines to help: seen through nothing.
+  struct Ghost {
+    struct Line {
+      DVec3 from, to;
+      Vec3 color;
+    };
+    Grid grid{};
+    WorldId on = 0;
+    std::vector<Piece> pieces;
+    Vec3 color;
+    std::vector<Line> lines;
+  };
   struct Shot {
     Camera camera;
     /// How much of a tick has passed since the last one, 0 to 1.
@@ -46,6 +58,7 @@ class View {
     EntityId self;
     uint32_t width = 0, height = 0;
     ScreenView::Touch touch{};
+    const Ghost* ghost = nullptr;
   };
   /// Into a buffer of a target of the renderer. What lf_renderer_draw_target
   /// gives back: a sync_file, -1 when it waited, -2 when it failed.

@@ -26,6 +26,13 @@ std::optional<PipeEnd> pipeEnd(const Shown& world, const Pointing& at);
 /// place itself.
 std::optional<PipeEnd> pipeEnd(const Shown& world, DVec3 at, WorldId on = 0);
 
+/// A port that has nothing at it: the middle of its face, and the way out.
+struct OpenPort {
+  DVec3 at;
+  Vec3 way;
+};
+std::vector<OpenPort> openPorts(const Shown& world, DVec3 at, double within, WorldId on = 0);
+
 /// The shortest way with few bends, round what is built, and out of the ground
 /// where that is not much farther. None when there is no way.
 std::optional<Assemble> layPipe(const Shown& world, const PipeEnd& from, const PipeEnd& to);
@@ -33,8 +40,8 @@ std::optional<Assemble> layPipe(const Shown& world, const PipeEnd& from, const P
 /// So many of the first one as reach to a cell, along one or two of the axes
 /// of the grid, and only where there is room. Nothing for less than one.
 Assemble row(const Shown& world, const Placing& first, const Cell& to, WorldId on = 0);
-/// The cell that is pointed at, in the plane through the first one that faces
-/// `across`: the side of what it was put to.
-Cell alongRow(const Shown& world, const Placing& first, const Pointing& at, Way across);
+/// The cell that is pointed at, as far from the first one as the pointer went
+/// since, in the plane that faces `across`: the side of what that was put to.
+Cell alongRow(const Placing& first, const Pointing& at, Way across);
 
 }  // namespace forge

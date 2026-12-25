@@ -1,7 +1,9 @@
 #include "forge/lay.hpp"
 
 #include <cmath>
+#include <map>
 #include <queue>
+#include <tuple>
 #include <unordered_map>
 
 #include "site.hpp"
@@ -122,6 +124,32 @@ std::optional<PipeEnd> pipeEnd(const Shown& world, DVec3 at, WorldId on) {
   return end;
 }
 
+std::vector<OpenPort> openPorts(const Shown& world, DVec3 at, double within, WorldId on) {
+  if (!world.parts() || on >= world.worlds()) return {};
+  const Site site(world, *world.parts(), at, at, within, on);
+  // By whose they are, the cell they are in, and the way they look.
+  struct End {
+    const Built* of;
+    const PartDef::Port* port;
+  };
+  std::map<std::tuple<uint32_t, Cell, Way>, End> ends;
+  for (const Built& b : site.built) {
+    const Turned& is = Turned::at(b.piece->rot);
+    for (const PartDef::Port& port : b.def->ports) ends[{b.construct, b.piece->cell + is(port.cell), is(port.dir)}] = {&b, &port};
+  }
+  std::vector<OpenPort> out;
+  for (const auto& [where, end] : ends) {
+    const auto& [construct, cell, way] = where;
+    const Grid& grid = *end.of->grid;
+    const Cell next = cell + step(way), ahead = step(way);
+    const DVec3 face = grid.out((grid.middle(cell) + grid.middle(next)) * 0.5f);
+    if (length(face - at) > within) continue;
+    if (const auto other = ends.find({construct, next, opposite(way)}); other != ends.end() && other->second.port->fits(*end.port)) continue;
+    out.push_back({face, grid.pose.turn.turn({float(ahead[0]), float(ahead[1]), float(ahead[2])})});
+  }
+  return out;
+}
+
 std::optional<Assemble> layPipe(const Shown& world, const PipeEnd& a, const PipeEnd& b) {
   if (!world.parts() || a.on != b.on) return std::nullopt;
   PipeEnd from = a, to = b;
@@ -226,13 +254,9 @@ std::optional<Assemble> layPipe(const Shown& world, const PipeEnd& a, const Pipe
   return all;
 }
 
-Cell alongRow(const Shown& world, const Placing& first, const Pointing& at, Way across) {
-  const PartDef* def = world.parts() ? world.parts()->find(first.build.kind) : nullptr;
-  if (!def) return first.build.cell;
-  const CellBox own = Piece{0, "", first.build.cell, first.build.rot, 0}.on(def->bounds);
-  const Vec3 middle = metres(first.grid, own).first;
-  const DVec3 from = first.grid.inside(at.from), way = first.grid.inside(at.from + DVec3(normalized(at.ray))) - from;
-  const double m[3] = {middle.x, middle.y, middle.z}, o[3] = {from.x, from.y, from.z}, d[3] = {way.x, way.y, way.z};
+Cell alongRow(const Placing& first, const Pointing& at, Way across) {
+  const DVec3 began = first.grid.inside(first.at), from = first.grid.inside(at.from), way = first.grid.inside(at.from + DVec3(normalized(at.ray))) - from;
+  const double m[3] = {began.x, began.y, began.z}, o[3] = {from.x, from.y, from.z}, d[3] = {way.x, way.y, way.z};
   const size_t axis = across / 2;
   Cell out = first.build.cell;
   const double t = (m[axis] - o[axis]) / d[axis];
