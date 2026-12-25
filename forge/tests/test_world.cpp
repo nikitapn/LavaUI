@@ -254,8 +254,11 @@ std::string with(std::string text, const std::string& a, const std::string& b) {
 }
 /// Steps until the save that was asked for is answered.
 std::string answerOf(Simulation& sim) {
-  for (int i = 0; i < 400; ++i)
+  for (int i = 0; i < 400; ++i) {
+    // As whoever saves does: that many ticks are over before a GPU is.
+    sim.awaitWater();
     if (const Changes& c = sim.step(); !c.saves.empty()) return c.saves[0];
+  }
   return "no answer";
 }
 
