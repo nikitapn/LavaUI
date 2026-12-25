@@ -5,6 +5,7 @@
 #include <deque>
 #include <entt/entity/registry.hpp>
 #include <limits>
+#include <random>
 #include <set>
 
 #include "controller.hpp"
@@ -127,7 +128,12 @@ struct Turbine {
   /// have been too far off.
   double gate = 0, hertz = 0, fault = 0;
 };
-/// What turns a pump.
+/// What a drill has found so far.
+struct Drill {
+  double depth = 0;  ///< m
+  std::vector<Bed> beds;
+};
+/// What turns a pump, or a drill.
 struct Motor {
   PartDef::Motor spec;
   double speed = 0;  ///< 0 to 1
@@ -147,6 +153,8 @@ struct Touchscreen {
   bool own = false;
   ScreenLayout layout;
   PartRef gate{}, turbine{};
+  /// The drills it shows, when it is tied to one.
+  std::vector<PartRef> cores;
   bool changed = false;
   std::vector<Reading> readings;
   /// What its buttons sent last, by channel, and when, counted in presses.
@@ -184,6 +192,8 @@ struct Land {
   LFPhysics* physics = lf_physics_create();
   std::unique_ptr<Ground> ground;
   std::unique_ptr<Water> water;
+  /// Made when somebody asks first.
+  std::optional<Geology> geology;
   bool waterStopped = false;
   std::vector<DVec3> sharedRound;
   std::vector<Cut> cuts;
@@ -234,6 +244,8 @@ struct Was {
   bool on = true;
   std::optional<float> open{}, set{}, head{};
   std::optional<bool> oneWay{};
+  /// How far down a drill was, m.
+  double drilled = 0;
   /// From a file, not built just now.
   bool saved = false;
 };
@@ -447,6 +459,10 @@ struct Simulation::World {
   void plumb(const Construct& in, const Land& land, Pipes& out) const;
   std::vector<LFCmsSolid> solids(const Land& in) const;
   void electrify(double seconds);
+  void drill(double seconds);
+  const Geology& geology(Land& in);
+  /// Where ore and oil are goes by this. Guests are never told.
+  uint32_t geologySeed = std::random_device{}();
   /// Over the middle of a loose thing, no less than its reach under it.
   std::pair<float, Vec3> sea(const Land& in, const Loose& loose) const;
   /// Wakes those of `lapped` whose water is not what they fell asleep with,

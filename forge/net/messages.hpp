@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 12;
+constexpr uint32_t kVersion = 13;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -136,9 +136,17 @@ struct Screens {
   EntityId machine;
   ScreenLayout layout;
 };
+/// What one shows, when that is too much for a fresh packet: the cores of
+/// deep drills.
+struct LongReadings {
+  EntityId machine;
+  Tick tick = 0;
+  std::vector<Reading> readings;
+};
+constexpr size_t kLongReadings = 500;
 
 using ToServer = std::variant<Hello, Ready, Ask, Look>;
-using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers, Heavens, Shows, Screens>;
+using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers, Heavens, Shows, Screens, LongReadings>;
 
 template <class A>
 void io(A& a, Orbit& o) {
@@ -162,6 +170,8 @@ template <class A>
 void io(A& a, Shows& m) { io(a, m.machine), io(a, m.program); }
 template <class A>
 void io(A& a, Screens& m) { io(a, m.machine), io(a, m.layout); }
+template <class A>
+void io(A& a, LongReadings& m) { io(a, m.machine), io(a, m.tick), io(a, m.readings), needs(a, m.readings.size() <= ScreenLayout::kMost); }
 template <class A>
 void io(A& a, Refused& m) { io(a, m.why); }
 template <class A>

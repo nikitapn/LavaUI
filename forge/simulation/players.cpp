@@ -63,7 +63,7 @@ Outcome Simulation::World::flip(const Switch& how) {
   Machine* machine = find<Machine>(how.machine);
   const entt::entity e = directory.find(how.machine);
   const Plumbing* plumbing = machine ? registry.try_get<Plumbing>(e) : nullptr;
-  if (!machine || registry.any_of<Controller, Touchscreen>(e) || !(registry.any_of<Turbine, Lamp>(e) || (plumbing && plumbing->spec.is == PlumbingSpec::Is::Pump))) return Outcome::NoSuchThing;
+  if (!machine || registry.any_of<Controller, Touchscreen>(e) || !(registry.any_of<Turbine, Lamp>(e) || (plumbing && (plumbing->spec.is == PlumbingSpec::Is::Pump || plumbing->spec.is == PlumbingSpec::Is::Drill)))) return Outcome::NoSuchThing;
   if (std::exchange(machine->state.on, how.on) != how.on) on(e).pipesChanged = true;
   return Outcome::Done;
 }

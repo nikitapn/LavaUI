@@ -442,6 +442,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
               say("headMeters", pump && pump->maxHeadMeters == p->spec.head, number(p->spec.head));
             }
           }
+          if (const Drill* d = registry.try_get<Drill>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
           if (const Touchscreen* screen = registry.try_get<Touchscreen>(is.machine)) {
             Json layout;
             if (screen->own && glz::read_json(layout, screen->layout.written())) return undo("a touchscreen cannot be written down");
@@ -471,6 +472,9 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
   }
 
   // MARK: The rest
+  // Whoever has the file can work out where the oil is. Without it what the
+  // drills found would be something else the next time.
+  if (!registry.storage<Drill>().empty()) scene["geology"]["seed"] = int64_t(geologySeed);
   if (surrounding.empty()) drop(scene, "environment");
   else if (const std::string old = text(under(scene, "environment")); old.empty() || (authored.folder / old).lexically_normal() != fs::path(surrounding) || (folder != authored.folder && fs::path(old).is_relative()))
     scene["environment"] = fs::proximate(surrounding, folder, failed).string();

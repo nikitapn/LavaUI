@@ -197,6 +197,18 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          b.vertex({r, hi, glass}, {0, 0, 1}, 1, 0), b.vertex({l, hi, glass}, {0, 0, 1}, 0, 0);
          b.m.indices = {0, 1, 2, 0, 2, 3};
        }},
+      // Four legs, a mast between them, and the motor that turns the rod.
+      {"drill.core",
+       [](Builder& b, const PartDef&) {
+         for (const float x : {-0.1f, 3.1f})
+           for (const float z : {-0.1f, 3.1f}) {
+             b.tube({x, 0.5f, z}, {x, 0.75f, z}, 0.42f, {}, 14);
+             b.tube({x, 0.6f, z}, {1.5f + (x - 1.5f) * 0.16f, 11.2f, 1.5f + (z - 1.5f) * 0.16f}, 0.13f, 0.09f, 10);
+           }
+         b.tube({1.5f, 11.1f, 1.5f}, {1.5f, 11.45f, 1.5f}, 0.5f, 0.3f, 18), b.tube({1.5f, 0.5f, 1.5f}, {1.5f, 11.2f, 1.5f}, 0.1f, {}, 12);
+         b.tube({1.5f, 5.2f, 1.5f}, {1.5f, 7.2f, 1.5f}, 0.62f, {}, 20), b.tube({1.5f, 7.2f, 1.5f}, {1.5f, 7.7f, 1.5f}, 0.62f, 0.25f, 20);
+         b.tube({1.5f, 4.7f, 1.5f}, {1.5f, 5.2f, 1.5f}, 0.25f, 0.62f, 20), b.tube({1.5f, 0.45f, 1.5f}, {1.5f, 0.95f, 1.5f}, 0.55f, 0.4f, 18);
+       }},
       // A rod with a ring that swims on it.
       {"logic.float",
        [](Builder& b, const PartDef&) {

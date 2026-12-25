@@ -1,6 +1,7 @@
 #include "forge/client/screen_view.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <utility>
 #include <vector>
@@ -64,11 +65,50 @@ void widget(Sheet& on, const Widget& w, const Reading& r, bool lit, bool pressed
       if (much > 0.01f) on.box(x, y, std::max(8.0f, wide * much), 14, bad ? kBad : accent, 5);
       break;
     }
+    case Widget::Is::Core: break;  // with the others
     case Widget::Is::Button:
       on.box(w.x, w.y, w.w, w.h, pressed ? kWhite : lit ? brighter(accent) : accent, 7);
       if (lit) on.rim(w.x, w.y, w.w, w.h, kWhite, 2);
       on.words(w.title, w.x + 6, w.y + 2, w.w - 12, w.h - 4, w.h <= 36 ? 13 : 16, pressed ? rgb(18, 22, 30) : rgb(250, 252, 255), true);
       break;
+  }
+}
+constexpr uint32_t colorOf(Rock rock) {
+  switch (rock) {
+    case Rock::Soil: return rgb(92, 66, 44);
+    case Rock::Clay: return rgb(168, 104, 74);
+    case Rock::Sandstone: return rgb(222, 190, 122);
+    case Rock::Shale: return rgb(74, 84, 100);
+    case Rock::Limestone: return rgb(190, 200, 196);
+    case Rock::Granite: return rgb(150, 108, 112);
+  }
+  return kBad;
+}
+
+/// Strips of rock, all to one scale and each as high as it lies: so what
+/// belongs together is level, or is not.
+struct Heights {
+  float top = -INFINITY, low = INFINITY;
+  void add(const Reading& r) {
+    if (r.is == Reading::Is::Good) top = std::max(top, r.top), low = std::min(low, r.top - std::max(r.value, 10.0f));
+  }
+};
+void core(Sheet& on, const Widget& w, const Reading& r, const Heights& all) {
+  on.box(w.x, w.y, w.w, w.h, kCard, 6);
+  on.words(w.title, w.x + 2, w.y + 4, w.w - 4, 16, 12, kDim, true);
+  char text[48] = "NO DRILL";
+  if (r.is == Reading::Is::Good) std::snprintf(text, sizeof text, "%.1f m", double(r.value));
+  on.words(text, w.x + 2, w.y + w.h - 22, w.w - 4, 18, 13, r.is == Reading::Is::Good ? kWhite : kBad, true);
+  if (r.is != Reading::Is::Good) return;
+  const float x = w.x + 6, wide = w.w - 12, from = w.y + 24, high = w.h - 50;
+  const auto place = [&](float height) { return from + high * (all.top - height) / std::max(all.top - all.low, 1.0f); };
+  on.box(x, from, wide, high, rgb(16, 20, 28));
+  float above = 0;
+  for (const Bed& b : r.beds) {
+    const float y = place(r.top - above), h = place(r.top - b.to) - y;
+    on.box(x, y, wide, std::max(h, 1.0f), colorOf(b.is));
+    if (h >= 13) on.words(nameOf(b.is), x, y + h / 2 - 8, wide, 16, wide < 90 ? 10 : 12, b.is == Rock::Sandstone || b.is == Rock::Limestone ? rgb(30, 30, 34) : kWhite, true);
+    above = b.to;
   }
 }
 }  // namespace
@@ -148,6 +188,11 @@ void ScreenView::draw(const Panel& panel, const ScreenState& state) {
     const Touch& t = panel.touch;
     const Widget* under = t.screen ? state.layout.button(t.x, t.y) : nullptr;
     const auto& all = state.layout.widgets;
+    Heights heights;
+    for (size_t i = 0; i < all.size() && i < state.readings.size(); ++i)
+      if (all[i].is == Widget::Is::Core) heights.add(state.readings[i]);
+    for (size_t i = 0; i < all.size() && i < state.readings.size(); ++i)
+      if (all[i].is == Widget::Is::Core) core(on, all[i], state.readings[i], heights);
     for (size_t i = 0; i < all.size(); ++i)
       widget(on, all[i], i < state.readings.size() ? state.readings[i] : Reading{0, Reading::Is::Nothing}, &all[i] == under, &all[i] == under && t.down);
     if (t.cursor)

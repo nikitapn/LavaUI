@@ -144,12 +144,19 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (std::holds_alternative<PartDef::Valve>(def.plumbing)) is = Is::Valve;
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
     else if (def.floats) is = Is::Float;
+    else if (def.drill) is = Is::Drill;
     if (is) {
-      const DVec3 at = def.floats ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
+      const DVec3 at = def.floats || def.drill ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
       if (Plumbing* p = find<Plumbing>(made)) {
         if (const auto* pump = std::get_if<PartDef::Pump>(&def.plumbing)) p->spec.head = was.head.value_or(pump->maxHeadMeters);
         if (const auto* valve = std::get_if<PartDef::Valve>(&def.plumbing)) p->spec.oneWay = was.oneWay.value_or(valve->checkValve);
+      }
+      if (made && def.drill) {
+        Drill& drill = registry.emplace<Drill>(directory.find(made));
+        drill.depth = was.drilled;
+        geology(land).log(at, drill.depth, drill.beds);
+        registry.get<Machine>(directory.find(made)).state.head = float(std::round(drill.depth * 10) / 10);
       }
       if (made && def.motor) registry.emplace<Motor>(directory.find(made), *def.motor, 0.0, was.saved && was.on);
       if (Machine* m = find<Machine>(made); m && *is == Is::Valve) m->state.open = m->state.set = std::clamp(was.set.value_or(1), 0.0f, 1.0f);
@@ -275,6 +282,7 @@ void Simulation::World::putAside(PartRef ref, const Construct::Part& part) {
   Attic is{.kind = part.def->id, .was = {.id = {}, .on = m.state.on}, .name = {}, .program = {}, .screen = {}, .cables = {}};
   if (registry.any_of<Gate>(e)) is.was.open = m.state.open, is.was.set = m.state.set;
   if (const Plumbing* p = registry.try_get<Plumbing>(e)) is.was.set = m.state.set, is.was.head = p->spec.head, is.was.oneWay = p->spec.oneWay;
+  if (const Drill* d = registry.try_get<Drill>(e)) is.was.drilled = d->depth;
   if (const Controller* c = registry.try_get<Controller>(e)) is.name = c->name, is.program = c->keep();
   if (const Touchscreen* s = registry.try_get<Touchscreen>(e); s && s->own) is.screen = s->layout;
   for (const entt::entity c : cables) {

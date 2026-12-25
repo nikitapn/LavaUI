@@ -494,7 +494,16 @@ void Host::after(const Changes& changes) {
     if (const auto [it, fresh] = seen_.try_emplace(id, state); fresh || it->second != state) it->second = state, changed(Kind::Player, id);
   }
   for (const auto& of : changes.machines) changed(Kind::Machine, of.id);
-  for (const EntityId id : changes.readings) changed(Kind::Screen, id);
+  for (const EntityId id : changes.readings) {
+    const auto screen = world_.screen(id);
+    if (!screen || written(screen->readings).size() <= kLongReadings) {
+      changed(Kind::Screen, id);
+      continue;
+    }
+    const Bytes message = written(ToClient(LongReadings{id, world_.tick(), screen->readings}));
+    for (Nearby::Watcher* w : nearby_.watching(id))
+      if (static_cast<Observer*>(w)->since.contains(id)) say(static_cast<Observer&>(*w), message);
+  }
   for (const EntityId id : changes.screens)
     for (Nearby::Watcher* w : nearby_.watching(id))
       if (const auto screen = world_.screen(id); screen && static_cast<Observer*>(w)->since.contains(id)) say(static_cast<Observer&>(*w), written(ToClient(Screens{id, screen->layout})));
@@ -536,7 +545,8 @@ bool Host::write(Writer& w, const Observer& o, const Key& key) const {
     case Kind::Machine: return put(world_.machine(id));
     case Kind::Screen: {
       const auto screen = world_.screen(id);
-      return put(screen ? std::optional(screen->readings) : std::nullopt);
+      // One that never fits would hold up all others.
+      return put(screen && written(screen->readings).size() <= kLongReadings ? std::optional(screen->readings) : std::nullopt);
     }
     case Kind::Water: break;
   }

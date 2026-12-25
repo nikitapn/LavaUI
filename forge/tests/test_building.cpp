@@ -921,6 +921,72 @@ struct Touched : Programmed {
   }
 };
 
+/// The dam is small, so the drills are too.
+struct Drilled : Touched {
+  std::filesystem::path parts() override {
+    const auto file = partsWithPumps(400);
+    std::string all = textOf(file);
+    const std::string draws = "\"watts\": 3000";
+    all.replace(all.find(draws), draws.size(), "\"watts\": 100");
+    std::ofstream(file) << all;
+    return file;
+  }
+  MachineState of(PartRef part) { return *sim->machine(machine(part)); }
+};
+
+TEST_F(Drilled, ACoreIsShownOnTheScreenThatIsTiedToTheDrill) {
+  const PartRef drill = put("drill.core", {30, 0, 12}, c).part;
+  ASSERT_TRUE(machine(drill));
+  run(120);
+  EXPECT_EQ(of(drill).head, 0) << "without electricity it stands";
+  EXPECT_EQ(shows().layout, ScreenLayout::ready(gate, turbine));
+
+  ASSERT_EQ(sim->tie({machine(screen), machine(drill)}), Outcome::Done);
+  run(660);
+  EXPECT_NEAR(of(drill).head, 5, 1);
+  EXPECT_EQ(shows().layout.title, "CORE LOGS");
+  const Reading some = reads("core-1");
+  EXPECT_NEAR(some.value, of(drill).head, 0.6);
+  ASSERT_GE(some.beds.size(), 2u);
+  EXPECT_EQ(some.beds[0].is, Rock::Soil);
+  EXPECT_EQ(some.beds.back().to, some.value);
+
+  ASSERT_EQ(sim->flip({machine(drill), false}), Outcome::Done);
+  run(6);
+  const float stopped = of(drill).head;
+  run(120);
+  EXPECT_EQ(of(drill).head, stopped);
+
+  // Another that is only near is beside it, and has nothing yet.
+  const PartRef second = put("drill.core", {60, 0, 12}, c).part;
+  run(12);
+  ASSERT_EQ(shows().layout.widgets.size(), 3u);
+  EXPECT_EQ(reads("core-2").value, 0);
+  EXPECT_TRUE(reads("core-2").beds.empty());
+  ASSERT_EQ(sim->unbuild(second), Outcome::Done);
+
+  // What it found is the same after a save, and it goes on from there.
+  const Reading before = reads("core-1");
+  again();
+  run(12);
+  EXPECT_EQ(reads("core-1"), before);
+  EXPECT_EQ(of(drill).head, stopped);
+  // And when it is taken down and put up again.
+  const auto had = built();
+  const Piece one = *std::ranges::find(had, drill.part, &Piece::part);
+  ASSERT_EQ(sim->unbuild(drill), Outcome::Done);
+  ASSERT_EQ(sim->build(Assemble{c, {}, {}, {one}}).outcome, Outcome::Done);
+  EXPECT_EQ(of(drill).head, stopped);
+
+  ASSERT_EQ(sim->flip({machine(drill), true}), Outcome::Done);
+  run(18000);
+  EXPECT_EQ(of(drill).head, 150);
+  EXPECT_FALSE(of(drill).on) << "it is as deep as it can";
+  const Reading all = reads("core-1");
+  EXPECT_GT(all.beds.size(), 5u);
+  for (size_t i = 0; i + 1 < before.beds.size(); ++i) EXPECT_EQ(all.beds[i], before.beds[i]);
+}
+
 TEST_F(Touched, ItShowsAndWorksTheFirstGateAndTurbine) {
   const MachineState t = *sim->machine(machine(turbine));
   EXPECT_NEAR(reads("turb-head").value, t.head, 0.02f);

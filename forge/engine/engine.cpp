@@ -1029,7 +1029,7 @@ bool Engine::usable(const PartSpot& part) const {
   const Shown* world = remote_ ? static_cast<const Shown*>(remote_.get()) : world_.get();
   const PartDef* def = world && world->parts() ? world->parts()->find(part.kind) : nullptr;
   const bool plumbing = def && (std::holds_alternative<PartDef::Pump>(def->plumbing) || std::holds_alternative<PartDef::Valve>(def->plumbing));
-  return def && (def->controller || def->screen || def->turbine || def->load || def->panel || plumbing) && world->part(part.part);
+  return def && (def->controller || def->screen || def->turbine || def->load || def->panel || def->drill || plumbing) && world->part(part.part);
 }
 
 std::optional<Action> Engine::turned(EntityId id) {

@@ -410,6 +410,62 @@ TEST_F(Net, TheyBuildTogether) {
   EXPECT_EQ(pieces(sim).size(), 42u);
 }
 
+/// More than a packet holds, and everything else goes on beside it.
+TEST_F(Net, AGuestSeesDeepCores) {
+  // A drill that runs by itself.
+  std::ifstream in(FORGE_PARTS);
+  std::string parts(std::istreambuf_iterator<char>(in), {}), error;
+  const size_t drills = parts.find("\"power\"", parts.find("\"drill.core\""));
+  parts.erase(drills, parts.find('\n', drills) - drills);
+  const auto folder = std::filesystem::temp_directory_path() / ("forge-drills-" + std::to_string(getpid()));
+  std::filesystem::create_directories(folder);
+  std::ofstream(folder / "parts.json") << parts;
+  ASSERT_TRUE(sim.setParts(folder / "parts.json", error)) << error;
+  // Guests have the same.
+  const auto guest = [&](uint32_t seed) -> Client& { return *clients.emplace_back(std::make_unique<Client>(*host, kRough, seed, Bytes{}, folder)); };
+  // A small dam, for a screen without power shows nothing.
+  ASSERT_TRUE(sim.setGround({.recipe = kExamples / "ForgeWater/Flat.procedural", .planet = {}}, error)) << error;
+  ASSERT_TRUE(sim.startWater(nullptr, {}, error)) << error;
+  const auto wall = [&](DVec3 lo, DVec3 hi) { EXPECT_TRUE(sim.addSolidBox((hi - lo) * 0.5, {(lo + hi) * 0.5, {}})); };
+  wall({-7, -1, -7}, {-6, 5, 7}), wall({6, -1, -7}, {7, 5, 7}), wall({-6, -1, -7}, {6, 5, -6});
+  wall({-6, -1, 6}, {-1.5, 5, 7}), wall({1.5, -1, 6}, {6, 5, 7}), wall({-1.5, 2, 6}, {1.5, 5, 7});
+  const auto turbine = sim.build({.construct = 0, .pose = {{-1.5, 0, 6}, {}}, .kind = "power.turbine", .cell = {0, -4, 0}});
+  ASSERT_EQ(turbine.outcome, Outcome::Done);
+  const auto drill = sim.build({.construct = turbine.part.construct, .kind = "drill.core", .cell = {10, 0, 14}}), screen = sim.build({.construct = turbine.part.construct, .kind = "logic.hmi", .cell = {18, 0, 14}});
+  ASSERT_EQ(sim.tie({sim.part(turbine.part), sim.part(screen.part)}), Outcome::Done);
+  for (int i = 0; i < 60; ++i) {
+    sim.pour({0, 1.2, 0}, 1.4);
+    for (int k = 0; k < 6; ++k) sim.step();
+  }
+  const auto gate = sim.build({.construct = drill.part.construct, .kind = "struct.gate.sluice", .cell = {30, 0, 30}});
+  ASSERT_EQ(screen.outcome, Outcome::Done);
+  ASSERT_EQ(gate.outcome, Outcome::Done);
+  ScreenLayout many{"Cores", {}};
+  for (size_t i = 0; i < ScreenLayout::kMost; ++i)
+    many.widgets.push_back({.id = "c" + std::to_string(i), .is = ScreenLayout::Widget::Is::Core, .w = 10, .h = 10, .reads = ScreenLayout::Widget::Reads::Core, .shows = drill.part});
+  ASSERT_EQ(drill.outcome, Outcome::Done);
+  ASSERT_EQ(sim.design({sim.part(screen.part), many}), Outcome::Done);
+  open();
+  Client& a = guest(3);
+  ASSERT_TRUE(all()) << clients.back()->world->failure();
+  run(1800);
+  const auto reads = [&](const Shown& w) { return w.screen(w.part(screen.part)).value_or(ScreenState{}).readings; };
+  EXPECT_GT(net::written(reads(sim)).size(), net::kFreshBytes);
+  ASSERT_EQ(reads(*a.world).size(), many.widgets.size());
+  EXPECT_GE(reads(*a.world)[0].beds.size(), 2u);
+  EXPECT_NEAR(reads(*a.world)[0].value, reads(sim)[0].value, 1);
+  // The gate is told of at once.
+  ASSERT_EQ(sim.set({sim.part(gate.part), 0.0f}), Outcome::Done);
+  run(30);
+  EXPECT_EQ(a.world->machine(a.world->part(gate.part))->set, 0);
+  // Who comes later sees it all.
+  Client& late = guest(5);
+  ASSERT_TRUE(all()) << clients.back()->world->failure();
+  run(120);
+  EXPECT_GE(reads(*late.world).at(0).beds.size(), 2u);
+  std::filesystem::remove_all(folder);
+}
+
 /// A guest writes a program for a controller, and reads how it does.
 TEST_F(Net, AGuestWritesAProgram) {
   std::string error;
@@ -1265,7 +1321,7 @@ TEST_F(Net, NonsenseHurtsNobody) {
   const std::vector<Bytes> downs = {written(ToClient(two)), written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
                                     written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{{}, 1, false, 1}}})), written(ToClient(Removed{1, {{5, 1}}})),
                                     written(Fresh{1, 5, 0, 0, Gait{}}), written(Fresh{2, 6, 0, 0, elsewhere}), written(ToClient(Levels{1, Bytes(9)})), written(ToClient(Rivers{1, Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)})),
-                                    written(ToClient(Screens{{9, 1}, ScreenLayout::ready({1, 2}, {1, 3})})), written(ToClient(Shows{{9, 1}, {ProgramState::Is::Running, "a", "b", {"c"}, 5, "d"}})),
+                                    written(ToClient(Screens{{9, 1}, ScreenLayout::ready({1, 2}, {1, 3})})), written(ToClient(LongReadings{{9, 1}, 5, {{1, Reading::Is::Good, 2, {{Rock::Clay, 1}, {Rock::Shale, 3}}}}})), written(ToClient(Shows{{9, 1}, {ProgramState::Is::Running, "a", "b", {"c"}, 5, "d"}})),
                                     written(ToClient(Added{1, {{{7, 1}, 0, PiecesSpec{1, {}, {{1, "struct.cement.1", {0, 0, 0}, 0, 0}, {2, "no.such", {9, 0, 0}, 23, 9}}}, {}, {}, {}},
                                                                {{8, 1}, 0, GateSpec{{}, {1, 1, 1}, {0, 2, 0}}, {}, {}, MachineState{}},
                                                                {{9, 1}, 0, PlumbingSpec{}, {}, {}, MachineState{}, {}, {1, 2}}}}))};

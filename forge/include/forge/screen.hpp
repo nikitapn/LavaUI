@@ -4,10 +4,12 @@
 // button says; who looks at one only draws it.
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "forge/geology.hpp"
 #include "forge/parts.hpp"
 
 namespace forge {
@@ -17,11 +19,12 @@ struct ScreenLayout {
   static constexpr size_t kMost = 64, kLongest = 128;
 
   struct Widget {
-    enum class Is : uint8_t { Label, Readout, Gauge, Button };
+    /// Cores are strips of rock side by side, by how high it lies.
+    enum class Is : uint8_t { Label, Readout, Gauge, Button, Core };
     /// Of the world: what is made and used, kW. Of `part`: how far the water
     /// falls, m, what goes through, m3/s, and how far it is open, in hundredths.
     /// Or what is sent on `path`, as a program names it.
-    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz };
+    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz, Core };
     /// Opens `part` by `value`, or by so much more, turns it on or off, sends
     /// on a channel, or has the screen itself changed, which is for the app.
     enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit, Pump };
@@ -58,6 +61,9 @@ struct ScreenLayout {
   /// What one shows that nobody changed yet, for the first of the gates and
   /// turbines there are.
   static ScreenLayout ready(PartRef gate, PartRef turbine);
+  /// Of one that is tied to a drill: what those brought up.
+  static constexpr size_t kMostCores = 6;
+  static ScreenLayout cores(std::span<const PartRef> drills);
 
   /// As the editor keeps it (Sources/LavaForgeCore/HMILayout.swift).
   static std::optional<ScreenLayout> read(std::string_view json);
@@ -71,7 +77,10 @@ struct Reading {
   enum class Is : uint8_t { Good, Offline, Nothing };
   float value = 0;
   Is is = Is::Good;
-  friend constexpr bool operator==(const Reading&, const Reading&) = default;
+  /// Of a core: how high it begins, m, and the rock from there down.
+  float top = 0;
+  std::vector<Bed> beds{};
+  friend bool operator==(const Reading&, const Reading&) = default;
 };
 
 struct ScreenState {

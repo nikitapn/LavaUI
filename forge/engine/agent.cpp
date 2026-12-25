@@ -69,10 +69,17 @@ struct AgentPlayer {
   bool helm = false;
   std::optional<double> water_over_feet;
 };
+struct AgentBed {
+  std::string rock;
+  float to = 0;
+};
 struct AgentReading {
   std::string widget;
   float value = 0;
   std::string is;
+  /// Of a core.
+  std::optional<float> top{};
+  std::optional<std::vector<AgentBed>> beds{};
 };
 struct AgentPiece {
   std::string part, kind;
@@ -309,7 +316,7 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
     is("gate", g->pose.at);
   } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-    is(p->is == PlumbingSpec::Is::Pump ? "pump" : p->is == PlumbingSpec::Is::Valve ? "valve" : p->is == PlumbingSpec::Is::Tank ? "tank" : "float", p->at);
+    is(p->is == PlumbingSpec::Is::Pump ? "pump" : p->is == PlumbingSpec::Is::Valve ? "valve" : p->is == PlumbingSpec::Is::Tank ? "tank" : p->is == PlumbingSpec::Is::Float ? "float" : "drill", p->at);
   } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));
     out.pieces.emplace();
@@ -634,6 +641,11 @@ void Agent::handle(const std::string& line, Answer answer) {
         if (widgets[i].reads != ScreenLayout::Widget::Reads::Nothing) {
           const Reading& r = screen->readings[i];
           reply.readings->push_back({widgets[i].id, r.value, r.is == Reading::Is::Good ? "good" : r.is == Reading::Is::Offline ? "offline" : "none"});
+          if (widgets[i].reads == ScreenLayout::Widget::Reads::Core) {
+            AgentReading& to = reply.readings->back();
+            to.top = r.top, to.beds.emplace();
+            for (const Bed& b : r.beds) to.beds->push_back({nameOf(b.is), b.to});
+          }
         }
     } else if (cmd == "parts") {
       reply.kinds.emplace();

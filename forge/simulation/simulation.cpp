@@ -297,7 +297,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   for (const Request& r : requests) answer(r);
   if (!stale.empty()) putUp();
   moveGates();
-  if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), scan();
+  if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), drill(kPowerEvery * double(kTickSeconds)), scan();
   if (tick % kWaterEvery == 0) {
     for (auto& in : lands) in->eyes.clear();
     for (const entt::entity e : players) on(e).eyes.push_back(registry.get<Player>(e).walk.at());

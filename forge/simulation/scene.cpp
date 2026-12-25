@@ -92,7 +92,7 @@ struct Node {
 };
 struct PartState {
   std::optional<bool> enabled;
-  std::optional<float> openFraction, headMeters;
+  std::optional<float> openFraction, headMeters, drilled;
   std::optional<bool> checkValve;
   std::optional<uint8_t> material;
   std::optional<std::string> program, controllerName;
@@ -128,6 +128,10 @@ struct Scene {
   std::vector<Cable> cables;
   std::optional<Sky> sky;
   std::string environment;
+  struct Geology {
+    uint32_t seed = 0;
+  };
+  std::optional<Geology> geology;
 };
 }  // namespace scenefile
 
@@ -257,6 +261,8 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
   };
   const auto in = [&](const Placed* w) -> Land& { return w ? *w->land : *lands[0]; };
 
+  if (scene.geology) geologySeed = scene.geology->seed;
+
   // MARK: Nodes
   for (const auto& n : scene.nodes) {
     if (n.script && (n.voxel || n.terrain)) left("the script " + n.script->name);
@@ -357,7 +363,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       if (p.id == 0 || p.id > 0xffff || made->parts.contains(p.id)) return "the construct \"" + c.name + "\" has two parts of one number";
       const scenefile::PartState state = p.state.value_or(scenefile::PartState{});
       stand(*made, {p.id, p.partId, p.cell, uint8_t(p.rot), state.material.value_or(0)}, *def,
-            {{}, state.enabled.value_or(true), state.openFraction, state.openFraction, state.headMeters, state.checkValve, true});
+            {{}, state.enabled.value_or(true), state.openFraction, state.openFraction, state.headMeters, state.checkValve, std::clamp(double(state.drilled.value_or(0)), 0.0, 150.0), true});
       const entt::entity e = made->parts.at(p.id).machine;
       if (state.hmiLayout && e != entt::null && registry.all_of<Touchscreen>(e)) {
         if (auto layout = ScreenLayout::read(state.hmiLayout->str)) design({id(e), std::move(*layout)});

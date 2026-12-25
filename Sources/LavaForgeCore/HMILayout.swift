@@ -9,6 +9,8 @@ public enum HMIBinding: Equatable, Codable, Sendable {
     case turbineHead(part: PartRef)
     case turbineFlow(part: PartRef)
     case gateOpen(part: PartRef)
+    /// The rock that a core drill brought up.
+    case core(part: PartRef)
     case plcSignal(path: String)
 }
 
@@ -30,6 +32,7 @@ public struct HMIWidget: Identifiable, Equatable, Codable, Sendable {
         case readout
         case gauge
         case button
+        case core
     }
 
     public var id: String

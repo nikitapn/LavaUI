@@ -37,6 +37,7 @@ public enum ProceduralPartMeshes {
         case "logic.plc.led":   return makePLCStatusLed(cs: cs)
         case "logic.hmi":       return makeHMIHousing(cs: cs)
         case "logic.hmi.screen": return makeHMIScreenQuad(cs: cs)
+        case "drill.core":      return makeCoreDrill(cs: cs)
         case "logic.float":     return makeFloat(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
@@ -520,6 +521,24 @@ public enum ProceduralPartMeshes {
         ]
         let indices: [UInt32] = [0, 1, 2, 0, 2, 3]
         return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
+    }
+
+    /// Four legs, a mast between them, and the motor that turns the rod.
+    private static func makeCoreDrill(cs: Float) -> MeshData {
+        var b = Builder()
+        func tube(_ from: Vec3, _ to: Vec3, _ a: Float, _ c: Float? = nil, _ sides: Int = 18) {
+            b.addCylinder(from: from * cs, to: to * cs, radiusA: a * cs, radiusB: (c ?? a) * cs, sides: sides)
+        }
+        for x: Float in [-0.1, 3.1] {
+            for z: Float in [-0.1, 3.1] {
+                tube(Vec3(x, 0.5, z), Vec3(x, 0.75, z), 0.42, nil, 14)
+                tube(Vec3(x, 0.6, z), Vec3(1.5 + (x - 1.5) * 0.16, 11.2, 1.5 + (z - 1.5) * 0.16), 0.13, 0.09, 10)
+            }
+        }
+        for (lo, hi, a, c) in [(11.1, 11.45, 0.5, 0.3), (0.5, 11.2, 0.1, 0.1), (5.2, 7.2, 0.62, 0.62), (7.2, 7.7, 0.62, 0.25), (4.7, 5.2, 0.25, 0.62), (0.45, 0.95, 0.55, 0.4)] as [(Float, Float, Float, Float)] {
+            tube(Vec3(1.5, lo, 1.5), Vec3(1.5, hi, 1.5), a, c)
+        }
+        return b.finish()
     }
 
     /// A rod with a ring that swims on it.

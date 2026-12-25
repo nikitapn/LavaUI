@@ -359,6 +359,22 @@
     "roughness": 0.34
   },
   {
+    "id": "drill.core",
+    "displayName": "Core Drill",
+    "category": "machine",
+    "hierarchyPath": ["Geology", "Prospecting"],
+    "summary": "400 V (3 kW) rig that drills straight down to 150 m, half a meter a second, and brings up a core. Tie a touchscreen to it to see the layers of rock.",
+    "footprint": {"box": [4, 12, 4]},
+    "footing": 1,
+    "allowsTerrainOverlap": true,
+    "ports": [],
+    "power": {"reach": 40, "role": {"motor": {"inrush": 3, "spinUpSeconds": 1, "volts": 400, "watts": 3000}}, "terminals": [[[0, 2.75, 0]]]},
+    "mesh": {"procedural": {"_0": "drill.core"}},
+    "defaultColor": [0.86, 0.36, 0.16, 1],
+    "metallic": 0.35,
+    "roughness": 0.4
+  },
+  {
     "id": "logic.float",
     "displayName": "Float Sensor",
     "category": "power",

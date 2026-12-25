@@ -26,7 +26,7 @@ struct Path {
 };
 struct Binding {
   std::optional<Nothing> powerMadeKw, powerUsedKw, gridHz;
-  std::optional<Of> turbineHead, turbineFlow, gateOpen;
+  std::optional<Of> turbineHead, turbineFlow, gateOpen, core;
   std::optional<Path> plcSignal;
 };
 struct SetGate {
@@ -67,7 +67,7 @@ struct Layout {
   std::string title;
   std::vector<Widget> widgets;
 };
-constexpr std::array<const char*, 4> kKinds{"label", "readout", "gauge", "button"};
+constexpr std::array<const char*, 5> kKinds{"label", "readout", "gauge", "button", "core"};
 }  // namespace screenfile
 
 std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
@@ -93,6 +93,7 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
       else if (b->turbineHead) to.reads = Reads::Head, to.shows = ref(b->turbineHead->part);
       else if (b->turbineFlow) to.reads = Reads::Flow, to.shows = ref(b->turbineFlow->part);
       else if (b->gateOpen) to.reads = Reads::Open, to.shows = ref(b->gateOpen->part);
+      else if (b->core) to.reads = Reads::Core, to.shows = ref(b->core->part);
       else if (b->plcSignal) to.reads = Reads::Signal, to.path = b->plcSignal->path;
     }
     if (const auto& a = w.action) {
@@ -127,6 +128,7 @@ std::string ScreenLayout::written() const {
       case Reads::Open: b.gateOpen = {shows}; break;
       case Reads::Signal: b.plcSignal = {w.path}; break;
       case Reads::Hertz: b.gridHz.emplace(); break;
+      case Reads::Core: b.core = {shows}; break;
     }
     if (w.reads != Reads::Nothing) to.binding = std::move(b);
     screenfile::Action a;
@@ -152,7 +154,7 @@ std::string ScreenLayout::written() const {
 bool ScreenLayout::sound() const {
   return title.size() <= kLongest && widgets.size() <= kMost && std::ranges::all_of(widgets, [](const Widget& w) {
     const auto real = [](std::initializer_list<float> all) { return std::ranges::all_of(all, [](float v) { return std::isfinite(v); }); };
-    return w.is <= Widget::Is::Button && w.reads <= Widget::Reads::Hertz && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
+    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Core && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
            std::max({w.id.size(), w.title.size(), w.path.size(), w.unit.size()}) <= kLongest;
   });
 }
@@ -214,6 +216,15 @@ ScreenLayout ScreenLayout::ready(PartRef gate, PartRef turbine) {
   return out;
 }
 
+ScreenLayout ScreenLayout::cores(std::span<const PartRef> drills) {
+  ScreenLayout out{"CORE LOGS", {edit()}};
+  const float wide = (kWidth - 24) / float(std::max<size_t>(drills.size(), 1));
+  for (size_t i = 0; i < drills.size(); ++i)
+    out.widgets.push_back({.id = "core-" + std::to_string(i + 1), .is = Widget::Is::Core, .x = 12 + float(i) * wide, .y = 58, .w = wide - 6, .h = kHeight - 66,
+                           .title = "#" + named(drills[i]), .reads = Widget::Reads::Core, .shows = drills[i], .unit = "m"});
+  return out;
+}
+
 // MARK: In the world
 
 /// The one pressed last first, so that of two for the same thing the last press
@@ -238,13 +249,35 @@ void Simulation::World::readScreens(const Signals& signals) {
   for (const entt::entity e : registry.view<Gate, Machine>()) first(e, firsts[registry.get<On>(e).on].first);
   for (const entt::entity e : registry.view<Turbine, Machine>()) first(e, firsts[registry.get<On>(e).on].second);
 
+  std::set<entt::entity> drilled;  // what is tied to a drill
+  if (!registry.storage<Drill>().empty())
+    for (const entt::entity e : cables) {
+      const Cable& c = registry.get<Cable>(e);
+      if (registry.any_of<Drill>(c.a)) drilled.insert(c.b);
+      if (registry.any_of<Drill>(c.b)) drilled.insert(c.a);
+    }
+  /// The nearest ones, in the order of their numbers.
+  const auto coresFor = [&](const Machine& of, WorldId where) {
+    std::vector<std::pair<double, PartRef>> all;
+    for (const auto [e, drill, machine, is] : registry.view<Drill, Machine, On>().each())
+      if (is.on == where && machine.part.construct) all.push_back({length(machine.at - of.at), machine.part});
+    const auto order = [](PartRef p) { return std::pair(p.construct, p.part); };
+    std::ranges::sort(all, {}, [&](const auto& a) { return std::pair(a.first, order(a.second)); });
+    if (all.size() > ScreenLayout::kMostCores) all.resize(ScreenLayout::kMostCores);
+    std::vector<PartRef> out;
+    for (const auto& [far, part] : all) out.push_back(part);
+    std::ranges::sort(out, {}, order);
+    return out;
+  };
+
   for (const auto [e, screen, machine] : view.each()) {
     const Land& in = on(e);
     const auto& [gate, turbine] = firsts[in.id];
     bool fresh = false;
-    if (!screen.own && (screen.layout.widgets.empty() || screen.gate != gate || screen.turbine != turbine)) {
-      screen.gate = gate, screen.turbine = turbine;
-      screen.layout = ScreenLayout::ready(gate, turbine);
+    std::vector<PartRef> cores = !screen.own && drilled.contains(e) ? coresFor(machine, in.id) : std::vector<PartRef>{};
+    if (!screen.own && (screen.layout.widgets.empty() || screen.gate != gate || screen.turbine != turbine || screen.cores != cores)) {
+      screen.gate = gate, screen.turbine = turbine, screen.cores = std::move(cores);
+      screen.layout = screen.cores.empty() ? ScreenLayout::ready(gate, turbine) : ScreenLayout::cores(screen.cores);
       fresh = true;
     }
     if (std::exchange(screen.changed, false)) fresh = true;
@@ -268,8 +301,17 @@ void Simulation::World::readScreens(const Signals& signals) {
           if (!shows) r.is = Reading::Is::Nothing;
           else r.value = w.reads == Reads::Head ? shows->state.head : w.reads == Reads::Flow ? shows->state.flow : shows->state.open * 100;
           break;
+        case Reads::Core:
+          if (const Drill* d = part && part->machine != entt::null ? registry.try_get<Drill>(part->machine) : nullptr) {
+            // By the half metre: it is told anew each time.
+            r.value = std::floor(float(d->depth) * 2 + 0.01f) / 2;
+            r.top = float(geology(*lands[in.id]).height(registry.get<Plumbing>(part->machine).spec.at));
+            for (const Bed& b : d->beds)
+              if (r.beds.empty() || r.beds.back().to < r.value) r.beds.push_back({b.is, std::min(b.to, r.value)});
+          } else r.is = Reading::Is::Nothing;
+          break;
         case Reads::Signal:
-          if (const auto* s = signals.find(w.path)) r = {s->value.number, s->online ? Reading::Is::Good : Reading::Is::Offline};
+          if (const auto* s = signals.find(w.path)) r.value = s->value.number, r.is = s->online ? Reading::Is::Good : Reading::Is::Offline;
           else r.is = Reading::Is::Nothing;
           break;
       }

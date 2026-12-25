@@ -24,7 +24,7 @@ final class BuildSystemTests: XCTestCase {
 
     func testBuiltInCatalogAndProceduralMeshesAreValid() {
         let catalog = PartCatalog.default
-        XCTAssertEqual(catalog.allParts.count, 27)
+        XCTAssertEqual(catalog.allParts.count, 28)
 
         for part in catalog.allParts {
             XCTAssertFalse(part.footprint.isEmpty, "Empty footprint for \(part.id)")
@@ -47,7 +47,7 @@ final class BuildSystemTests: XCTestCase {
     /// parts.json, whose footprints are short for lists of cells.
     func testPartsComeFromTheirFile() throws {
         let catalog = PartCatalog.default
-        XCTAssertEqual(catalog.orderedIds.count, 27)
+        XCTAssertEqual(catalog.orderedIds.count, 28)
         XCTAssertEqual(catalog.orderedIds.first, "pipe.straight.1")
         XCTAssertEqual(catalog["power.turbine"]?.footprint, PartDef.boxFootprint(12, 17, 4))
         // Hollow, and narrow at its top.
@@ -72,7 +72,7 @@ final class BuildSystemTests: XCTestCase {
 
         // Full tree preserves all parts.
         let fullTree = catalog.buildTree()
-        XCTAssertEqual(fullTree.map(\.title), ["Hydraulics", "Structures", "Power", "Props"])
+        XCTAssertEqual(fullTree.map(\.title), ["Hydraulics", "Structures", "Power", "Geology", "Props"])
         let totalInTree = fullTree.reduce(0) { $0 + $1.totalPartCount }
         XCTAssertEqual(totalInTree, catalog.allParts.count)
 

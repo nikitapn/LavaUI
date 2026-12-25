@@ -194,6 +194,24 @@ Pipes Simulation::World::pipes(const Land& in) const {
   return out;
 }
 
+const Geology& Simulation::World::geology(Land& in) {
+  if (!in.geology) in.geology.emplace(geologySeed + in.id * 0x9e3779b9u, in.settings.planetRadius, in.settings.airless);
+  return *in.geology;
+}
+
+void Simulation::World::drill(double seconds) {
+  /// m/s, and how far down it can.
+  constexpr double kSpeed = 0.5, kDeepest = 150;
+  for (const auto [e, drill, plumbing, machine] : registry.view<Drill, Plumbing, Machine>().each()) {
+    const Motor* motor = registry.try_get<Motor>(e);
+    if (!machine.state.on || drill.depth >= kDeepest || (motor && motor->speed < 0.9)) continue;
+    drill.depth = std::min(drill.depth + kSpeed * seconds, kDeepest);
+    geology(on(e)).log(plumbing.spec.at, drill.depth, drill.beds);
+    machine.state.head = float(std::round(drill.depth * 10) / 10);
+    if (drill.depth >= kDeepest) machine.state.on = false;
+  }
+}
+
 /// What the water gives the turbines, and where the electricity goes. The grid
 /// is made anew each time from what is there, and goes on from what its
 /// machines and cables remember: so anything may be built meanwhile.
@@ -274,8 +292,8 @@ void Simulation::World::electrify(double seconds) {
     if (const Plumbing* p = registry.try_get<Plumbing>(e)) {
       const Water* water = on(e).water.get();
       if (p->spec.is == PlumbingSpec::Is::Tank) m.state.level = water ? water->tank(pipeOf(m.part)) : 0;
-      else if (p->spec.is != PlumbingSpec::Is::Float) m.state.flow = water ? water->turbine(pipeOf(m.part)).flow : 0;
-      else {
+      else if (p->spec.is == PlumbingSpec::Is::Pump || p->spec.is == PlumbingSpec::Is::Valve) m.state.flow = water ? water->turbine(pipeOf(m.part)).flow : 0;
+      else if (p->spec.is == PlumbingSpec::Is::Float) {
         const auto wet = water ? water->at(p->spec.at) : std::nullopt;
         // By the centimetre: waves would tell everybody of nothing.
         m.state.level = float(wet ? std::round(std::max(wet->over, 0.0) * 100) / 100 : 0);

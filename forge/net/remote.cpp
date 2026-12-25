@@ -448,6 +448,12 @@ void Remote::sure(const Bytes& bytes) {
     if (things_.contains(shows->machine)) programs_[shows->machine] = std::move(shows->program);
   } else if (auto* screen = std::get_if<Screens>(&*message)) {
     if (things_.contains(screen->machine)) screens_[screen->machine].is.layout = std::move(screen->layout), next_.screens.push_back(screen->machine);
+  } else if (auto* m = std::get_if<LongReadings>(&*message)) {
+    if (!things_.contains(m->machine)) return;
+    Screen& screen = screens_[m->machine];
+    if (screen.at >= m->tick) return;
+    screen.at = m->tick, screen.is.readings = std::move(m->readings);
+    next_.readings.push_back(m->machine);
   } else if (const auto* m = std::get_if<You>(&*message)) {
     you_ = m->player;
     me_ = std::make_unique<Me>();

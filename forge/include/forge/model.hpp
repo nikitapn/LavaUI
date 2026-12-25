@@ -241,7 +241,7 @@ struct MachineState {
   /// time.
   float open = 0, set = 0;
   /// A turbine's water: m3/s through it, and how far it falls, m. A pump and
-  /// a valve have it as well.
+  /// a valve have it as well. How far down a drill is, m, is its head.
   float flow = 0;
   float head = 0;
   /// Its volts over what it is made for, a pylon's as they are, and what it

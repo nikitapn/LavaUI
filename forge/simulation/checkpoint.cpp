@@ -97,6 +97,7 @@ struct Saved {
       bool running = true;
       float open = 0, set = 0, head = 0;
       bool oneWay = false;
+      std::optional<double> drilled{};
       struct Does {
         std::string name;
         Controller::Kept program;
@@ -147,6 +148,7 @@ struct Saved {
   std::string parts;
   std::string surrounding;
   uint32_t lastConstruct = 0;
+  std::optional<uint32_t> geology;
   std::vector<Town> constructs;
   struct Called {
     EntityId id;
@@ -207,6 +209,9 @@ struct SavedVersion {
 };
 
 namespace {
+
+/// A drill goes no deeper than its rod is long, whatever a file says.
+double drilledSoFar(std::optional<double> depth) { return depth && *depth > 0 ? std::min(*depth, 150.0) : 0; }
 
 constexpr const char* kManifest = "world.json";
 constexpr glz::opts kStrict{.error_on_unknown_keys = true, .error_on_missing_keys = true};
@@ -369,7 +374,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   }
   if (parts) out.parts = from(folder, parts->file);
   out.surrounding = from(folder, surrounding);
-  out.lastConstruct = lastConstruct;
+  out.lastConstruct = lastConstruct, out.geology = geologySeed;
   for (const auto& [number, c] : constructs) {
     Saved::Town& to = out.constructs.emplace_back(Saved::Town{number, c.next, c.name, c.on, c.grid.pose, c.grid.cell, {}, {}});
     for (const auto& [n, part] : c.parts) {
@@ -378,6 +383,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       const MachineState& s = registry.get<Machine>(part.machine).state;
       one.machine = id(part.machine), one.running = s.on, one.open = s.open, one.set = s.set;
       if (const Plumbing* p = registry.try_get<Plumbing>(part.machine)) one.head = p->spec.head, one.oneWay = p->spec.oneWay;
+      if (const Drill* d = registry.try_get<Drill>(part.machine)) one.drilled = d->depth;
       if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
       if (const Touchscreen* t = registry.try_get<Touchscreen>(part.machine)) {
         auto& kept = one.screen.emplace();
@@ -445,6 +451,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
 
   tick = in.tick;
   serial = in.serial;
+  geologySeed = in.geology.value_or(geologySeed);
   if (in.sky) {
     if (const std::string wrong = in.sky->problem(); !wrong.empty()) return "world.json: its sky: " + wrong;
     sky = std::move(in.sky);
@@ -492,7 +499,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
           !room(*made, *def, one.is) || made->parts.contains(one.is.part))
         return "world.json: a part cannot stand where it does";
-      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, true});
+      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), true});
       const entt::entity machine = made->parts.at(one.is.part).machine;
       good &= (machine != entt::null) == bool(one.machine);
       Controller* c = machine == entt::null ? nullptr : registry.try_get<Controller>(machine);

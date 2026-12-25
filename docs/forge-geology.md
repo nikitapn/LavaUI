@@ -1,7 +1,7 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed. Step 0 is built, the rest is not.** Numbers marked *guess* are to be tuned by
-playing. What was [decided](#decisions) is at the end.
+**Status: agreed. Steps 0 and 1 are built, the rest is not.** Numbers marked
+*guess* are to be tuned by playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
 only what players changed. Treat an oil field as one tank with a pressure, not as
@@ -36,15 +36,19 @@ A guest who knew the geology seed could compute every oil field. So:
   alone. It is not the seed of the terrain, which guests need.
 - Guests are told what instruments found: core logs, gauge readings, ore that is
   laid bare. Never the seed, nor a field's true size.
+- A scene file that has a drill in it keeps the seed too, or its cores would show
+  other rock when it is opened again. Who starts a server for others from a scene
+  should give them the scene without its `geology`.
 - Deposits written into a scene file can be read by whoever has the file. That is
   fine for a tutorial, and not for a competition.
 
 ## Rock layers
 
-One function, `rockAt(place)`, gives the kind of rock at any point: topsoil, clay,
+One function, `Geology::at` ([geology.cpp](../forge/simulation/geology.cpp)), gives the kind of rock at any point: topsoil, clay,
 sandstone, shale, limestone, granite. Layers go by height over the planet's
 middle, bent by slow noise. They do not follow the surface, so a valley or a pit
-cuts through them and shows them in its walls.
+cuts through them. The walls of a pit do not show them yet: that comes with the
+[material byte](#ore).
 
 An oil trap bends the layers over it into a dome:
 
@@ -60,16 +64,17 @@ An oil trap bends the layers over it into a dome:
 This is what makes prospecting a skill. Someone who finds the shale 20 m higher in
 one core than in another knows which way to go, with nothing drawn on a map.
 
-Traps come from the seed too: the planet is cut into areas of some kilometres
+Traps come from the seed too: the planet is cut into areas of two kilometres
 (*guess*), and an area has one trap or none. Finding the traps near a place is
 then a look at a few areas, not a search.
 
 ### The core drill
 
-A part that stands on the ground, needs power, and drills straight down at 0.5 m/s
+A part (`drill.core`) that stands on the ground, needs power, and drills straight down at 0.5 m/s
 (*guess*), to 150 m at most. It leaves a core log: from where to where, and which
-rock. The log is saved, and a touchscreen draws it as a strip. Logs side by side,
-by height, are the strata graph.
+rock. How deep it is is saved, and the log worked out from that. A touchscreen that is
+tied to a drill draws the cores of the six nearest ones side by side, by height:
+the strata graph.
 
 ## Oil fields
 
@@ -209,7 +214,7 @@ Each one can be played before the next is begun.
 | | Built | Done when |
 |---|---|---|
 | 0, built | `SET_PUMP`, `TANK_LEVEL`, float sensor | A program keeps a tank full through a night |
-| 1 | `rockAt`, traps, core drill, log on a screen | Two people find a dome with cores alone, in a world neither knows |
+| 1, built | `rockAt`, traps, core drill, log on a screen | Two people find a dome with cores alone, in a world neither knows |
 | 2 | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
 | 3 | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
 | 4 | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
