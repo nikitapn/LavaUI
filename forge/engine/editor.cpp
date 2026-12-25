@@ -496,7 +496,11 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     if (!std::isfinite(extent)) return;
     change(node, {.seed = seed, .extent = std::clamp(extent, 2.0f, round ? 32768.0f : 1024.0f), .depth = std::clamp(depth, 1, round ? 14 : 6)}, "Shape of");
   }
-  void SetVoxelLod(int32_t, int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, float) override { unable("Another level of detail"); }
+  /// By what the eye sees, which is the only way there is here.
+  void SetVoxelLod(int32_t node, int32_t level, nprpc::flat::Boolean, nprpc::flat::Boolean byEye, float pixels) override {
+    if (level >= 0 || !yes(byEye)) return unable("Detail that is not by what the eye sees");
+    if (engine.view() && engine.shown() && node >= 0 && size_t(node) < engine.shown()->worlds() && std::isfinite(pixels)) engine.view()->coarse(WorldId(node), pixels);
+  }
   void SetVoxelDebug(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean) override {}
   void SetVoxelMesher(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean) override { unable("Another mesher"); }
   void SetVoxelSeaLevel(int32_t node, nprpc::flat::Boolean enabled, float level) override {

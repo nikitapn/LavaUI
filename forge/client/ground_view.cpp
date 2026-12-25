@@ -13,7 +13,7 @@ namespace {
 /// How many pixels off a surface may be, and the finest that is asked for: a
 /// cell may be wrong by 1/28 of how far off it is, however large the picture.
 /// Without that flat ground takes 50 million triangles, and the GPU is lost.
-constexpr float kPixelError = 32, kFinest = 28;
+constexpr float kPixelError = GroundView::kError, kFinest = 28;
 /// Sent to the GPU in a frame.
 constexpr size_t kFrameBytes = 4 << 20;
 }  // namespace
@@ -74,7 +74,7 @@ GroundView::~GroundView() {
 /// From orbit, where there is no more to see than its outline, more of it.
 float GroundView::detail(DVec3 eye, float focal) const {
   const float far = float(length(eye)) / extent_;
-  return std::min(focal, kPixelError * kFinest) * (1 + 2 * std::clamp(far - 1, 0.0f, 1.0f)) * std::max(1.0f, far / 2);
+  return std::min(focal, error_ * kFinest) * (1 + 2 * std::clamp(far - 1, 0.0f, 1.0f)) * std::max(1.0f, far / 2);
 }
 
 void GroundView::drop(Staging& staging) {
@@ -105,7 +105,7 @@ void GroundView::advance(DVec3 eye, float focal) {
   if (!staging_.ids.empty()) upload();
   if (!staging_.ids.empty()) return;
   const Vec3 from(eye);
-  lf_cms_refresh_view(volume_, from.x, from.y, from.z, detail(eye, focal), kPixelError);
+  lf_cms_refresh_view(volume_, from.x, from.y, from.z, detail(eye, focal), error_);
 }
 
 void GroundView::upload() {

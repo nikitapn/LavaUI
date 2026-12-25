@@ -27,7 +27,7 @@ struct AgentAsk {
   std::optional<bool> preview;
   std::optional<std::vector<double>> from, at, target, look_from, near, heading;
   std::optional<std::vector<std::string>> keys, content;
-  std::optional<float> size, density, radius, distance, yaw, pitch, roll, nod;
+  std::optional<float> pixels, size, density, radius, distance, yaw, pitch, roll, nod;
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
@@ -782,6 +782,7 @@ void Agent::handle(const std::string& line, Answer answer) {
       Camera& c = engine_.camera();
       engine_.follow({}, 0);
       if (engine_.shown()) c.on = on();
+      if (ask.pixels && engine_.view()) engine_.view()->coarse(c.on, *ask.pixels);
       if (ask.look_from) {
         // From here to there, with the horizon level.
         const DVec3 to = place(need(ask.target, "target")), from = place(*ask.look_from);

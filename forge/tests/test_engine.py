@@ -320,6 +320,16 @@ class UnderASky(unittest.TestCase):
                 self.assertFalse(engine.lines({"cmd": "set_sky", "speed": "fast"})[0]["ok"])
                 engine("set_sky", enabled=False)
                 self.assertNotIn("sky", engine("get_settings"))
+
+                # Its ground coarser, and finer again: as it was.
+                def ground(pixels):
+                    engine("set_orbit_camera", pixels=pixels)
+                    for _ in range(3):
+                        engine.picture()
+                    return engine.picture()[2]
+                usual, coarse, same = ground(32), ground(64), ground(32)
+                other = lambda rows: sum(max(abs(a - b) for a, b in zip(p, q)) > 6 for r, s in zip(rows, usual) for p, q in zip(r, s))
+                self.assertGreater(other(coarse), 10 * other(same) + 50)
             finally:
                 self.assertEqual(engine.stop(), 0)
 

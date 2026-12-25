@@ -75,6 +75,8 @@ class View {
   /// The picture round everything, where no sky is: an .hdr, a folder of six
   /// pictures, or nothing. False with the reason, and then it is as before.
   bool surround(const std::string& file, std::string& error);
+  /// How fine the ground of a world is drawn (GroundView::coarse).
+  void coarse(WorldId on, float pixels);
   /// What scripts do to things, for the pictures to come: where they are seen
   /// instead, and how. Who is not named is as it is. A loose thing is where it
   /// lies, whatever a script says.

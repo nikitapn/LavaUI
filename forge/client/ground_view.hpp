@@ -29,6 +29,10 @@ class GroundView {
   /// Once a frame: takes in what is meshed, a part of it, and asks for what
   /// the eye needs next. `focal` in pixels.
   void advance(DVec3 eye, float focal);
+  /// How many pixels its surface may be off. Never finer than some detail for
+  /// how far off it is, whatever is asked for (kFinest).
+  void coarse(float pixels) { error_ = std::clamp(pixels, 16.0f, 64.0f), quiet_ = 0; }
+  static constexpr float kError = 32;
   /// `sea`: how high the water its frame is for stands (LFOcean).
   void draw(DVec3 eye, std::optional<double> sea, std::vector<LFInstance>& into) const;
 
@@ -56,7 +60,7 @@ class GroundView {
   LFCmsVolume* volume_;
   std::shared_ptr<const LFCmsPlanet> planet_;
   std::filesystem::path edits_;
-  float extent_ = 0;
+  float extent_ = 0, error_ = kError;
   bool airless_ = false;
   uint32_t material_ = 0;
   std::map<uint32_t, Chunk> chunks_;

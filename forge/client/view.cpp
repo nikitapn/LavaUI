@@ -312,6 +312,10 @@ bool View::surround(const std::string& file, std::string& error) {
   return true;
 }
 
+void View::coarse(WorldId on, float pixels) {
+  if (on < sides_.size() && sides_[on].ground) sides_[on].ground->coarse(pixels);
+}
+
 void View::play(std::map<EntityId, Played> all) {
   if (!world_) return void(played_.clear());
   // Back as they are.
