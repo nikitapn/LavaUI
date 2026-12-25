@@ -141,6 +141,22 @@ struct Well {
   Bore bore;
   double given = 0, spilled = 0;  ///< of oil, m3
   Quat turn{};
+  double put = 0;  ///< of water, m3
+  /// What ground it soiled: steps to the side and to the front from the well.
+  std::vector<std::array<int, 2>> soiled{};
+  static constexpr size_t kMostSoiled = 3000;
+};
+/// Where its oil may go next, by how high that is. Found again from the well.
+struct Slick {
+  std::map<std::array<int, 2>, double> edge;
+  size_t known = 0;
+};
+/// Between the water in the pipes and a machine: a little that it has taken out
+/// of them, or is to put in, m3.
+struct Sump {
+  double held = 0, holds = 0;
+  bool gives = false;  ///< to the pipes
+  float level = 0;     ///< of the tank the pipes know it by, 0 to 1
 };
 /// And where it is, as it is written down.
 struct Hole {
@@ -296,7 +312,7 @@ struct Was {
   /// How far down a drill was, m.
   double drilled = 0;
   /// In a tank or a generator, m3.
-  double oil = 0;
+  std::optional<double> oil{};
   /// From a file, not built just now.
   bool saved = false;
 };
@@ -532,7 +548,13 @@ struct Simulation::World {
   double holds(entt::entity e) const;
   /// Of this step: what each wellhead may let out, what it did, m3, and the
   /// constructs with oil in them.
-  std::map<entt::entity, double> takes, flows;
+  std::map<entt::entity, double> takes, flows, waters;
+  /// The share of water in what the well under a wellhead gives.
+  double wetOf(entt::entity head);
+  void mixMud();
+  void heap(Land& in, entt::entity tank, double from, double to);
+  void spill(Land& in, entt::entity well);
+  void tradeWater(Land& in);
   std::vector<uint32_t> oilOf;
   std::vector<OilSpot> prospect(WorldId on, DVec3 round);
   const Geology& geology(Land& in);

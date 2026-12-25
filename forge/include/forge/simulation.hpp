@@ -223,8 +223,9 @@ struct PlumbingSpec {
   /// it stays when that goes, and pours out oil when nothing is on it. A
   /// wellhead lets out as much as is wanted, and a preventer shuts one that is
   /// near. A separator takes what comes from it and gives oil, which a
-  /// generator burns.
-  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator };
+  /// generator burns. An injector presses water into a well, and a mud tank
+  /// is what a rig cannot do without.
+  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator, Injector, MudTank };
   Is is = Is::Pump;
   DVec3 at;
   /// How high a pump lifts, m, and whether a valve lets water through one way

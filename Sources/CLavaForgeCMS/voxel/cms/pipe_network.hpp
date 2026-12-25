@@ -7,6 +7,7 @@
 #include "voxel/cms/hybrid_water.hpp"
 #include "voxel/cms/water_pages.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <utility>
@@ -110,6 +111,18 @@ public:
   u64 emptyTank(u32 nodeId) {
     for (auto& n : nodes_)
       if (n.kind == NodeKind::Tank && n.id == nodeId) return std::exchange(n.storedQ, 0);
+    return 0;
+  }
+
+  // Puts quanta into a tank, or takes them out where there are fewer than 0,
+  // as far as it has room or water, and says how many that were.
+  i64 tradeTank(u32 nodeId, i64 quanta) {
+    for (auto& n : nodes_)
+      if (n.kind == NodeKind::Tank && n.id == nodeId) {
+        const i64 traded = std::clamp(quanta, -i64(n.storedQ), std::max<i64>(0, i64(n.capQ) - i64(n.storedQ)));
+        n.storedQ = u64(i64(n.storedQ) + traded);
+        return traded;
+      }
     return 0;
   }
 

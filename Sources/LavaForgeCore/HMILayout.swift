@@ -17,6 +17,8 @@ public enum HMIBinding: Equatable, Codable, Sendable {
     case mudWeight(part: PartRef)
     /// What a machine makes or draws, kW.
     case partPower(part: PartRef)
+    /// How full it is, or the share of water in what it gives, %.
+    case partShare(part: PartRef)
     case plcSignal(path: String)
 }
 

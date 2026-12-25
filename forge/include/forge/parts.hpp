@@ -134,7 +134,9 @@ struct PartDef {
   bool drill = false;
   /// Of an oil well: what makes it, what is put on it, and what shuts it in time.
   /// And what the oil goes through and is burnt in.
-  enum class Oil : uint8_t { No, Rig, Head, Preventer, Separator, Generator };
+  enum class Oil : uint8_t { No, Rig, Head, Preventer, Separator, Generator, Injector, Mud };
+  /// The end of a separator that gives water.
+  static constexpr uint8_t kWaterEnd = 2;
   Oil oil = Oil::No;
   /// Where the wires are tied, by side: m from the origin of its model. A cable
   /// from here is no longer than `reach`.

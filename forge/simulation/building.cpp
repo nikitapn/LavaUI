@@ -61,6 +61,20 @@ std::vector<PiecesSpec> Simulation::built(DVec3 a, DVec3 b, double within, World
   return out;
 }
 
+/// What the water's pipes know a machine by that is no tank: one that stands on
+/// their end, as high as their pressure lifts the water in it, m.
+struct Standpipe {
+  double high, holds;
+};
+static std::optional<Standpipe> standpipe(const PartDef& def) {
+  switch (def.oil) {
+    case PartDef::Oil::Injector: return Standpipe{Bore::kStandpipe, 1.2};
+    case PartDef::Oil::Separator: return Standpipe{1.5, 1};
+    case PartDef::Oil::Mud: return Standpipe{2, 1};
+    default: return std::nullopt;
+  }
+}
+
 std::vector<BlocksSpec::Block> blocksOf(const PiecesSpec& pieces, const Parts& parts) {
   std::vector<BlocksSpec::Block> out;
   for (const Piece& p : pieces.pieces) {
@@ -145,7 +159,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
     else if (def.floats) is = Is::Float;
     else if (def.drill) is = Is::Drill;
-    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : Is::Preventer;
+    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : def.oil == PartDef::Oil::Injector ? Is::Injector : def.oil == PartDef::Oil::Mud ? Is::MudTank : Is::Preventer;
     if (is) {
       const DVec3 at = def.floats || def.drill || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
@@ -164,15 +178,19 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
       if (made && def.pole) registry.emplace<Pole>(directory.find(made), PoleSpec{at});
       if (made && def.engine) registry.emplace<Generator>(directory.find(made), def.engine->volts, def.engine->maxWatts);
       if (made && *is == Is::Separator) registry.get<Machine>(directory.find(made)).state.on = false;
-      if (made && was.oil > 0 && (*is == Is::Tank || *is == Is::Generator)) {
+      if (made && *is == Is::Separator) registry.emplace<Sump>(directory.find(made), 0.0, 0.05, true);
+      if (made && *is == Is::Injector) registry.emplace<Sump>(directory.find(made), 0.0, 0.01, false);
+      if (made && *is == Is::MudTank) registry.emplace<Sump>(directory.find(made), 0.0, 0.05, false);
+      // A mud tank is brought full, and it is mud that it has.
+      if (made && (*is == Is::MudTank || (was.oil.value_or(0) > 0 && (*is == Is::Tank || *is == Is::Generator)))) {
         const auto* tank = std::get_if<PartDef::Tank>(&def.plumbing);
-        const double holds = tank ? double(tank->capacityM3) : Generator::kHolds;
-        registry.emplace<OilIn>(directory.find(made), std::min(was.oil, holds), holds);
+        const double most = tank ? double(tank->capacityM3) : holds(directory.find(made));
+        registry.emplace<OilIn>(directory.find(made), std::min(was.oil.value_or(most), most), most);
       }
       if (made && def.motor) registry.emplace<Motor>(directory.find(made), *def.motor, 0.0, was.saved && was.on);
       if (Machine* m = find<Machine>(made); m && *is == Is::Valve) m->state.open = m->state.set = std::clamp(was.set.value_or(1), 0.0f, 1.0f);
       // Mud a little heavier than water, and a choke that is shut.
-      else if (m && (*is == Is::Rig || *is == Is::Wellhead)) m->state.open = m->state.set = std::clamp(was.set.value_or(*is == Is::Rig ? 0.1f : 0.0f), 0.0f, 1.0f);
+      else if (m && (*is == Is::Rig || *is == Is::Wellhead || *is == Is::Injector)) m->state.open = m->state.set = std::clamp(was.set.value_or(*is == Is::Rig ? 0.1f : *is == Is::Injector ? 1.0f : 0.0f), 0.0f, 1.0f);
     }
   }
   land.pipesChanged |= def.pipes(), ++in.version;
@@ -292,7 +310,7 @@ Outcome Simulation::World::unbuild(PartRef ref) {
   if (part.machine != entt::null) {
     putAside(ref, part);
     // The water in a tank runs out where it stood.
-    if (land.water && std::holds_alternative<PartDef::Tank>(part.def->plumbing)) land.emptied.push_back(pipeOf(ref));
+    if (land.water && (std::holds_alternative<PartDef::Tank>(part.def->plumbing) || standpipe(*part.def))) land.emptied.push_back(pipeOf(ref));
     remove(id(part.machine));
   }
   land.pipesChanged |= part.def->pipes(), ++in.version;
@@ -453,7 +471,7 @@ Outcome Simulation::World::set(EntityId id, float open) {
   if (e == entt::null || !std::isfinite(open)) return Outcome::NoSuchThing;
   const Plumbing* plumbing = registry.try_get<Plumbing>(e);
   const bool valve = plumbing && plumbing->spec.is == PlumbingSpec::Is::Valve;
-  const bool well = plumbing && (plumbing->spec.is == PlumbingSpec::Is::Rig || plumbing->spec.is == PlumbingSpec::Is::Wellhead);
+  const bool well = plumbing && (plumbing->spec.is == PlumbingSpec::Is::Rig || plumbing->spec.is == PlumbingSpec::Is::Wellhead || plumbing->spec.is == PlumbingSpec::Is::Injector);
   if (!valve && !well && !registry.all_of<Gate>(e)) return Outcome::NoSuchThing;
   MachineState& s = registry.get<Machine>(e).state;
   open = std::clamp(open, 0.0f, 1.0f);
@@ -520,12 +538,13 @@ void Simulation::World::plumb(const Construct& in, const Land& land, Pipes& out)
       if (part.def->pipes() && is[i++] > Fluid::Water) oils.insert(n);
   }
   for (const auto& [n, part] : in.parts) {
-    if (std::holds_alternative<std::monostate>(part.def->plumbing) || oils.contains(n)) continue;
+    const auto inside = standpipe(*part.def);
+    if ((std::holds_alternative<std::monostate>(part.def->plumbing) && !inside) || oils.contains(n)) continue;
     first[n] = ends.size();
     const Turned& turned = Turned::at(part.piece.rot);
-    const bool one = std::holds_alternative<PartDef::Junction>(part.def->plumbing) || std::holds_alternative<PartDef::Tank>(part.def->plumbing);
+    const bool one = std::holds_alternative<PartDef::Junction>(part.def->plumbing) || std::holds_alternative<PartDef::Tank>(part.def->plumbing) || inside;
     for (const PartDef::Port& port : part.def->ports) {
-      if (port.kind != PartDef::Carries::Water) continue;
+      if (port.kind != PartDef::Carries::Water || (part.def->oil == PartDef::Oil::Separator && port.id != PartDef::kWaterEnd)) continue;
       const size_t me = ends.size();
       ends.push_back({&part, &port, one ? first[n] : me});
       faces[{part.piece.cell + turned(port.cell), turned(port.dir)}] = me;
@@ -607,6 +626,14 @@ void Simulation::World::plumb(const Construct& in, const Land& land, Pipes& out)
       const DVec3 tip = cellAt(part.piece.cell + Turned::at(part.piece.rot)(Cell{0, 0, 1})) + DVec3(way * (in.grid.cell / 2));
       const uint32_t inner = place(at), mouth = node(id, 3, tip, way, double(o->nozzleDiameter));
       edge(id | kStub, inner, mouth, 0, cell * 2, double(o->nozzleDiameter), kSmooth, 0.4);
+    } else if (const auto pipe = standpipe(*part.def)) {
+      LFCmsPipeNode& tank = out.nodes[place(at)];
+      const DVec3 foot = cellAt(part.piece.cell);
+      const double high = land.settings.planetRadius > 0 ? length(foot) - land.settings.planetRadius : foot.y;
+      tank.id = id, tank.kind = 1;
+      put(tank.pos, Vec3(foot));
+      tank.tank_base_elev = high, tank.tank_top_elev = high + pipe->high;
+      tank.tank_area = pipe->holds / pipe->high, tank.cap_quanta = uint64_t(std::llround(pipe->holds * 65536));
     } else if (const auto* t = std::get_if<PartDef::Tank>(&part.def->plumbing)) {
       LFCmsPipeNode& tank = out.nodes[place(at)];
       const DVec3 foot = cellAt(part.piece.cell);

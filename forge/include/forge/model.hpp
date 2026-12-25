@@ -258,7 +258,7 @@ struct MachineState {
   /// its wellhead. How far those are open is how heavy the mud is, from 1 to 2
   /// kg/l, and the choke. What a wellhead has given so far, m3, is its head,
   /// and a well pours out oil when it is on. A preventer is shut when it is off.
-  /// A separator burns gas while it is on, and what a generator has left, l, is
+  /// A separator says by its level how full of water it is, burns gas while it is on, and what a generator has left, l, is
   /// its head.
   float pressure = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
@@ -289,7 +289,7 @@ struct Cut {
   WorldId on = 0;
   Shape shape = Shape::Ball;
   /// What it is made of from then on: by slope and height, rock, dirt, snow
-  /// or ice.
+  /// or ice, and oil in the ground.
   uint8_t material = 1;
   /// Only that, and nothing dug.
   bool paint = false;

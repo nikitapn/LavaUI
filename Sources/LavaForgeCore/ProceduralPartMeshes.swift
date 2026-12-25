@@ -40,6 +40,7 @@ public enum ProceduralPartMeshes {
         case "drill.core":      return makeCoreDrill(cs: cs)
         case "well.head":       return makeWellhead(cs: cs)
         case "well.preventer":  return makePreventer(cs: cs)
+        case "drill.mud":       return makeMudTank(cs: cs)
         case "oil.separator":   return makeSeparator(cs: cs)
         case "pipe.tank.large": return makeTankLarge(cs: cs)
         case "power.generator": return makeGenerator(cs: cs)
@@ -625,9 +626,24 @@ public enum ProceduralPartMeshes {
         s.tube(15, 5, 3, 16.1, 5, 3, 2.5, 1.5, 32)
         s.tube(-0.5, 5, 3, 2, 5, 3, 0.38)
         s.tube(14, 2, 3, 19.5, 2, 3, 0.38)
+        s.tube(9, 2, 3, 9, 2, 6.5, 0.38)
         s.tube(5, 7, 3, 5, 8.4, 3, 0.8)
         s.tube(5, 8.4, 3, 5, 40, 3, 0.36)
         s.tube(5, 40, 3, 5, 41, 3, 0.4, 0.75)
+        return s.b.finish()
+    }
+
+    private static func makeMudTank(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        s.box(-0.8, 0, 0.2, 21, 1, 7.8)
+        s.box(-0.4, 1, -0.4, 20.4, 7.4, 0)
+        s.box(-0.4, 1, 8, 20.4, 7.4, 8.4)
+        for x: Float in [-0.4, 9.8, 20] { s.box(x, 1, -0.4, x + 0.4, 7.4, 8.4) }
+        s.box(0, 1, 0, 20, 5.5, 8)
+        s.box(14, 9.4, 0.8, 20, 10.4, 7.2)
+        for z: Float in [2.6, 4, 5.4] { s.tube(18, 7.8, z, 31, 11.6, z, 0.5, nil, 8) }
+        for z: Float in [2.6, 5.4] { s.tube(26, 10, z, 23, 0, z, 0.3, nil, 8) }
+        s.tube(2, 8.4, 1.6, 2, 8.4, 6.4, 1, nil, 18)
         return s.b.finish()
     }
 

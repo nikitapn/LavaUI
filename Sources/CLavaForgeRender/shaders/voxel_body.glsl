@@ -318,6 +318,7 @@ void main() {
   // Per-voxel material weights encoded into vUv by CLavaForgeCMS, two pairs
   // that never share a vertex (cms::packLayers):
   //   vUv.x = wDirt - wIce, vUv.y = wSnow - wGrass, each in [-1, +1],
+  // and vUv.x beyond 1 is oil in the ground, 3 all of it.
   //   wRock = max(0, 1 - wDirt - wIce - wSnow - wGrass).
   float rawDirt  = clamp(vUv.x, 0.0, 1.0);
   float rawIce   = clamp(-vUv.x, 0.0, 1.0);
@@ -359,11 +360,17 @@ void main() {
     albedo *= (tx * triW.x + ty * triW.y + tz * triW.z);
   }
 
+  // Oil soaks in with an uneven edge, and stands in the hollows.
+  float oil = clamp((vUv.x - 1.0) * 0.5, 0.0, 1.0);
+  oil = oil > 0.0 ? smoothstep(0.22, 0.58, oil + (midN - 0.5) * 0.35 + (fineN - 0.5) * 0.12) : 0.0;
+  float pooled = oil * smoothstep(0.62, 0.35, midN);
+  albedo = mix(albedo, mix(vec3(0.020, 0.013, 0.008), vec3(0.006, 0.005, 0.004), pooled), oil);
+
   // Triplanar bump perturbation in local space, from the analytic gradient.
   vec3 grad = terrainHeightGrad(p, triW, wRock, wDirt, wSnow, wIce, wGrass);
   // Project gradient onto the surface tangent plane so it only tilts N.
   vec3 surfGrad = grad - Ngeom * dot(grad, Ngeom);
-  float bumpStrength = 0.36 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce + 0.14 * wGrass;
+  float bumpStrength = (1.0 - 0.45 * oil - 0.5 * pooled) * (0.36 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce + 0.14 * wGrass);
   vec3 N = normalize(Ngeom - surfGrad * (bumpStrength * fineDetail));
 
   // Per-layer PBR roughness (ice is glossy, snow has subtle micro-glint).
@@ -371,6 +378,7 @@ void main() {
   float baseRough = 0.88 * wRock + 0.92 * wDirt +
                     mix(0.44, 0.20, glint) * wSnow + 0.14 * wIce + 0.95 * wGrass;
   float roughness = clamp(baseRough * clamp(mat.pbr.y / 0.88, 0.35, 1.4), 0.08, 0.98);
+  roughness = mix(roughness, mix(0.42, 0.10, pooled), oil);
   float metallic = clamp(mat.pbr.x, 0.0, 1.0);
   float alpha = roughness * roughness;
   vec3 F0 = mix(vec3(0.04), albedo, metallic);

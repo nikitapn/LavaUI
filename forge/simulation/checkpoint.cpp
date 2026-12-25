@@ -520,7 +520,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
           made->parts.contains(one.is.part))
         return "world.json: a part cannot stand where it does";
-      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), one.oil && *one.oil > 0 ? std::min(*one.oil, 1e6) : 0, true});
+      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), one.oil ? std::optional(std::clamp(*one.oil, 0.0, 1e6)) : std::nullopt, true});
       const entt::entity machine = made->parts.at(one.is.part).machine;
       good &= (machine != entt::null) == bool(one.machine);
       Controller* c = machine == entt::null ? nullptr : registry.try_get<Controller>(machine);

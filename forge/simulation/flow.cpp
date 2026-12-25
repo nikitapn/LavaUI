@@ -87,6 +87,16 @@ void Simulation::World::dig(Land& in) {
   }
 }
 
+/// What machines took out of the pipes since the last step, and gave.
+void Simulation::World::tradeWater(Land& in) {
+  for (const auto [e, wet, machine, is] : registry.view<Sump, Machine, On>().each()) {
+    if (is.on != in.id || !machine.part.construct) continue;
+    const uint32_t node = pipeOf(machine.part);
+    const auto [moved, full] = in.water->trade(node, wet.gives ? wet.held : wet.held - wet.holds);
+    wet.held -= moved, wet.level = full;
+  }
+}
+
 /// Changes the ground while nothing reads it, and sends out the next step.
 void Simulation::World::giveWater(Land& in) {
   if (in.water && (tick % kWaterEvery || in.water->out())) return;
@@ -110,6 +120,7 @@ void Simulation::World::giveWater(Land& in) {
   }
   for (const uint32_t tank : std::exchange(in.emptied, {})) in.water->empty(tank);
   if (std::exchange(in.pipesChanged, false)) in.water->setPipes(pipes(in));
+  tradeWater(in);
   for (const auto& [at, radius] : in.pours) in.water->pour(at, radius);
   in.pours.clear();
 
@@ -333,6 +344,8 @@ void Simulation::World::electrify(double seconds) {
     } else if (const Transformer* t = registry.try_get<Transformer>(e)) {
       m.state.level = float(volts / t->spec.low);
       m.state.watts = t->spec.ironWatts * m.state.level * m.state.level;
+    } else if (registry.all_of<Pole, Plumbing>(e)) {
+      // Its own business: a cable ends there for a screen alone.
     } else if (registry.all_of<Pole>(e)) {
       m.state.level = float(volts);
     } else if (turns) {

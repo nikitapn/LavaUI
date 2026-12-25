@@ -4,11 +4,39 @@
 
 namespace forge {
 
-void OilField::take(double amount) {
-  /// How springy rock and oil are, 1/Pa.
-  constexpr double kSpring = 2.1e-7;
-  amount = std::min(amount, oil);
-  oil -= amount, pressure -= amount / (kSpring * pores);
+namespace {
+/// How springy rock and oil are, 1/Pa.
+constexpr double kSpring = 2.1e-7;
+}  // namespace
+
+double OilField::wet() const {
+  // Water gets at a little more than half of what there was, and where it was
+  // pressed in beside the well it finds a short way.
+  const double x = std::clamp(flood / std::max(0.55 * 0.7 * pores * swept, 1e-9), 0.0, 1.0), a = x * x * x, b = (1 - x) * (1 - x) * (1 - x);
+  return a / (a + b);
+}
+
+double OilField::take(double amount) {
+  const double water = std::min(amount * wet(), flood), out = std::min(amount - water, oil);
+  oil -= out, flood -= water, pressure -= (out + water) / (kSpring * pores);
+  return water;
+}
+
+void OilField::put(double amount, double sweeps) {
+  if (amount <= 0) return;
+  swept = (swept * pushed + sweeps * amount) / (pushed + amount);
+  pushed += amount, flood += amount, pressure += amount / (kSpring * pores);
+}
+
+double Bore::inject(OilField& field, double over, double open, double sweeps, double most, double seconds) {
+  mud = kLight, oil = 0;
+  if (!this->open()) return 0;
+  // Not so hard that the rock cracks.
+  const double push = std::min(kLight * 9.81 * reach + over, field.bears()) - field.pressure;
+  if (push <= 0 || open <= 0) return 0;
+  const double goes = std::min({kEase * harm * push * open * seconds, push * kSpring * field.pores, most});
+  field.put(goes, sweeps);
+  return goes;
 }
 
 Bore::Out Bore::run(OilField* field, const Top& top, double seconds) {
@@ -22,7 +50,7 @@ Bore::Out Bore::run(OilField* field, const Top& top, double seconds) {
     const double goes = std::min(1 - oil, seconds / kClears);
     oil += goes, out.flow += goes * kHolds / seconds;
   }
-  const double over = field->pressure - weight();
+  const double wet = field->wet(), over = field->pressure - weight(wet);
   if (over <= 0) {
     if (top.pumps) oil = std::max(oil - seconds / kRound, 0.0);
     // Too heavy: it goes into the cracks, and stays there.
@@ -35,14 +63,14 @@ Bore::Out Bore::run(OilField* field, const Top& top, double seconds) {
     if (top.pumps) oil = std::max(oil - seconds / kRound, 0.0);
     return out;
   }
-  const double freely = kEase * harm * over * top.open * seconds, amount = std::min({freely, field->oil, top.most});
+  const double freely = kEase * harm * over * top.open * seconds, amount = std::min({freely, field->oil + field->flood, top.most});
   if (freely > 0) out.pressure = over * (1 - top.open * amount / freely);
-  field->take(amount);
+  const double water = field->take(amount);
   out.flow += amount / seconds;
   // Oil is lighter than the mud it pushes out, so the more there is the
   // faster more comes.
   if (oil < 1) oil = std::min(oil + amount / kHolds, 1.0);
-  else out.oil = amount / seconds;
+  else out.oil = (amount - water) / seconds, out.water = water / seconds;
   return out;
 }
 

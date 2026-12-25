@@ -299,7 +299,7 @@ template <class A>
 void io(A& a, Cut& c) {
   io(a, c.at), io(a, c.radius), io(a, c.add), io(a, c.on), io(a, c.shape), io(a, c.material), io(a, c.paint), io(a, c.keep);
   if (c.shape != Cut::Shape::Ball) io(a, c.turn);
-  needs(a, c.radius > 0 && c.radius <= 4096 && c.shape <= Cut::Shape::Box && c.material <= 4);
+  needs(a, c.radius > 0 && c.radius <= 4096 && c.shape <= Cut::Shape::Box && c.material <= 5);
 }
 template <class A>
 void io(A&, PersonSpec&) {}
@@ -347,7 +347,7 @@ void io(A& a, PiecesSpec& s) {
 template <class A>
 void io(A& a, GateSpec& s) { io(a, s.pose), io(a, s.half), io(a, s.rise); }
 template <class A>
-void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::Generator); }
+void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::MudTank); }
 template <class A>
 void io(A& a, TurbineSpec& s) { io(a, s.pose), io(a, s.size), io(a, s.bore), io(a, s.height), io(a, s.volts), io(a, s.maxWatts), io(a, s.efficiency); }
 template <class A>

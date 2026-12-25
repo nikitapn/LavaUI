@@ -403,6 +403,8 @@ public:
   double dispersed() const { return double(dispersedQ_) * kQuantum; }
   double exchanged() const { return double(exchangedQ_) * kQuantum; }
   u64    addedQuanta() const { return addedQ_; }
+  // Came from outside, or went there where it is less than 0.
+  void countIn(i64 quanta) { addedQ_ += u64(quanta); }
   u64    storedQuanta() const;
   u64    pendingQuanta() const { return pendingQ_; }
   u64    droppedQuanta() const { return droppedQ_; }

@@ -1029,7 +1029,7 @@ bool Engine::usable(const PartSpot& part) const {
   const Shown* world = remote_ ? static_cast<const Shown*>(remote_.get()) : world_.get();
   const PartDef* def = world && world->parts() ? world->parts()->find(part.kind) : nullptr;
   const bool plumbing = def && (std::holds_alternative<PartDef::Pump>(def->plumbing) || std::holds_alternative<PartDef::Valve>(def->plumbing));
-  return def && (def->controller || def->screen || def->turbine || def->load || def->panel || def->drill || (def->oil != PartDef::Oil::No && def->oil != PartDef::Oil::Separator) || plumbing) && world->part(part.part);
+  return def && (def->controller || def->screen || def->turbine || def->load || def->panel || def->drill || (def->oil != PartDef::Oil::No && def->oil != PartDef::Oil::Separator && def->oil != PartDef::Oil::Mud) || plumbing) && world->part(part.part);
 }
 
 std::optional<Action> Engine::turned(EntityId id) {
@@ -1037,7 +1037,7 @@ std::optional<Action> Engine::turned(EntityId id) {
   const auto thing = shown()->thing(id);
   if (!machine || !thing) return std::nullopt;
   const auto* plumbing = std::get_if<PlumbingSpec>(&*thing);
-  if (std::holds_alternative<GateSpec>(*thing) || (plumbing && (plumbing->is == PlumbingSpec::Is::Valve || plumbing->is == PlumbingSpec::Is::Wellhead))) return Set{id, machine->set > 0 ? 0.0f : 1.0f};
+  if (std::holds_alternative<GateSpec>(*thing) || (plumbing && (plumbing->is == PlumbingSpec::Is::Valve || plumbing->is == PlumbingSpec::Is::Wellhead || plumbing->is == PlumbingSpec::Is::Injector))) return Set{id, machine->set > 0 ? 0.0f : 1.0f};
   return Switch{id, !machine->on};
 }
 

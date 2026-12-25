@@ -39,6 +39,7 @@ typedef enum LFCmsMaterial {
   LF_CMS_MAT_DIRT = 2,
   LF_CMS_MAT_SNOW = 3,
   LF_CMS_MAT_ICE  = 4,
+  LF_CMS_MAT_OIL  = 5, // soaked with it
 } LFCmsMaterial;
 
 /// Interleaved mesh vertex matching `LFVertex` (32 bytes) byte-for-byte.
@@ -890,6 +891,11 @@ typedef struct LFCmsTank {
 /// What is in a tank runs out where it stands, with the next step. To be asked
 /// before the pipes are set without it, or its water is gone with it.
 void lf_cms_flood_empty_tank(LFCmsFlood *flood, uint32_t node);
+/// Puts water into a tank of the pipes, or takes it out where `cubic_metres`
+/// is less than 0, and returns how much that was. It came from, or went to,
+/// somewhere that is none of the water's. How full it is then goes to `fill`,
+/// 0 to 1, if it is given. Not while a step is out.
+double lf_cms_flood_trade_tank(LFCmsFlood *flood, uint32_t node, double cubic_metres, float *fill);
 /// Writes up to `max` of the pipes' tanks and returns how many there are.
 uint32_t lf_cms_flood_tanks(const LFCmsFlood *flood, LFCmsTank *out, uint32_t max);
 

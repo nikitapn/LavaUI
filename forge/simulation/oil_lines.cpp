@@ -58,8 +58,9 @@ struct Joined {
 bool Simulation::World::oily(const Construct& in) const {
   return std::ranges::any_of(in.parts, [&](const auto& p) {
     using Oil = PartDef::Oil;
-    const Oil oil = p.second.def->oil;
-    if (oil == Oil::Head || oil == Oil::Separator || oil == Oil::Generator) return true;
+    const PartDef& part = *p.second.def;
+    const Oil oil = part.oil;
+    if (oil != Oil::No && part.pipes()) return true;
     const OilIn* has = p.second.machine == entt::null ? nullptr : registry.try_get<OilIn>(p.second.machine);
     return has && has->held > 0;
   });
@@ -73,7 +74,7 @@ std::vector<Laid> Simulation::World::laid(const Construct& in) const {
 }
 
 /// What each part's line is for, also behind valves that are shut: of a
-/// separator what comes out of it.
+/// separator the water that comes out of it.
 std::vector<Fluid> Simulation::World::fluids(std::span<const Laid> parts, int* mixed) const {
   using Oil = PartDef::Oil;
   Joined all(parts, [](const Laid& p) { return p.def->oil != Oil::Separator; });
@@ -82,7 +83,8 @@ std::vector<Fluid> Simulation::World::fluids(std::span<const Laid> parts, int* m
     const Laid& p = parts[all.ends[i].part];
     Fluid is = Fluid::Any;
     if (p.def->oil == Oil::Head) is = Fluid::Raw;
-    else if (p.def->oil == Oil::Separator) is = all.ends[i].port->id == 0 ? Fluid::Raw : Fluid::Oil;
+    else if (p.def->oil == Oil::Separator) is = all.ends[i].port->id == 0 ? Fluid::Raw : all.ends[i].port->id == PartDef::kWaterEnd ? Fluid::Water : Fluid::Oil;
+    else if (p.def->oil == Oil::Injector || p.def->oil == Oil::Mud) is = Fluid::Water;
     else if (p.def->oil == Oil::Generator) is = Fluid::Oil;
     else if (std::holds_alternative<PartDef::Intake>(p.def->plumbing) || std::holds_alternative<PartDef::Outlet>(p.def->plumbing)) is = Fluid::Water;
     else if (std::holds_alternative<PartDef::Tank>(p.def->plumbing) && p.machine != entt::null) {
@@ -128,7 +130,8 @@ const OilLines& Simulation::World::oilLines(Construct& in) {
     else if (std::holds_alternative<PartDef::Tank>(parts[p].def->plumbing) && is[p] == Fluid::Oil) line(oil, out.oil, from).tanks.push_back(e);
     else if (parts[p].def->oil == Oil::Separator) {
       size_t in0 = from, out0 = from;
-      for (size_t i = from; i < to; ++i) (open.ends[i].port->id == 0 ? in0 : out0) = i;
+      for (size_t i = from; i < to; ++i)
+        if (const int end = open.ends[i].port->id; end != PartDef::kWaterEnd) (end == 0 ? in0 : out0) = i;
       line(oil, out.oil, out0);
       line(raw, out.raw, in0).separators.push_back({e, oil.at(open.root(out0))});
     }
@@ -139,7 +142,7 @@ const OilLines& Simulation::World::oilLines(Construct& in) {
 /// How much each wellhead may let out in so long: what there is room for at
 /// the other end.
 void Simulation::World::openLines(double seconds) {
-  takes.clear(), flows.clear();
+  takes.clear(), flows.clear(), waters.clear();
   std::set<uint32_t> which;
   for (const auto [e, plumbing, machine] : registry.view<Plumbing, Machine>().each())
     if (const Is is = plumbing.spec.is; machine.part.construct && (is == Is::Wellhead || is == Is::Separator || is == Is::Generator)) which.insert(machine.part.construct);
@@ -181,10 +184,14 @@ void Simulation::World::openLines(double seconds) {
       }
     }
     for (const OilLines::Raw& line : lines.raw) {
-      double can = 0;
+      double can = 0, wet = 0;
+      for (const entt::entity h : line.heads) wet = std::max(wet, wetOf(h));
       for (const auto& [separator, to] : line.separators) {
-        const double takes = std::min(kSeparates * seconds, room[to]);
-        room[to] -= takes, can += takes;
+        // Water that cannot get out of it leaves no room either.
+        const Sump& out = registry.get<Sump>(separator);
+        double takes = std::min(kSeparates * seconds, room[to] / std::max(1 - wet, 1e-6));
+        if (wet > 0) takes = std::min(takes, (out.holds - out.held) / wet);
+        room[to] -= takes * (1 - wet), can += takes;
       }
       const auto open = std::ranges::count_if(line.heads, [&](entt::entity h) { return registry.get<Machine>(h).state.open > 0; });
       for (const entt::entity h : line.heads) takes[h] = open ? can / double(open) : 0;
@@ -198,9 +205,9 @@ void Simulation::World::fillTanks(double seconds) {
   for (const uint32_t n : oilOf) {
     const OilLines& lines = oilLines(constructs.at(n));
     for (const OilLines::Raw& line : lines.raw) {
-      double comes = 0;
+      double comes = 0, water = 0;
       for (const entt::entity h : line.heads)
-        if (const auto it = flows.find(h); it != flows.end()) comes += it->second;
+        if (const auto it = flows.find(h); it != flows.end()) comes += it->second - waters[h], water += waters[h];
       for (const auto& [separator, to] : line.separators) {
         const OilLines::Oil& oil = lines.oil[to];
         std::vector<entt::entity> into = oil.generators;
@@ -213,8 +220,14 @@ void Simulation::World::fillTanks(double seconds) {
           has.held += takes, goes -= takes;
         }
         comes -= before - goes;
+        Sump& wet = registry.get<Sump>(separator);
+        const double runs = std::min(water, wet.holds - wet.held);
+        wet.held += runs, water -= runs;
+        // Where there is no water in the world it is gone.
+        if (!on(separator).water) wet.held = 0;
         MachineState& s = registry.get<Machine>(separator).state;
         s.flow = float(std::round((before - goes) / seconds * 1e4) / 1e4), s.on = s.flow > 0;
+        s.level = float(std::round(wet.level * 1e3) / 1e3);
       }
     }
   }
@@ -226,6 +239,7 @@ void Simulation::World::fillTanks(double seconds) {
 /// Of a machine, m3.
 double Simulation::World::holds(entt::entity e) const {
   if (registry.all_of<Generator>(e)) return Generator::kHolds;
+  if (const Plumbing* p = registry.try_get<Plumbing>(e); p && p->spec.is == Is::MudTank) return 12;
   const Construct::Part* part = find(registry.get<Machine>(e).part);
   const auto* tank = part ? std::get_if<PartDef::Tank>(&part->def->plumbing) : nullptr;
   return tank ? double(tank->capacityM3) : 0;

@@ -54,6 +54,13 @@ class Water {
   /// What is in a tank runs out where it stands: before the pipes are set
   /// without it.
   void empty(uint32_t tank) { lf_cms_flood_empty_tank(flood_, tank); }
+  /// Into one of the pipes' tanks, or out of it below 0, m3: how much it was,
+  /// and how full it is now.
+  std::pair<double, float> trade(uint32_t tank, double much) {
+    float full = 0;
+    const double was = lf_cms_flood_trade_tank(flood_, tank, much, &full);
+    return {was, full};
+  }
   void setSolids(std::span<const LFCmsSolid> solids);
   void pour(DVec3 at, float radius);
   void disturbed();

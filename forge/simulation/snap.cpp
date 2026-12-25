@@ -188,7 +188,7 @@ std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& 
   const double far = ground ? length(*ground - at.from) + 1 : at.reach;
   const Snapper s{*parts, at, wish, *def, ray, {world, *parts, at.from, at.from + DVec3(ray) * far, kJoins, at.on}};
   // What belongs on a well goes there: a ray that is aimed at a hole goes in.
-  if (def->oil == PartDef::Oil::Head || def->oil == PartDef::Oil::Rig) {
+  if (def->oil == PartDef::Oil::Head || def->oil == PartDef::Oil::Injector || def->oil == PartDef::Oil::Rig) {
     std::optional<DVec3> best;
     double least = 2.5;
     for (const EntityId id : world.everything()) {

@@ -26,7 +26,7 @@ struct Path {
 };
 struct Binding {
   std::optional<Nothing> powerMadeKw, powerUsedKw, gridHz;
-  std::optional<Of> turbineHead, turbineFlow, gateOpen, core, wellPressure, wellFlow, mudWeight, partPower;
+  std::optional<Of> turbineHead, turbineFlow, gateOpen, core, wellPressure, wellFlow, mudWeight, partPower, partShare;
   std::optional<Path> plcSignal;
 };
 struct SetGate {
@@ -98,6 +98,7 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
       else if (b->wellFlow) to.reads = Reads::Litres, to.shows = ref(b->wellFlow->part);
       else if (b->mudWeight) to.reads = Reads::Mud, to.shows = ref(b->mudWeight->part);
       else if (b->partPower) to.reads = Reads::Power, to.shows = ref(b->partPower->part);
+      else if (b->partShare) to.reads = Reads::Share, to.shows = ref(b->partShare->part);
       else if (b->plcSignal) to.reads = Reads::Signal, to.path = b->plcSignal->path;
     }
     if (const auto& a = w.action) {
@@ -137,6 +138,7 @@ std::string ScreenLayout::written() const {
       case Reads::Litres: b.wellFlow = {shows}; break;
       case Reads::Mud: b.mudWeight = {shows}; break;
       case Reads::Power: b.partPower = {shows}; break;
+      case Reads::Share: b.partShare = {shows}; break;
     }
     if (w.reads != Reads::Nothing) to.binding = std::move(b);
     screenfile::Action a;
@@ -162,7 +164,7 @@ std::string ScreenLayout::written() const {
 bool ScreenLayout::sound() const {
   return title.size() <= kLongest && widgets.size() <= kMost && std::ranges::all_of(widgets, [](const Widget& w) {
     const auto real = [](std::initializer_list<float> all) { return std::ranges::all_of(all, [](float v) { return std::isfinite(v); }); };
-    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Power && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
+    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Share && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
            std::max({w.id.size(), w.title.size(), w.path.size(), w.unit.size()}) <= kLongest;
   });
 }
@@ -233,7 +235,7 @@ ScreenLayout ScreenLayout::cores(std::span<const PartRef> drills) {
   return out;
 }
 
-ScreenLayout ScreenLayout::rig(PartRef rig, PartRef preventer) {
+ScreenLayout ScreenLayout::rig(PartRef rig, PartRef preventer, PartRef mud) {
   using Is = Widget::Is;
   using Reads = Widget::Reads;
   using Does = Widget::Does;
@@ -242,7 +244,9 @@ ScreenLayout ScreenLayout::rig(PartRef rig, PartRef preventer) {
   w.push_back({.id = "depth", .is = Is::Gauge, .x = 16, .y = 60, .w = 234, .h = 88, .title = "DEPTH", .reads = Reads::Head, .shows = rig, .hi = 150, .unit = "m", .color = rgb(0xE8A438)});
   w.push_back({.id = "flow", .is = Is::Gauge, .x = 262, .y = 60, .w = 234, .h = 88, .title = "COMES UP THE HOLE", .reads = Reads::Litres, .shows = rig, .hi = 6, .unit = "l/s", .color = rgb(0xF25652)});
   w.push_back({.id = "pressure", .is = Is::Gauge, .x = 16, .y = 158, .w = 234, .h = 88, .title = "PRESSURE, SHUT", .reads = Reads::Pressure, .shows = rig, .hi = 10, .unit = "bar", .color = rgb(0xF25652)});
-  w.push_back({.id = "mud", .is = Is::Gauge, .x = 262, .y = 158, .w = 234, .h = 88, .title = "MUD WEIGHT", .reads = Reads::Mud, .shows = rig, .lo = 1, .hi = 2, .unit = "kg/l", .color = rgb(0x9C7B4F)});
+  w.push_back({.id = "mud", .is = Is::Gauge, .x = 262, .y = 158, .w = 112, .h = 88, .title = "MUD WEIGHT", .reads = Reads::Mud, .shows = rig, .lo = 1, .hi = 2, .unit = "kg/l", .color = rgb(0x9C7B4F)});
+  if (mud.construct) w.push_back({.id = "mud-tank", .is = Is::Gauge, .x = 384, .y = 158, .w = 112, .h = 88, .title = "MUD LEFT", .reads = Reads::Share, .shows = mud, .hi = 100, .unit = "%", .color = rgb(0x9C7B4F)});
+  else w.push_back({.id = "no-mud", .is = Is::Label, .x = 384, .y = 158, .w = 112, .h = 88, .title = "NO MUD TANK"});
   w.push_back({.id = "btn-drill", .is = Is::Button, .x = 16, .y = 258, .w = 234, .h = 50, .title = "DRILL ON / OFF", .does = Does::Pump, .works = rig, .color = rgb(0x2E8B57)});
   w.push_back({.id = "btn-mud-less", .is = Is::Button, .x = 262, .y = 258, .w = 112, .h = 50, .title = "MUD -", .does = Does::Step, .works = rig, .value = -0.05f, .color = rgb(0x3E4C63)});
   w.push_back({.id = "btn-mud-more", .is = Is::Button, .x = 384, .y = 258, .w = 112, .h = 50, .title = "MUD +", .does = Does::Step, .works = rig, .value = 0.05f, .color = rgb(0x3E4C63)});
@@ -259,11 +263,27 @@ ScreenLayout ScreenLayout::wellhead(PartRef head) {
   auto& w = out.widgets;
   w.push_back({.id = "flow", .is = Is::Gauge, .x = 16, .y = 60, .w = 234, .h = 92, .title = "FLOW", .reads = Reads::Litres, .shows = head, .hi = 6, .unit = "l/s", .color = rgb(0x36D37C)});
   w.push_back({.id = "pressure", .is = Is::Gauge, .x = 262, .y = 60, .w = 234, .h = 92, .title = "PRESSURE", .reads = Reads::Pressure, .shows = head, .hi = 10, .unit = "bar", .color = rgb(0xF25652)});
-  w.push_back({.id = "given", .is = Is::Readout, .x = 16, .y = 164, .w = 234, .h = 72, .title = "OIL SO FAR", .reads = Reads::Head, .shows = head, .unit = "m3", .color = rgb(0xE8A438)});
-  w.push_back({.id = "choke", .is = Is::Readout, .x = 262, .y = 164, .w = 234, .h = 72, .title = "CHOKE OPEN", .reads = Reads::Open, .shows = head, .unit = "%", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "given", .is = Is::Readout, .x = 16, .y = 164, .w = 152, .h = 72, .title = "OIL SO FAR", .reads = Reads::Head, .shows = head, .unit = "m3", .color = rgb(0xE8A438)});
+  w.push_back({.id = "water", .is = Is::Readout, .x = 180, .y = 164, .w = 152, .h = 72, .title = "WATER IN IT", .reads = Reads::Share, .shows = head, .unit = "%", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "choke", .is = Is::Readout, .x = 344, .y = 164, .w = 152, .h = 72, .title = "CHOKE OPEN", .reads = Reads::Open, .shows = head, .unit = "%", .color = rgb(0x38BDF8)});
   w.push_back({.id = "btn-less", .is = Is::Button, .x = 16, .y = 250, .w = 234, .h = 54, .title = "CHOKE -10%", .does = Does::Step, .works = head, .value = -0.1f, .color = rgb(0x3E4C63)});
   w.push_back({.id = "btn-more", .is = Is::Button, .x = 262, .y = 250, .w = 234, .h = 54, .title = "CHOKE +10%", .does = Does::Step, .works = head, .value = 0.1f, .color = rgb(0x3E4C63)});
   w.push_back({.id = "btn-shut", .is = Is::Button, .x = 16, .y = 314, .w = 480, .h = 56, .title = "SHUT THE WELL", .does = Does::Open, .works = head, .value = 0, .color = rgb(0xDC2626)});
+  return out;
+}
+
+ScreenLayout ScreenLayout::injector(PartRef injector) {
+  using Is = Widget::Is;
+  using Reads = Widget::Reads;
+  using Does = Widget::Does;
+  ScreenLayout out{"INJECTION WELL #" + named(injector), {edit()}};
+  auto& w = out.widgets;
+  w.push_back({.id = "flow", .is = Is::Gauge, .x = 16, .y = 60, .w = 234, .h = 100, .title = "WATER INTO THE FIELD", .reads = Reads::Litres, .shows = injector, .hi = 8, .unit = "l/s", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "pressure", .is = Is::Gauge, .x = 262, .y = 60, .w = 234, .h = 100, .title = "PUMPED WITH", .reads = Reads::Pressure, .shows = injector, .hi = 6, .unit = "bar", .color = rgb(0xF25652)});
+  w.push_back({.id = "put", .is = Is::Readout, .x = 16, .y = 172, .w = 234, .h = 100, .title = "WATER SO FAR", .reads = Reads::Head, .shows = injector, .unit = "m3", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "choke", .is = Is::Readout, .x = 262, .y = 172, .w = 234, .h = 100, .title = "OPEN", .reads = Reads::Open, .shows = injector, .unit = "%", .color = rgb(0x36D37C)});
+  w.push_back({.id = "btn-less", .is = Is::Button, .x = 16, .y = 288, .w = 234, .h = 80, .title = "-10%", .does = Does::Step, .works = injector, .value = -0.1f, .color = rgb(0x3E4C63)});
+  w.push_back({.id = "btn-more", .is = Is::Button, .x = 262, .y = 288, .w = 234, .h = 80, .title = "+10%", .does = Does::Step, .works = injector, .value = 0.1f, .color = rgb(0x3E4C63)});
   return out;
 }
 
@@ -312,7 +332,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       if (registry.any_of<Drill>(c.a)) drilled.insert(c.b);
       if (registry.any_of<Drill>(c.b)) drilled.insert(c.a);
       for (const auto& [screen, other] : {std::pair{c.a, c.b}, {c.b, c.a}})
-        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
+        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
     }
   /// The nearest ones, in the order of their numbers.
   const auto coresFor = [&](const Machine& of, WorldId where) {
@@ -335,11 +355,12 @@ void Simulation::World::readScreens(const Signals& signals) {
     if (const auto tied = wells.find(e); !screen.own && tied != wells.end() && find(tied->second)) {
       const Machine& m = registry.get<Machine>(find(tied->second)->machine);
       const PlumbingSpec::Is what = registry.get<Plumbing>(find(tied->second)->machine).spec.is;
-      PartRef preventer;
-      double near = 15;
+      PartRef preventer, mud;
+      double near = 15, nearMud = 15;
       for (const auto [p, plumbing, machine, is] : registry.view<Plumbing, Machine, On>().each())
         if (plumbing.spec.is == PlumbingSpec::Is::Preventer && is.on == in.id && length(machine.at - m.at) < near) near = length(machine.at - m.at), preventer = machine.part;
-      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer) : ScreenLayout::wellhead(tied->second);
+        else if (const Plumbing* w = registry.try_get<Plumbing>(find(tied->second)->machine); plumbing.spec.is == PlumbingSpec::Is::MudTank && is.on == in.id && length(plumbing.spec.at - w->spec.at) < nearMud) nearMud = length(plumbing.spec.at - w->spec.at), mud = machine.part;
+      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer, mud) : what == PlumbingSpec::Is::Injector ? ScreenLayout::injector(tied->second) : ScreenLayout::wellhead(tied->second);
       if (screen.layout != wanted) screen.layout = std::move(wanted), fresh = true;
       // Whatever it shows after that is another.
       screen.gate = tied->second, screen.turbine = tied->second;
@@ -375,8 +396,9 @@ void Simulation::World::readScreens(const Signals& signals) {
         case Reads::Litres:
         case Reads::Mud:
         case Reads::Power:
+        case Reads::Share:
           if (!shows) r.is = Reading::Is::Nothing;
-          else r.value = w.reads == Reads::Pressure ? shows->state.pressure : w.reads == Reads::Litres ? shows->state.flow * 1000 : w.reads == Reads::Power ? shows->state.watts / 1000 : 1 + shows->state.open;
+          else r.value = w.reads == Reads::Pressure ? shows->state.pressure : w.reads == Reads::Litres ? shows->state.flow * 1000 : w.reads == Reads::Power ? shows->state.watts / 1000 : w.reads == Reads::Share ? shows->state.level * 100 : 1 + shows->state.open;
           break;
         case Reads::Core:
           if (const Drill* d = part && part->machine != entt::null ? registry.try_get<Drill>(part->machine) : nullptr) {
@@ -431,7 +453,7 @@ Outcome Simulation::World::press(const Press& how) {
     case Does::Edit: return Outcome::Done;
     case Does::Open:
     case Does::Step:
-      if (const Plumbing* p = works == entt::null ? nullptr : registry.try_get<Plumbing>(works); works == entt::null || !(registry.all_of<Gate>(works) || (p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead)))) return Outcome::NoSuchThing;
+      if (const Plumbing* p = works == entt::null ? nullptr : registry.try_get<Plumbing>(works); works == entt::null || !(registry.all_of<Gate>(works) || (p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector)))) return Outcome::NoSuchThing;
       return set(id(works), std::clamp(w->value + (w->does == Does::Step ? registry.get<Machine>(works).state.set : 0), 0.0f, 1.0f));
     case Does::Toggle:
     case Does::Pump: {

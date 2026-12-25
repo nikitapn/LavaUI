@@ -44,6 +44,7 @@ struct ModelPiece {
     Rope,    ///< between the two
     Lever,   ///< points down when it is off
     Flame,   ///< burns while it is on, the more flows the higher
+    Mud,     ///< stands as high as there is of it, and rock falls off the belt
     Fan,     ///< turns round its X while there is a frequency
   };
   Mesh mesh;

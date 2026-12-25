@@ -905,6 +905,25 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
             puff.emissive = 2.6f - 1.7f * cool;
           }
           flares_.push_back({foot, on, high});
+        } else if (d.moves == Moves::Mud) {
+          // It never lies quite still while it goes round.
+          const float stands = 5.3f * 0.25f * std::clamp(s.level, 0.0f, 1.0f) + (s.on ? 0.02f * float(std::sin(now * 5)) : 0.0f);
+          std::ranges::copy(placed({pose.at + DVec3(pose.turn.turn(d.pivot + Vec3{0, stands, 0})), pose.turn}, {1, 1, 1}, eye), i.model);
+          if (!s.on) continue;
+          // Wet rock, up the belt and off its end.
+          constexpr int kLumps = 40;
+          for (int k = 0; k < kLumps; ++k) {
+            const float t = float(std::fmod(now * 0.22 + double(k) / kLumps, 1.0)), wide = 0.09f + 0.05f * float((k * 7) % 5) / 4;
+            constexpr float kBelt = 0.8f;
+            Vec3 at = t < kBelt ? Vec3{18, 8.5f, 4} + Vec3{13, 3.8f, 0} * (t / kBelt) : Vec3{31, 12.3f, 4} + Vec3{4 * (t - kBelt) / (1 - kBelt), 0, 0};
+            if (t >= kBelt) at.y -= 11 * (t - kBelt) * (t - kBelt) / ((1 - kBelt) * (1 - kBelt));
+            at.z += float((k * 13) % 7 - 3) * 0.32f;
+            const Vec3 p = Vec3(pose.at - eye) + pose.turn.turn(at * 0.25f);
+            LFInstance& lump = into.emplace_back();
+            lump = {};
+            std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide * 0.8f, 0, 0, 0, 0, wide, 0, p.x, p.y, p.z, 1}, lump.model);
+            lump.mesh = ball_, lump.roughness = 0.35f, lump.color[0] = 0.24f, lump.color[1] = 0.19f, lump.color[2] = 0.14f, lump.color[3] = 1;
+          }
         } else if (d.moves == Moves::Fan) {
           Rotor& r = rotors_[{w.part.construct, w.part.part}];
           const float passed = float(std::clamp(now - std::exchange(r.at, now), 0.0, 0.25));

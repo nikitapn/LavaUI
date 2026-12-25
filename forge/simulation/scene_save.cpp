@@ -448,6 +448,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
           if (const Plumbing* p = registry.try_get<Plumbing>(is.machine)) {
             using Is = PlumbingSpec::Is;
             if (p->spec.is == Is::Rig) say("openFraction", m.state.set == 0.1f, number(m.state.set));
+            if (p->spec.is == Is::Injector) say("openFraction", m.state.set == 1, number(m.state.set));
             if (p->spec.is == Is::Wellhead) say("openFraction", m.state.set == 0, number(m.state.set));
             if (p->spec.is == Is::Valve) {
               say("openFraction", m.state.set == 1, number(m.state.set));
@@ -458,7 +459,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
               say("headMeters", pump && pump->maxHeadMeters == p->spec.head, number(p->spec.head));
             }
           }
-          if (const OilIn* has = registry.try_get<OilIn>(is.machine)) say("oil", !(has->held > 0), number(float(has->held)));
+          if (const OilIn* has = registry.try_get<OilIn>(is.machine)) say("oil", !(has->held > 0) && !registry.all_of<Sump>(is.machine), number(float(has->held)));
           if (const Drill* d = registry.try_get<Drill>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
           if (const Touchscreen* screen = registry.try_get<Touchscreen>(is.machine)) {
             Json layout;

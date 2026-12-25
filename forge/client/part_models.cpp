@@ -290,10 +290,39 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          for (const float x : {3.4f, 9.0f, 14.6f}) b.tube({x - 0.15f, kY, kZ}, {x + 0.15f, kY, kZ}, 2.62f, {}, 32);
          b.pipe({-0.5f, kY, kZ}, {2, kY, kZ}, true, false);
          b.pipe({14, 3, kZ}, {14, 2, kZ}, false, false), b.pipe({14, 2, kZ}, {19.5f, 2, kZ}, false, true);
+         b.pipe({9, 3, kZ}, {9, 2, kZ}, false, false), b.pipe({9, 2, kZ}, {9, 2, 6.5f}, false, true);
          b.tube({5, 7, kZ}, {5, 8.4f, kZ}, 0.8f, {}, 18), b.tube({5, 8.4f, kZ}, {5, 40, kZ}, 0.36f, {}, 14), b.tube({5, 40, kZ}, {5, 41, kZ}, 0.4f, 0.75f, 16);
          for (const float y : {18, 29}) b.tube({5, y, kZ}, {5, y + 0.3f, kZ}, 0.6f, {}, 14);
          b.tube({10.5f, 7.4f, kZ}, {10.5f, 9, kZ}, 0.3f, {}, 10), b.tube({10.5f, 9.2f, kZ - 0.25f}, {10.5f, 9.2f, kZ + 0.25f}, 0.75f, {}, 18);
        }},
+      // Open tanks on a frame, a sieve over them, and a belt for the rock.
+      {"drill.mud",
+       [](Builder& b, const PartDef&) {
+         for (const float z : {-0.4f, 8.0f}) b.box({-0.4f, 1, z}, {20.4f, 7.4f, z + 0.4f});
+         for (const float x : {-0.4f, 9.8f, 20.0f}) b.box({x, 1, -0.4f}, {x + 0.4f, 7.4f, 8.4f});
+         b.box({-0.4f, 1, -0.4f}, {20.4f, 1.4f, 8.4f});
+         for (const float x : {3.0f, 6.4f, 13.4f, 16.8f})
+           for (const float z : {-0.75f, 8.4f}) b.box({x, 1, z}, {x + 0.4f, 7.2f, z + 0.35f});
+         b.pipe({-0.5f, 2, 4}, {0, 2, 4}, true, false);
+       }},
+      {"drill.mud.frame",
+       [](Builder& b, const PartDef&) {
+         for (const float z : {0.2f, 6.8f}) b.box({-0.8f, 0, z}, {21, 1, z + 1});
+         // The sieve, which leans to the belt.
+         for (const float x : {14.6f, 19.0f})
+           for (const float z : {1.0f, 6.6f}) b.box({x, 7, z}, {x + 0.4f, 9.4f, z + 0.4f});
+         b.tube({14, 10.4f, 4}, {20, 9.4f, 4}, 0.4f, {}, 4);
+         for (const float z : {0.8f, 7.2f}) b.tube({14, 10.7f, z}, {20, 9.7f, z}, 0.45f, {}, 4);
+         for (int i = 0; i < 6; ++i) b.tube({14.4f + float(i), 10.3f - float(i) / 6, 0.8f}, {14.4f + float(i), 10.3f - float(i) / 6, 7.2f}, 0.16f, {}, 8);
+         // The belt, up to where it lets go of it.
+         for (const float z : {2.6f, 5.4f}) b.tube({18, 7.8f, z}, {31, 11.6f, z}, 0.4f, {}, 4);
+         for (int i = 0; i < 14; ++i) b.tube({18.2f + float(i) * 0.97f, 8 + float(i) * 0.283f, 2.6f}, {18.2f + float(i) * 0.97f, 8 + float(i) * 0.283f, 5.4f}, 0.36f, {}, 10);
+         for (const float z : {2.6f, 5.4f}) b.tube({26, 10, z}, {23, 0, z}, 0.35f, {}, 4);
+         // Pump and hose.
+         b.tube({2, 8, 1.6f}, {2, 8, 4.4f}, 1, {}, 18), b.box({1.2f, 7.4f, 1.4f}, {2.8f, 8, 6.6f}), b.box({1.1f, 8, 4.4f}, {2.9f, 9.6f, 6.6f});
+       }},
+      {"drill.mud.full",
+       [](Builder& b, const PartDef&) { b.box({0, 0, 0}, {9.8f, 0.05f, 8}), b.box({10.2f, 0, 0}, {20, 0.05f, 8}); }},
       {"pipe.tank.large",
        [](Builder& b, const PartDef&) {
          constexpr float kM = 9.5f, kWide = 9.4f, kTop = 17.5f;
@@ -422,6 +451,11 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
     if (def->oil == PartDef::Oil::Separator) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::Flame, {1, 0.42f, 0.08f, 1}, 0, 1, Vec3{5, 40.6f, 3} * kCell);
     if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.frame"}}, .model = {}}, Moves::No, {0.1f, 0.11f, 0.125f, 1}, 0.5f, 0.45f);
     if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.fan"}}, .model = {}}, Moves::Fan, {0.5f, 0.52f, 0.55f, 1}, 0.4f, 0.5f, Vec3{15.7f, 4.4f, 3.5f} * kCell);
+    if (def->oil == PartDef::Oil::Injector) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::No, {0.85f, 0.85f, 0.82f, 1}, 0.3f, 0.4f);
+    if (def->oil == PartDef::Oil::Mud) {
+      add({.procedural = {{"drill.mud.frame"}}, .model = {}}, Moves::No, {0.2f, 0.21f, 0.22f, 1}, 0.5f, 0.5f);
+      add({.procedural = {{"drill.mud.full"}}, .model = {}}, Moves::Mud, {0.21f, 0.15f, 0.09f, 1}, 0, 0.18f, Vec3{0, 1.5f, 0} * kCell);
+    }
     if (def->oil == PartDef::Oil::Head) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::No, {0.75f, 0.1f, 0.08f, 1}, 0.3f, 0.4f);
     if (def->oil == PartDef::Oil::Preventer) add({.procedural = {{"well.preventer.lever"}}, .model = {}}, Moves::Lever, {0.95f, 0.8f, 0.1f, 1}, 0.2f, 0.4f, Vec3{3.5f, 4.5f, 4.5f} * kCell);
     if (look.id == "logic.hmi") add({.procedural = {{"logic.hmi.screen"}}, .model = {}}, Moves::Screen, {0.05f, 0.07f, 0.09f, 1}, 0, 0.25f);

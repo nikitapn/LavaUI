@@ -1,6 +1,6 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed. Steps 0 to 3 are built, the rest is not.** Numbers marked
+**Status: agreed. Steps 0 to 4 are built, the rest is not.** Numbers marked
 *guess* are to be tuned by playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
@@ -108,18 +108,23 @@ What follows from them:
   0.3 MPa, and the water in the well adds 1.2: just enough to push 4.7 litres
   a second into a tired field. The river does the rest of the work.
 
-Injected water arrives at the wells in time. The share of water in what comes up
-grows with how much of the field was swept, until it is not worth pumping. Two
-wells far apart sweep more than two next to each other.
+The share of water in what comes up grows with how much of the field was swept,
+`x³ / (x³ + (1 - x)³)`: little for long, then nearly all. `x` is the water in the
+field over 55 % of the oil it had, and less than that when the injection well is
+nearer than 80 m to one that gives: then the water takes the short way. The field
+above gives 105 m³ by itself, 299 with water pressed in from far enough, and next to
+nothing more from 20 m.
 
 ### What is built
 
 | Part | What it does |
 |---|---|
 | Oil Rig (`drill.oil`, 8 kW) | Drills to 5 m into the oil, or to 200 m. How far it is `open` is how heavy its mud is: 1 to 2 kg/l, 1.1 at first |
+| Mud Tank (`drill.mud`) | 12 m³ of mud for a rig within 15 m. Comes full, and makes more from water by its pipe. The rock it carried up is piled at the end of its belt |
 | Blowout Preventer (`well.preventer`) | Its lever shuts the well within 15 m, without power |
 | Wellhead (`well.head`) | Goes on the hole when the rig is gone, exactly and by itself. Its choke lets out as much as is wanted, and as there is room for at the other end of its pipe |
-| Oil Separator (`oil.separator`) | What comes from the well in at one end, oil out at the other, up to 10 l/s. The gas burns at the top of its pipe |
+| Injection Wellhead (`well.injector`) | Goes on a hole as a wellhead does, and presses the water of its pipe into the field, as hard as that is pumped |
+| Oil Separator (`oil.separator`) | What comes from the well in at one end, oil out at the other, up to 10 l/s. Water runs out at the side, and when that is full nothing more comes. The gas burns at the top of its pipe |
 | Storage Tank (`pipe.tank.large`) | 70 m³, for water or for oil |
 | Diesel Generator (`power.generator`) | 50 kW at 400 V, with 20 l of its own. Starts in 3 s by its battery, whatever the grid does |
 
@@ -133,14 +138,16 @@ A trap has oil when there is sandstone under shale 60 to 130 m below the ground
 over its middle. A field holds 600 to 3000 m³ of pore space and presses 1.15 to
 1.45 times as hard as water of that depth. Rock cracks at 1.35 times that.
 
-Still open: spilled oil is counted but not painted on the ground, a kick is told
-by the flow alone, and programs cannot work wells yet.
+Still open: oil that runs into a river soils its bed and does not float, a kick is
+told by the flow alone, and programs cannot work wells yet.
 
 ### Drilling, kicks and blowouts
 
 While drilling, the hole is full of mud whose weight holds the pressure back. The
 player picks how heavy it is.
 
+- **None:** mud also carries the rock up. Without a mud tank the bit is stuck after
+  3 m. A metre of hole takes 0.06 m³ of mud, and the rock of it lies on the heap.
 - **Too light:** at the reservoir oil pushes the mud up. The gauge shows it some
   seconds before it arrives. That is a kick.
 - **Shut the blowout preventer** in that time, and it is a scare. It works from
@@ -152,9 +159,12 @@ player picks how heavy it is.
 
 Later, open the choke too far and the same thing can happen from a finished well.
 
-A gusher is drawn as the jets of a pipe's outlet are, in black. The spilled oil is
-painted on the ground and counted. **It does not go into the water simulation**,
-which knows one fluid and accounts for every drop of it.
+A gusher is drawn as the jets of a pipe's outlet are, in black. What it spills runs
+over the ground to the lowest place it can reach, with a pool round the well, and
+soaks in: 50 litres for each place of some two square metres, up to 3000 places for
+a well. That is a material of the ground like rock or snow (5), so it stays, others
+see it, and only digging it away cleans it. **It does not go into the water
+simulation**, which knows one fluid and accounts for every drop of it.
 
 ### Oil in pipes
 
@@ -162,8 +172,11 @@ One line of pipes, one fluid: water, oil, or what comes from a well. Building
 something that would join two of them is refused, as cables of different volts are.
 What a tank holds decides too, and a valve that is shut does not part two fluids.
 What comes from a well is mixed, so a **separator** stands between it and
-everything else. It hands on oil, and the gas is burnt. Water out of the oil waits
-for step 4.
+everything else. It hands on oil, burns the gas, and gives water at an end of its
+own. That one, the injection wellhead and the mud tank are tanks to `PipeNetwork`,
+which the machine takes water out of or puts it into (`lf_cms_flood_trade_tank`), and
+the water's books are told of both. The one on an injection wellhead is a pipe 60 m
+high: how far a pump fills it is the pressure there.
 
 Lines of oil are not in `PipeNetwork`, which is a part of the water and counts all
 that is in it as water. They are in `forge/simulation/oil_lines.cpp`, by the same
@@ -257,7 +270,7 @@ Each one can be played before the next is begun.
 | 1, built | `rockAt`, traps, core drill, log on a screen | Two people find a dome with cores alone, in a world neither knows |
 | 2, built | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
 | 3, built | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
-| 4 | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
+| 4, built | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
 | 5 | Ore veins | One vein is followed 30 m into a hill |
 | 6 | Groundwater, drawdown | A pit by the river drowns without pumps, and not with them |
 | 7 | Seismic thumper, fire | |

@@ -224,7 +224,7 @@ struct LFCmsVolume {
     const vec3 f = hlslpp::clamp(g - c0.asFloat(), vec3(0.0f), vec3(1.0f));
     cms::SurfaceLayers autoW;
     bool computedAuto = false;
-    float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f, wGrass = 0.0f;
+    float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f, wGrass = 0.0f, wOil = 0.0f;
     for (int k = 0; k < 8; ++k) {
       const cms::ivec3 off = cms::cornerOffset(k);
       const float wt = (off.x ? f.x : 1.0f - f.x) *
@@ -244,6 +244,9 @@ struct LFCmsVolume {
         case LF_CMS_MAT_ICE:
           wIce += wt;
           break;
+        case LF_CMS_MAT_OIL:
+          wOil += wt;
+          break;
         default:
           if (!computedAuto) {
             autoW = autoMaterialWeights(p, nm, field, flow, field.cellSize() * float(stride), sites);
@@ -257,7 +260,8 @@ struct LFCmsVolume {
       }
     }
     // Two signed pairs, as cms::packLayers and voxel_body.glsl agree.
-    v.uv[0] = wDirt - wIce;
+    // Beyond what those two can be, oil: 3 is all of it.
+    v.uv[0] = wDirt - wIce + 3.0f * wOil;
     v.uv[1] = wSnow - wGrass;
     return v;
   }
@@ -3753,6 +3757,19 @@ void lf_cms_flood_empty_tank(LFCmsFlood *flood, uint32_t node) {
   for (const auto& n : flood->pipes->nodes())
     if (n.kind == cms::PipeNetwork::NodeKind::Tank && n.id == node && n.storedQ)
       flood->spills.push_back({n.pos, flood->pipes->emptyTank(node)});
+}
+
+double lf_cms_flood_trade_tank(LFCmsFlood *flood, uint32_t node, double cubic_metres, float *fill) {
+  if (fill) *fill = 0;
+  if (!flood || !std::isfinite(cubic_metres)) return 0;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes || !flood->hybrid) return 0;
+  const i64 traded = flood->pipes->tradeTank(node, i64(std::clamp(cubic_metres, -1e6, 1e6) / cms::PipeNetwork::kQuantum));
+  flood->hybrid->swe().countIn(traded);
+  if (fill)
+    for (const auto& n : flood->pipes->nodes())
+      if (n.kind == cms::PipeNetwork::NodeKind::Tank && n.id == node && n.capQ) *fill = float(double(n.storedQ) / double(n.capQ));
+  return double(traded) * cms::PipeNetwork::kQuantum;
 }
 
 uint32_t lf_cms_flood_tanks(const LFCmsFlood *flood, LFCmsTank *out, uint32_t max) {
