@@ -211,7 +211,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     s.selected = s.selectedSpring = -1, s.previewCamera = engine.previewed();
     s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
-    s.studioLight = engine.studio(), s.rayTracing = rayTracing, s.waterAging = true, s.gizmoMode = uint8_t(engine.arranger().handles());
+    s.studioLight = engine.studio(), s.rayTracing = engine.view() ? engine.rayTracing() : rayTracing, s.waterAging = true, s.gizmoMode = uint8_t(engine.arranger().handles());
     s.paused = engine.paused(), s.walking = engine.walking();
     if (engine.shown()) {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
@@ -524,7 +524,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     tried([&] { engine.setHour(double(hour)); });
   }
   void SetRayTracing(nprpc::flat::Boolean enabled) override {
-    if (yes(enabled) != rayTracing) later("Switching ray tracing while it runs");
+    tried([&] { engine.setRayTracing(yes(enabled)); });
   }
   std::string PlcAction(nprpc::flat::Span<char> action, nprpc::flat::Span<char> controller, nprpc::flat::Span<char> source) override {
     return controllerDesk(engine, str(action), str(controller), str(source));

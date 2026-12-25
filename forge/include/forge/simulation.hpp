@@ -526,6 +526,9 @@ class Simulation : public Shown {
   EntityId addShip(const ShipSpec& spec, WorldId on = 0);
   /// Nothing for what is neither, and for shapes that are no boxes.
   std::optional<Item> item(EntityId id) const;
+  /// Is the same world, by a save: it goes on in the scene.json of that one,
+  /// which is of no use after.
+  void cameFrom(Simulation& before);
   /// Any that has a script.
   bool scripted() const;
   /// One that something here is made from, or could be.

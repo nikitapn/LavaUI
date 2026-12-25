@@ -3,6 +3,7 @@
 #include "forge/ship.hpp"
 #include "forge/snap.hpp"
 
+#include <malloc.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -100,7 +101,45 @@ std::string Engine::start(const std::string& node, const std::vector<uint64_t>& 
   std::string error;
   view_ = View::open(node, modifiers, rayTracing, error);
   if (!view_) throw std::runtime_error("The engine could not start its renderer: " + error);
+  renderNode_ = node, modifiers_ = modifiers, rayTracing_ = rayTracing;
   return view_->device();
+}
+
+void Engine::setRayTracing(bool on) {
+  if (!view_) throw std::runtime_error("Ray tracing can be changed once the renderer has started.");
+  if (on == rayTracing_) return;
+  // The water of a guest comes from the server, over a while.
+  if (remote_ || joining_ || coming_.valid()) throw std::runtime_error("Ray tracing cannot be changed on a server of somebody else.");
+  if (opening() || toCome_) throw std::runtime_error("Another world is being opened.");
+  std::string error;
+  std::unique_ptr<View> view = View::open(renderNode_, modifiers_, on, error);
+  if (!view) throw std::runtime_error("The engine could not start its renderer: " + error);
+  // The water is on the GPU by way of the renderer, so the world has to move.
+  std::unique_ptr<Simulation> world;
+  if (world_) {
+    std::string at = (std::filesystem::temp_directory_path() / "forge-world-XXXXXX").string();
+    if (!mkdtemp(at.data())) throw std::runtime_error("There is no room for a copy of the world.");
+    const Shelf shelf(at);
+    finish(shelf.folder / "world", "The world could not be put away: ");
+    if (!(world = Simulation::load(shelf.folder / "world", view->compute(), error))) throw std::runtime_error("The world could not be taken over: " + error);
+  }
+  // All of it is there, and by the ids it had: nobody has to begin again.
+  if (world) world->cameFrom(*world_);
+  scripts_.reset(), clipOf_ = -1;
+  view_->show(nullptr, camera_, error);
+  world_ = std::move(world);
+  std::swap(view_, view);
+  rayTracing_ = on;
+  if (world_) {
+    if (!view_->surround(world_->surrounding(), error)) say("What is round the scene cannot be shown: " + error);
+    if (!view_->show(world_.get(), camera_, error)) say("The ground cannot be drawn: " + error);
+  }
+  for (const uint32_t which : {0u, 1u})
+    if (const Target& to = targets_[which]; to.width) allocate(which, to.width, to.height);
+  view.reset();
+  // Gigabytes of a planet that is gone, which it would keep.
+  malloc_trim(0);
+  changed();
 }
 
 void Engine::resize(uint32_t width, uint32_t height) { allocate(0, width, height); }
@@ -225,6 +264,7 @@ void Engine::adopt(Opened opened) {
   std::string error;
   if (std::string wrong; !view_->surround(world_->surrounding(), wrong)) say("What is round the scene cannot be shown: " + wrong);
   if (!view_->show(world_.get(), camera_, error) && display_) display_->notice("The ground cannot be drawn: " + error);
+  malloc_trim(0);
   if (display_) display_->sceneChanged();
   done("");
 }
@@ -234,14 +274,19 @@ void Engine::save(const std::filesystem::path& folder, Done done) {
   saved_.push_back(std::move(done));
 }
 
-void Engine::saveScene(const std::filesystem::path& scene) {
+template <class To>
+void Engine::finish(const To& to, const std::string& otherwise) {
   // Another may be on its way: they are answered in turn.
   std::optional<std::string> answer;
-  own().save(SceneFile{scene, SceneFile::Look{camera_.on, camera_.target, camera_.turn, camera_.distance}});
+  own().save(to);
   saved_.push_back([&answer](const std::string& error) { answer = error; });
   for (int i = 0; i < 120 && !answer; ++i) step(), world_->awaitWater();
   if (!answer) saved_.back() = [](const std::string&) {};
-  if (!answer || !answer->empty()) throw std::runtime_error("The scene could not be saved: " + answer.value_or("the water takes too long"));
+  if (!answer || !answer->empty()) throw std::runtime_error(otherwise + answer.value_or("the water takes too long"));
+}
+
+void Engine::saveScene(const std::filesystem::path& scene) {
+  finish(SceneFile{scene, SceneFile::Look{camera_.on, camera_.target, camera_.turn, camera_.distance}}, "The scene could not be saved: ");
   path_ = scene, name_ = scene.parent_path().filename().string();
   if (display_) display_->sceneChanged();
 }

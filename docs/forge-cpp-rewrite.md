@@ -85,6 +85,8 @@ Worlds are added, taken away and given other ground by
 opening that: a second or so, eight for the rivers example in a debug build.
 The folder it was put away in is what undo goes back to, and what was arranged
 before that can then not be undone. Gravity changes at once.
+Ray tracing is switched by a second renderer, into which the world goes by a
+save, as its water is on the GPU by way of the first.
 [Saving](../forge/simulation/scene_save.cpp) writes the world back into the
 scene.json it came from, which both engines open: only what can have changed is
 replaced, and what is not known here stays as it was. It does not keep who is

@@ -55,6 +55,11 @@ class Engine {
 
   /// The GPU's name.
   std::string start(const std::string& renderNode, const std::vector<uint64_t>& modifiers, bool rayTracing);
+  /// By another renderer, and the world goes on in that. It takes as long as a
+  /// save and opening it. Throws, and then all is as it was.
+  void setRayTracing(bool on);
+  /// As it was asked for, which not every GPU can.
+  bool rayTracing() const { return rayTracing_; }
   void resize(uint32_t width, uint32_t height);
   void released(uint32_t target, uint32_t generation, uint32_t slot);
   /// Shows what one of the scene's cameras sees in a second picture, for as
@@ -229,6 +234,9 @@ class Engine {
     std::optional<Camera> camera;
   };
   void begin(std::function<Opened()> open, Done done);
+  /// Saves, and goes on until that is done. Throws `otherwise` and why.
+  template <class To>
+  void finish(const To& to, const std::string& otherwise);
   void adopt(Opened opened);
   void goThere();
   void change();
@@ -287,6 +295,9 @@ class Engine {
   Brush brush_{*this};
   Arranger arranger_{*this};
   ScriptHost scripts_;
+  std::string renderNode_;
+  std::vector<uint64_t> modifiers_;
+  bool rayTracing_ = false;
   bool studio_ = true;
   /// What the app has in its list is out of date, and when it was told last.
   bool listStale_ = false;

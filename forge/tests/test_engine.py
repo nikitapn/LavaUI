@@ -1011,6 +1011,24 @@ class Arranging(unittest.TestCase):
                 for node in (slides, chases, group):
                     engine("arrange", node=node, action="delete")
 
+                # By another renderer all goes on: what is there, by its number, and what can be undone.
+                engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+                moved = added("cube", [2, 3, 2], "Stays", color=[1, 0, 0])
+                engine("arrange", at=[3, 3, 2])
+                script(moved, "Paint"), on(10)
+                had, green_had, tick = engine("things", limit=200)["things"], green(engine.picture()), engine("get_scene")["tick"]
+                traced = engine("set_ray_tracing")["ray_tracing"]
+                self.assertFalse(engine("set_ray_tracing", enabled=False)["ray_tracing"])
+                self.assertEqual([(t["id"], t["kind"]) for t in engine("things", limit=200)["things"]], [(t["id"], t["kind"]) for t in had])
+                self.assertLess(engine("get_scene")["tick"], tick + 30)
+                on(10)
+                self.assertLess(abs(green(engine.picture()) - green_had), 0.1 * green_had)
+                self.assertEqual(engine("set_ray_tracing", enabled=True)["ray_tracing"], traced)
+                engine("undo")
+                near(engine("arrange")["target"], [3, 3, 2])
+                engine("undo"), engine("undo")
+                self.assertEqual(len(engine("things", limit=200)["things"]), len(had) - 1)
+
                 # The wax of a lava lamp goes on by itself, and through a change to the lamp.
                 engine("arrange", action="add", kind="lava", at=[0, 0, -30])
                 engine("set_orbit_camera", look_from=[0, 1.2, -25.5], target=[0, 1.1, -30])

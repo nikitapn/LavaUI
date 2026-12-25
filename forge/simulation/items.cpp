@@ -264,6 +264,7 @@ std::shared_ptr<const Glb> Simulation::World::model(const std::string& file, std
 }
 
 std::shared_ptr<const Glb> Simulation::model(const std::string& file, std::string& error) const { return world_->model(file, error); }
+void Simulation::cameFrom(Simulation& before) { world_->authored = std::move(before.world_->authored), world_->serial = before.world_->serial; }
 bool Simulation::scripted() const { return !world_->scripts.empty(); }
 std::optional<Item> Simulation::item(EntityId id) const { return world_->item(id); }
 EntityId Simulation::arrange(const Item& item, EntityId instead) { return world_->arrange(item, instead); }

@@ -147,7 +147,7 @@ struct AgentReply {
   std::optional<Point> sides;
   std::optional<float> density;
   std::optional<uint64_t> tick;
-  std::optional<bool> paused, opening, settled;
+  std::optional<bool> paused, opening, settled, ray_tracing;
   std::optional<std::vector<std::string>> skipped, scripts, problems;
   std::optional<std::string> parameters;
   /// Where its script has it.
@@ -686,6 +686,11 @@ void Agent::handle(const std::string& line, Answer answer) {
       engine_.surround(ask.path.value_or(""));
     } else if (cmd == "new_scene") {
       engine_.newScene();
+    } else if (cmd == "set_ray_tracing") {
+      if (ask.enabled) engine_.setRayTracing(*ask.enabled);
+      LFRendererStats stats{};
+      if (engine_.view()) lf_renderer_stats(engine_.view()->renderer(), &stats);
+      reply.ray_tracing = stats.ray_tracing != 0;
     } else if (cmd == "studio") {
       engine_.setStudio(ask.on.value_or(!engine_.studio()));
     } else if (cmd == "arrange") {
