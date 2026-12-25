@@ -250,6 +250,7 @@ bool Simulation::World::remove(EntityId id) {
   for (auto* list : {&players, &machines, &cables, &moving, &in.lapped}) std::erase(*list, e);
   registry.destroy(e);
   directory.remove(id);
+  names.erase(id);
   // One that came and went between two ticks was never there.
   if (std::erase(next.added, id) == 0) next.removed.push_back(id);
   std::erase_if(next.loose, [id](const auto& of) { return of.id == id; });

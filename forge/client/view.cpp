@@ -732,8 +732,9 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
       for (const Vec3 p : {at(float(i) / kPieces), at(float(i + 1) / kPieces)}) lines.push_back({{p.x, p.y, p.z}, {0.05f, 0.05f, 0.06f, 1}});
   }
 
-  if (shot.ghost && shot.ghost->on == on && world_ && world_->parts()) {
-    learn(world_->parts());
+  std::optional<size_t> hidden;
+  if (shot.ghost && shot.ghost->on == on && world_) {
+    if (world_->parts()) learn(world_->parts());
     const View::Ghost& g = *shot.ghost;
     for (const Piece& p : g.pieces) {
       const auto model = models_.find(p.kind);
@@ -755,6 +756,13 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
         // They are lit as if by the sun.
         lines.push_back({{at.x, at.y, at.z}, {c.x * c.x * 0.3f, c.y * c.y * 0.3f, c.z * c.z * 0.3f, 1}});
       }
+    hidden = lines.size();
+    // Those are drawn onto the finished picture.
+    for (const auto& [a, b, c] : g.over)
+      for (const DVec3& p : {a, b}) {
+        const Vec3 at(p - eye);
+        lines.push_back({{at.x, at.y, at.z}, {c.x, c.y, c.z, 1}});
+      }
   }
 
   LFCamera camera{};
@@ -764,9 +772,17 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   origin(on, eye);
   lf_renderer_set_sky(renderer_, look ? &look->sky : nullptr);
   lf_renderer_set_ocean(renderer_, ocean ? &*ocean : nullptr);
-  lf_renderer_set_lights(renderer_, lights.data(), uint32_t(lights.size()));
+  // On flat ground there is the renderer's own light, which goes as soon as
+  // anything else shines.
+  if (!look && !lights.empty()) {
+    LFLight key{};
+    key.kind = LF_LIGHT_DIRECTIONAL, key.direction[0] = -0.45f, key.direction[1] = -0.85f, key.direction[2] = -0.35f;
+    key.color[0] = 1, key.color[1] = 0.99f, key.color[2] = 0.977f, key.intensity = 2.4f, key.radius = 0.1f;
+    lights.insert(lights.begin(), key);
+  }
+  lf_renderer_set_lights(renderer_, lights.data(), uint32_t(std::min<size_t>(lights.size(), 64)));
   return lf_renderer_draw_target(renderer_, target, index, &camera, instances.data(), uint32_t(instances.size()), nullptr, 0, 1,
-                                 lines.data(), uint32_t(lines.size()), uint32_t(lines.size()), nullptr, 0);
+                                 lines.data(), uint32_t(lines.size()), uint32_t(hidden.value_or(lines.size())), nullptr, 0);
 }
 
 }  // namespace forge

@@ -135,6 +135,10 @@ struct AgentReply {
   /// Of a controller.
   std::optional<std::string> state, source, why, name;
   std::optional<uint64_t> scans;
+  std::optional<int> selected;
+  std::optional<std::string> undoes, redoes;
+  std::optional<Point> sides;
+  std::optional<float> density;
   std::optional<uint64_t> tick;
   std::optional<bool> paused, opening, settled;
   std::optional<std::vector<std::string>> skipped;
@@ -640,12 +644,43 @@ void Agent::handle(const std::string& line, Answer answer) {
                            ask.pitch.value_or(0), ask.roll.value_or(0), ask.distance.has_value(), ask.distance.value_or(20), ask.height_over.value_or(0)});
       if (ask.flow) engine_.brush().setFlow(*ask.flow);
       if (ask.path) return engine_.brush().load(*ask.path, 64, [later](const std::string& error, float) { later(error); });
+    } else if (cmd == "arrange") {
+      // As the app does it: what is chosen, and what is done to it.
+      Arranger& things = engine_.arranger();
+      engine_.builder().set({}), engine_.brush().set({});
+      const std::string what = ask.action.value_or("");
+      if (ask.mode) {
+        static const std::map<std::string, Arranger::Handles> known{{"move", Arranger::Handles::Move}, {"turn", Arranger::Handles::Turn}, {"scale", Arranger::Handles::Scale}};
+        if (!known.contains(*ask.mode)) throw std::runtime_error("handles are to move, turn or scale");
+        things.set(known.at(*ask.mode));
+      }
+      if (ask.thing) things.choose(things.nodeOf(idOf(*ask.thing)));
+      if (what == "add") {
+        static const std::map<std::string, Arranger::Kind> known{{"cube", Arranger::Kind::Box}, {"crate", Arranger::Kind::Crate}, {"ship", Arranger::Kind::Ship}};
+        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate or a ship");
+        things.add(known.at(ask.kind.value_or("cube")));
+      } else if (what == "duplicate") {
+        things.duplicate(things.chosen());
+      } else if (what == "delete") {
+        things.remove(things.chosen());
+      }
+      auto is = things.item(things.chosen());
+      if (is && (ask.at || ask.size || ask.density || ask.name)) {
+        if (ask.at) is->pose.at = place(*ask.at);
+        if (ask.size) is->sides = {*ask.size, *ask.size, *ask.size};
+        if (ask.density) is->density = *ask.density;
+        if (ask.name) is->name = *ask.name;
+        if (!things.change(things.chosen(), *is, "Change")) throw std::runtime_error("that cannot be so");
+        is = things.item(things.chosen());
+      }
+      reply.selected = things.chosen(), reply.undoes = things.undone(), reply.redoes = things.redone();
+      if (is) reply.name = is->name, reply.target = point(is->pose.at), reply.sides = point(DVec3(is->sides)), reply.density = is->density;
     } else if (cmd == "brush_undo") {
       engine_.brush().undo();
     } else if (cmd == "undo") {
-      engine_.builder().undo();
+      engine_.undo();
     } else if (cmd == "redo") {
-      engine_.builder().redo();
+      engine_.redo();
     } else if (cmd == "mouse") {
       // Of who walks here, as it is while the app holds the pointer.
       if (!engine_.walking()) throw std::runtime_error("nobody walks here");

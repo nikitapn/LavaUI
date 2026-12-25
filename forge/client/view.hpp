@@ -49,6 +49,8 @@ class View {
     std::vector<Piece> pieces;
     Vec3 color;
     std::vector<Line> lines;
+    /// Seen through whatever is before them.
+    std::vector<Line> over{};
   };
   struct Shot {
     Camera camera;

@@ -102,15 +102,6 @@ Place placeOf(const Json& node, const std::map<int64_t, const Json*>& nodes, int
           {up.scale.x * own.scale.x, up.scale.y * own.scale.y, up.scale.z * own.scale.z}};
 }
 
-/// The sides of a box round its own middle; nothing for another shape.
-std::optional<Vec3> sidesOf(const std::vector<Vec3>& hull) {
-  if (hull.size() != 8) return std::nullopt;
-  const Vec3 half{std::abs(hull[0].x), std::abs(hull[0].y), std::abs(hull[0].z)};
-  for (const Vec3& p : hull)
-    if (length(Vec3{std::abs(p.x), std::abs(p.y), std::abs(p.z)} - half) > 1e-5f) return std::nullopt;
-  return half * 2;
-}
-
 }  // namespace
 
 std::string Simulation::World::writeScene(const SceneFile& to) {
@@ -205,73 +196,95 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
     if (w.at == DVec3{} && w.turn == Quat{}) return pose;
     return {w.at + turned(w.turn, pose.at), normalized(w.turn * pose.turn)};
   };
-  std::map<int32_t, EntityId> loose = authored.loose;
+  std::map<int32_t, EntityId> things = authored.things;
   {
-    std::vector<std::pair<Json*, Pose>> move;
+    struct Change {
+      Json* node;
+      Item is;
+      bool here;
+      int depth;
+    };
+    std::vector<Change> changes;
     List& nodes = all(scene, "nodes");
     // One that is gone, and what hangs on it with it.
     std::set<int64_t> gone;
-    for (const auto& [node, thing] : loose)
-      if (!find<Loose>(thing)) gone.insert(node);
+    for (const auto& [node, thing] : things)
+      if (!item(thing)) gone.insert(node);
     for (bool more = !gone.empty(); more;) {
       more = false;
       for (const Json& n : nodes)
         if (gone.contains(whole(under(n, "parent"))) && gone.insert(whole(under(n, "id"))).second) more = true;
     }
     std::erase_if(nodes, [&](const Json& n) { return gone.contains(whole(under(n, "id"))); });
-    std::erase_if(loose, [&](const auto& is) { return gone.contains(is.first); });
+    std::erase_if(things, [&](const auto& is) { return gone.contains(is.first); });
 
     std::map<int64_t, const Json*> known;
     int32_t last = 0;
     for (const Json& n : nodes) known[whole(under(n, "id"))] = &n, last = std::max(last, int32_t(whole(under(n, "id"), 0)));
     std::set<EntityId> had;
     for (Json& n : nodes) {
-      const auto it = loose.find(int32_t(whole(under(n, "id"))));
-      if (it == loose.end()) continue;
+      const auto it = things.find(int32_t(whole(under(n, "id"))));
+      if (it == things.end()) continue;
       had.insert(it->second);
-      const Loose& is = *find<Loose>(it->second);
-      const WorldId on = registry.get<On>(directory.find(it->second)).on;
+      const Item is = *item(it->second);
       // What it hangs on, if it is still in the world that is in.
-      bool there = true;
+      bool here = true;
+      int depth = 0;
       for (auto over = known.find(whole(under(n, "parent"))); over != known.end(); over = known.find(whole(under(*over->second, "parent"))))
-        if (const auto w = isWorld.find(over->first); w != isWorld.end()) {
-          there = w->second == on;
+        if (const auto w = isWorld.find(over->first); w != isWorld.end() || ++depth > 64) {
+          here = w != isWorld.end() && w->second == is.on;
           break;
         }
-      if (!there) {
-        const Vec3 scale = placeOf(n, known).scale;
-        n["parent"] = int64_t(-1), n["scale"] = list(scale.x, scale.y, scale.z);
+      changes.push_back({&n, is, here, depth});
+    }
+    // Where they were, and where they are on what they hang on now: that goes
+    // first.
+    const List before = nodes;
+    std::map<int64_t, const Json*> old;
+    for (const Json& n : before) old[whole(under(n, "id"))] = &n;
+    std::ranges::stable_sort(changes, {}, &Change::depth);
+    for (const Change& c : changes) {
+      Json& n = *c.node;
+      const Place was = placeOf(*old.at(whole(under(n, "id"))), old), kept = placeOf(n, known);
+      if (!c.is.name.empty()) n["name"] = c.is.name;
+      if (c.is.density > 0) {
+        n["loose"]["density"] = number(c.is.density);
+      } else {
+        drop(n, "loose");
       }
-      move.push_back({&n, inScene(on, is.state.pose)});
-    }
-    for (const auto& [n, pose] : move) {
-      const auto over = known.find(whole(under(*n, "parent")));
+      if (!c.here) n["parent"] = int64_t(-1);
+      const auto over = known.find(whole(under(n, "parent")));
       const Place up = over == known.end() ? Place{} : placeOf(*over->second, known);
-      const DVec3 p = turnedBack(up.pose.turn, pose.at - up.pose.at);
-      (*n)["position"] = list(DVec3{p.x / up.scale.x, p.y / up.scale.y, p.z / up.scale.z});
-      (*n)["rotation"] = list(normalized(up.pose.turn.inverse() * pose.turn));
+      const Pose pose = inScene(c.is.on, c.is.pose);
+      const float side = text(under(n, "mesh") && under(n["mesh"], "primitive") ? under(n["mesh"]["primitive"], "_0") : nullptr) == "crate" ? 0.6f : 1;
+      const Vec3 scale = c.is.is == Item::Is::Ship ? Vec3{1, 1, 1} : c.is.sides * (1 / side);
+      // Written again only if it is another, or it would creep.
+      const bool moved = length(kept.pose.at - was.pose.at) > 0 || std::abs((kept.pose.turn.inverse() * was.pose.turn).w) < 1 - 1e-7f || length(kept.scale - was.scale) > 0;
+      if (!c.here || moved || length(pose.at - was.pose.at) > 1e-6 * (1 + length(pose.at)) || std::abs((was.pose.turn.inverse() * pose.turn).w) < 1 - 1e-7f) {
+        const DVec3 p = turnedBack(up.pose.turn, pose.at - up.pose.at);
+        n["position"] = list(DVec3{p.x / up.scale.x, p.y / up.scale.y, p.z / up.scale.z});
+        n["rotation"] = list(normalized(up.pose.turn.inverse() * pose.turn));
+      }
+      if (!c.here || moved || length(scale - was.scale) > 1e-5f * length(scale)) n["scale"] = list(scale.x / up.scale.x, scale.y / up.scale.y, scale.z / up.scale.z);
     }
-    // Those that came since.
-    std::map<EntityId, entt::entity> came;
-    for (const auto [e, id, is] : registry.view<Id, Loose>().each())
-      if (!had.contains(id.id)) came[id.id] = e;
-    for (const auto& [id, e] : came) {
-      const Loose& is = registry.get<Loose>(e);
-      const auto sides = sidesOf(is.spec.hull);
-      if (!sides && !is.isShip) continue;
-      const bool crate = !is.isShip && length(*sides - Vec3{0.6f, 0.6f, 0.6f}) < 1e-5f;
-      const std::string kind = is.isShip ? "ship" : crate ? "crate" : "cube";
-      const Vec3 scale = is.isShip || crate ? Vec3{1, 1, 1} : *sides;
-      const Pose pose = inScene(registry.get<On>(e).on, is.state.pose);
+    // Those that came since, as they came.
+    std::set<EntityId> came;
+    for (const auto [e, id] : registry.view<Id>().each())
+      if (!had.contains(id.id) && item(id.id)) came.insert(id.id);
+    for (const EntityId id : came) {
+      const Item is = *item(id);
+      const bool ship = is.is == Item::Is::Ship, crate = !ship && length(is.sides - Vec3{0.6f, 0.6f, 0.6f}) < 1e-5f;
+      const Vec3 scale = ship || crate ? Vec3{1, 1, 1} : is.sides;
+      const Pose pose = inScene(is.on, is.pose);
       Json n;
       n["id"] = int64_t(++last), n["parent"] = int64_t(-1);
-      n["name"] = is.isShip ? "Ship" : crate ? "Crate" : "Box";
+      n["name"] = !is.name.empty() ? is.name : ship ? "Ship" : crate ? "Crate" : "Box";
       n["position"] = list(pose.at), n["rotation"] = list(pose.turn), n["scale"] = list(scale.x, scale.y, scale.z);
       n["color"] = list(1.0, 1.0, 1.0, 1.0);
-      n["mesh"]["primitive"]["_0"] = kind;
-      n["loose"]["density"] = number(is.spec.density);
+      n["mesh"]["primitive"]["_0"] = ship ? "ship" : crate ? "crate" : "cube";
+      if (is.density > 0) n["loose"]["density"] = number(is.density);
       nodes.push_back(std::move(n));
-      loose[last] = id;
+      things[last] = id;
     }
   }
 
@@ -389,7 +402,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
   // scene was opened with stays: others may have it from there.
   if (path == authored.saved && flushedFolder(folder))
     for (const fs::path& f : authored.files) fs::remove(f, failed);
-  authored.text = std::move(out), authored.folder = folder, authored.saved = path, authored.files = std::move(files), authored.loose = std::move(loose);
+  authored.text = std::move(out), authored.folder = folder, authored.saved = path, authored.files = std::move(files), authored.things = std::move(things);
   return {};
 }
 

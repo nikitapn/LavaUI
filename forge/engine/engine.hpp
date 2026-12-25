@@ -7,6 +7,7 @@
 #include <set>
 #include <utility>
 
+#include "arranger.hpp"
 #include "brush.hpp"
 #include "builder.hpp"
 #include "forge/client/view.hpp"
@@ -27,6 +28,8 @@ class Display {
   /// Another world, or it was paused, or somebody walks.
   virtual void sceneChanged() = 0;
   virtual void aimed(uint8_t at) = 0;
+  /// The thing that is chosen is somewhere else now.
+  virtual void moved(int node, const Item& to) = 0;
   /// Somebody wants to change what a touchscreen shows.
   virtual void designing(PartRef screen) = 0;
   /// Or a controller's program.
@@ -107,6 +110,10 @@ class Engine {
   }
   Builder& builder() { return builder_; }
   Brush& brush() { return brush_; }
+  Arranger& arranger() { return arranger_; }
+  /// The last thing done with the tool in hand.
+  void undo();
+  void redo();
   /// Over the picture, 1 by 1 from the top left: for the tool in hand.
   /// `moved`: so many points since it went down.
   void hover(float x, float y);
@@ -114,8 +121,8 @@ class Engine {
   void pointerMove(float x, float y);
   void pointerUp(float x, float y, float moved);
   /// Something was changed from here: one that stands still shows it, and the
-  /// app is told.
-  void changed();
+  /// app is told, unless `tell` says not.
+  void changed(bool tell = true);
   float aspect() const { return float(std::max(width_, 1u)) / float(std::max(height_, 1u)); }
   Vec3 upAt(DVec3 at, WorldId on) const;
   /// Somebody can do something with it by hand.
@@ -237,6 +244,11 @@ class Engine {
 
   Builder builder_{*this};
   Brush brush_{*this};
+  Arranger arranger_{*this};
+  /// What the app has in its list is out of date, and when it was told last.
+  bool listStale_ = false;
+  double sinceList_ = 0;
+  std::optional<Item> toldOf_;
   bool paused_ = false;
   double owed_ = 0;
 

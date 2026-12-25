@@ -66,6 +66,10 @@ its cables and its program do not come back with a part that was taken away.
 The [brush](../forge/engine/brush.hpp) digs, fills, paints, stamps models,
 pours water and sets springs, with undo of what it dug; only in a world of
 one's own, so stamps and undo are not sent to guests.
+Boxes, crates and ships are [arranged](../forge/engine/arranger.hpp) by the
+handles, the scene's list and its properties, with undo; not yet spheres,
+planes, groups, imported models, lamps, lights and cameras, nor another world
+in a scene that is open.
 [Saving](../forge/simulation/scene_save.cpp) writes the world back into the
 scene.json it came from, which both engines open: only what can have changed is
 replaced, and what is not known here stays as it was. It does not keep who is

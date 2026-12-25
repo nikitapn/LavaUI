@@ -182,7 +182,7 @@ void Engine::close() {
   camera_.on = 0;
   if (view_) view_->show(nullptr, camera_, ignored);
   world_.reset(), remote_.reset();
-  builder_.reset(), brush_.reset();
+  builder_.reset(), brush_.reset(), arranger_.reset(), toldOf_.reset();
   name_.clear(), path_.clear(), skipped_.clear();
   owed_ = 0;
 }
@@ -364,15 +364,34 @@ void Engine::act(const Action& action, Heard then, WorldId on) {
   if (paused_ && world_ && view_) view_->apply(world_->catchUp()), builder_.changed();
 }
 
-void Engine::changed() {
+void Engine::changed(bool tell) {
   if (paused_ && world_ && view_) view_->apply(world_->catchUp()), builder_.changed();
-  if (display_) display_->sceneChanged();
+  if (display_ && tell) display_->sceneChanged();
 }
 
-void Engine::hover(float x, float y) { builder_.tool().active ? builder_.hover(x, y) : brush_.hover(x, y); }
-void Engine::pointerDown(float x, float y) { builder_.tool().active ? builder_.down(x, y) : brush_.down(x, y); }
-void Engine::pointerMove(float x, float y) { builder_.tool().active ? builder_.move(x, y) : brush_.move(x, y); }
-void Engine::pointerUp(float x, float y, float moved) { builder_.tool().active ? builder_.up(x, y, moved) : brush_.up(); }
+void Engine::undo() { builder_.tool().active ? builder_.undo() : arranger_.undo(); }
+void Engine::redo() { builder_.tool().active ? builder_.redo() : arranger_.redo(); }
+
+void Engine::hover(float x, float y) {
+  if (builder_.tool().active) builder_.hover(x, y);
+  else if (brush_.tool().active) brush_.hover(x, y);
+  else arranger_.hover(x, y);
+}
+void Engine::pointerDown(float x, float y) {
+  if (builder_.tool().active) builder_.down(x, y);
+  else if (brush_.tool().active) brush_.down(x, y);
+  else arranger_.down(x, y);
+}
+void Engine::pointerMove(float x, float y) {
+  if (builder_.tool().active) builder_.move(x, y);
+  else if (brush_.tool().active) brush_.move(x, y);
+  else arranger_.move(x, y);
+}
+void Engine::pointerUp(float x, float y, float moved) {
+  if (builder_.tool().active) builder_.up(x, y, moved);
+  else if (brush_.tool().active) brush_.up();
+  else arranger_.up(x, y, moved);
+}
 
 // MARK: Time
 
@@ -402,7 +421,7 @@ void Engine::step() {
       return;
     }
     view_->apply(changes);
-  if (!changes.added.empty() || !changes.removed.empty()) builder_.changed();
+    if (!changes.added.empty() || !changes.removed.empty()) builder_.changed();
     answer(changes);
     slowTick_ = std::max(slowTick_, since(began));
     return;
@@ -415,7 +434,7 @@ void Engine::step() {
   const std::vector<Request> requests = std::exchange(requests_, {});
   const Changes& changes = world_->step(requests);
   view_->apply(changes);
-  if (!changes.added.empty() || !changes.removed.empty()) builder_.changed();
+  if (!changes.added.empty() || !changes.removed.empty()) builder_.changed(), listStale_ = true;
   answer(changes);
   for (const std::string& error : changes.saves)
     if (!saved_.empty()) {
@@ -469,7 +488,13 @@ void Engine::frame(double delta) {
   sinceLast_ += delta;
   if (touch_.down && (pressed_ -= delta) <= 0) touch_.down = false;
   moveCamera(float(delta));
-  builder_.frame(), brush_.frame();
+  builder_.frame(), brush_.frame(), arranger_.frame();
+  sinceList_ += delta;
+  if (display_ && listStale_ && sinceList_ >= 0.25) listStale_ = false, sinceList_ = 0, display_->sceneChanged();
+  if (const auto is = display_ ? arranger_.item(arranger_.chosen()) : std::nullopt; is != toldOf_) {
+    if (is && toldOf_) display_->moved(arranger_.chosen(), *is);
+    toldOf_ = is;
+  }
   for (Wanted& w : pictures_) w.patience -= delta;
   if (view_ && width_ && (display_ || !pictures_.empty())) draw();
   slowFrame_ = std::max(slowFrame_, since(began));
@@ -880,7 +905,7 @@ void Engine::leaveScreen() {
 void Engine::draw() {
   const auto slot = freeSlot();
   if (!slot) return;
-  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost()};
+  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost()};
   if (followed_ && room_ < 0.6f) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);

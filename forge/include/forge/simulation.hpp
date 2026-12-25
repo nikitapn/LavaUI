@@ -231,6 +231,19 @@ struct SceneSpec {
   WaterSettings water{.filmSeconds = 3};
 };
 
+/// A box or a ship, as one arranges them in a scene.
+struct Item {
+  enum class Is : uint8_t { Box, Ship };
+  Is is = Is::Box;
+  Pose pose;
+  Vec3 sides{1, 1, 1};
+  /// kg/m3; 0 for a box that is fixed where it is.
+  float density = 250;
+  WorldId on = 0;
+  std::string name{};
+  friend bool operator==(const Item&, const Item&) = default;
+};
+
 /// Where a world is written to as a scene of the editor.
 struct SceneFile {
   std::filesystem::path path;
@@ -413,6 +426,11 @@ class Simulation : public Shown {
   /// Nothing when the shape has no room in it.
   EntityId addLoose(const LooseSpec& spec, WorldId on = 0);
   EntityId addShip(const ShipSpec& spec, WorldId on = 0);
+  /// Nothing for what is neither, and for shapes that are no boxes.
+  std::optional<Item> item(EntityId id) const;
+  /// `instead`: of that one, which keeps its id if only its place is another.
+  /// Nothing, with all as it was, when there can be no such thing.
+  EntityId arrange(const Item& item, EntityId instead = {});
   EntityId addSpring(DVec3 at, float cubicMetresPerSecond, WorldId on = 0);
   bool setSpring(EntityId spring, float cubicMetresPerSecond);
   EntityId addTurbine(const TurbineSpec& spec, WorldId on = 0);

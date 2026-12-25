@@ -250,8 +250,8 @@ struct Simulation::World {
     std::filesystem::path folder;
     /// Where the scene has each of the worlds.
     std::vector<Pose> placed;
-    /// Its nodes that are loose things here, or ships.
-    std::map<int32_t, EntityId> loose;
+    /// Its nodes that are items here.
+    std::map<int32_t, EntityId> things;
     /// The last save, and what files came with it.
     std::filesystem::path saved;
     std::vector<std::filesystem::path> files;
@@ -417,6 +417,10 @@ struct Simulation::World {
   std::string flood(Land& in, std::shared_ptr<Compute> compute, const WaterSettings& settings, const Water::Restored* saved,
                     const std::string& file, const std::string& edits);
 
+  // items.cpp
+  std::map<EntityId, std::string> names;
+  std::optional<Item> item(EntityId id) const;
+  EntityId arrange(const Item& as, EntityId instead);
   // scene_save.cpp
   std::string writeScene(const SceneFile& to);
   // scene.cpp
@@ -430,6 +434,9 @@ struct Simulation::World {
 std::string replaceFile(const std::filesystem::path& path, const std::string& text);
 /// Makes sure that what was renamed in a folder is.
 bool flushedFolder(const std::filesystem::path& folder);
+
+/// The sides of a box round its own middle; nothing for another shape.
+std::optional<Vec3> sidesOf(const std::vector<Vec3>& hull);
 
 LooseState looseState(const LFLoose& s, WorldId on);
 /// What a body carries of its entity. One more, as 0 is none.

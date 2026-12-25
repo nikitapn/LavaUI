@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 #include "forge/simulation.hpp"
@@ -158,6 +159,111 @@ TEST_F(Scene, SavedForTheEditor) {
   EXPECT_EQ(springs, 1);
   EXPECT_EQ(things, 2);
   EXPECT_LT(nearest, 0.01) << "under a table that is turned and scaled";
+}
+
+/// Put down, taken elsewhere, made larger, fixed and let loose, by name, and
+/// all of it in the scene that is saved.
+TEST_F(Scene, ThingsAreArranged) {
+  ASSERT_TRUE(open(R"({"version": 1, "nodes": [)" + kFlat + R"(,
+      {"id": 2, "parent": 1, "name": "Shelf", "position": [0, 2, 20], "rotation": [0, 0, 0, 1], "scale": [4, 0.2, 4],
+       "color": [0.2, 1, 1, 1], "mesh": {"primitive": {"_0": "cube"}}},
+      {"id": 3, "parent": 2, "name": "Crate", "position": [0, 2, 0], "rotation": [0, 0, 0, 1], "scale": [0.25, 5, 0.25],
+       "color": [1, 1, 1, 1], "mesh": {"primitive": {"_0": "crate"}}, "loose": {"density": 250}}]})")) << error;
+  const auto named = [&](const std::string& name) {
+    for (const EntityId id : sim->everything())
+      if (const auto is = sim->item(id); is && is->name == name) return id;
+    return EntityId{};
+  };
+  EntityId shelf = named("Shelf");
+  const EntityId crate = named("Crate");
+  ASSERT_TRUE(shelf && crate);
+  EXPECT_EQ(sim->item(shelf)->density, 0);
+  EXPECT_LT(length(sim->item(shelf)->sides - Vec3{4, 0.2f, 4}), 1e-5f);
+  EXPECT_LT(length(sim->item(crate)->sides - Vec3{0.6f, 0.6f, 0.6f}), 1e-5f);
+  run(120);
+  ASSERT_TRUE(sim->loose(crate)->asleep);
+  EXPECT_NEAR(sim->loose(crate)->pose.at.y, 2.4, 0.02) << "on the shelf";
+
+  // The shelf is taken away from under it.
+  Item is = *sim->item(shelf);
+  is.pose.at = {8, 1, 20};
+  shelf = sim->arrange(is, shelf);
+  ASSERT_TRUE(shelf);
+  EXPECT_EQ(named("Shelf"), shelf);
+  run(120);
+  EXPECT_NEAR(sim->loose(crate)->pose.at.y, 0.3, 0.02);
+
+  // And the crate goes back onto it, as who it is.
+  is = *sim->item(crate);
+  is.pose.at = {8, 1.5, 20}, is.name = "Box of tea";
+  EXPECT_EQ(sim->arrange(is, crate), crate);
+  EXPECT_FALSE(sim->loose(crate)->asleep);
+  run(120);
+  EXPECT_NEAR(sim->loose(crate)->pose.at.y, 1.4, 0.02);
+  EXPECT_EQ(sim->arrange({.pose = {{0, 0, 0}, {}}, .sides = {0, 1, 1}}), EntityId{}) << "of no size";
+  EXPECT_EQ(sim->arrange({.pose = {{0, 0, 0}, {}}, .on = 3}), EntityId{}) << "nowhere";
+  is.sides = {1, -1, 1};
+  EXPECT_EQ(sim->arrange(is, crate), EntityId{});
+  EXPECT_TRUE(sim->loose(crate)) << "it is as it was";
+
+  const EntityId ship = sim->arrange({.is = Item::Is::Ship, .pose = {{-20, 2, 0}, {}}, .name = "Swift"});
+  ASSERT_TRUE(sim->ship(ship));
+  EntityId pillar = sim->arrange({.pose = {{0, 2, 0}, {}}, .sides = {1, 4, 1}, .density = 500, .name = "Pillar"});
+  run(60);
+  EXPECT_TRUE(sim->loose(pillar));
+  is = *sim->item(pillar), is.density = 0, is.sides = {2, 4, 2};
+  pillar = sim->arrange(is, pillar);
+  EXPECT_FALSE(sim->loose(pillar));
+  EXPECT_NEAR(sim->ground({0, 9, 0}).value(), -9, 0.1) << "no ground, but in the way:";
+  const EntityId me = sim->join({0, 0, 3}, {0, 0, -1});
+  sim->input(me, {1, kForward, {0, 0, -1}, 0});
+  run(120);
+  EXPECT_NEAR(sim->player(me)->at.z, 1.3, 0.15);
+  sim->remove(me);
+
+  const auto kept = [&](const Simulation& in) {
+    std::map<std::string, Item> out;
+    for (const EntityId id : in.everything())
+      if (const auto one = in.item(id)) out[one->name] = *one;
+    return out;
+  };
+  const auto saved = [&](auto to) {
+    sim->save(to);
+    std::string answer = "never";
+    for (int i = 0; i < 60 && answer == "never"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    EXPECT_EQ(answer, "");
+  };
+  run(300);
+  const auto had = kept(*sim);
+  ASSERT_EQ(had.size(), 4u);
+  const auto same = [&](const Simulation& in) {
+    const auto has = kept(in);
+    ASSERT_EQ(has.size(), 4u);
+    for (const auto& [name, one] : had) {
+      ASSERT_TRUE(has.contains(name)) << name;
+      const Item& other = has.at(name);
+      EXPECT_LT(length(other.pose.at - one.pose.at), 0.01) << name;
+      EXPECT_LT(length(other.sides - one.sides), 1e-4f) << name;
+      EXPECT_EQ(other.density, one.density) << name;
+      EXPECT_EQ(other.is, one.is) << name;
+    }
+  };
+  saved(folder / "world");
+  const auto world = Simulation::load(folder / "world", nullptr, error);
+  ASSERT_TRUE(world) << error;
+  same(*world);
+  for (int again = 0; again < 2; ++again) {
+    saved(SceneFile{folder / "scene.json"});
+    std::stringstream text;
+    text << std::ifstream(folder / "scene.json").rdbuf();
+    std::string json = text.str();
+    std::erase_if(json, [](char c) { return c == ' ' || c == '\n'; });
+    EXPECT_NE(json.find("\"color\":[0.2,1,1,1]"), std::string::npos) << "it is the node it was, though it was made anew";
+    sim = Simulation::open({folder / "scene.json", kParts}, nullptr, skipped, error);
+    ASSERT_TRUE(sim) << error;
+    same(*sim);
+  }
 }
 
 /// A dam on a planet with its lake, a turbine at work, and seven cables to a

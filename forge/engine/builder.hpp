@@ -51,6 +51,8 @@ class Builder {
   /// to, its cables and its program do not come back with it.
   void undo() { goBack(undo_, redo_); }
   void redo() { goBack(redo_, undo_); }
+  bool undoes() const { return !undo_.empty(); }
+  bool redoes() const { return !redo_.empty(); }
 
   /// The place on a touchscreen that is pointed at.
   const ScreenView::Touch& touch() const { return touch_; }

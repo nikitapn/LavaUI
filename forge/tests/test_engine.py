@@ -754,6 +754,107 @@ class TheBrush(unittest.TestCase):
                 self.assertEqual(engine.stop(), 0)
 
 
+class Arranging(unittest.TestCase):
+    """Things of a scene by their handles, as the app does it."""
+
+    def test_all_that_it_does(self):
+        onto = TheBuildTool.onto
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "scene.json"
+            scene.write_text(json.dumps({"version": 1, "nodes": [{"id": 1, "parent": -1, "name": "Ground", "voxel": {
+                "seed": 9, "extent": 16384, "brickDepth": 13, "procedural": str(ROOT / "Examples/ForgeWater/Flat.procedural")}}]}))
+            engine = Engine()
+            try:
+                engine("load_scene", path=str(scene))
+                engine("set_paused", paused=True)
+                engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+                near = lambda a, b: self.assertLess(math.dist(a, b), 0.06, (a, b))
+                light = lambda: sum(sum(p) for row in engine.picture()[2] for p in row) / (480 * 270 * 3)
+                point = lambda p, what="hover", **more: engine("pointer", action=what, **onto(p), **more)
+
+                def drag(a, b):
+                    point(a, "down"), point(b, "move"), point(b, "up")
+                    return engine("arrange")
+
+                before = light()
+                cube = engine("arrange", action="add", kind="cube")
+                self.assertEqual((cube["name"], cube["density"]), ("Cube", 0))
+                near(cube["target"], [0, 0.5, -0.77])
+                at = [0, 0.5, 0]
+                engine("arrange", at=at)
+                # An arm is 0.16 of how far off it is.
+                arm = 0.16 * math.dist([0, 7, 10], at)
+                orange = lambda rgb: rgb[0] > 200 and rgb[1] < 90 and rgb[2] < 90
+                self.assertGreater(count(engine.picture(), orange), 30, "a red arm")
+                near(drag([arm * 0.8, 0.5, 0], [arm * 0.8 + 2, 0.5, 0])["target"], [2, 0.5, 0])
+                near(drag([2, 0.5 + arm * 0.8, 0], [2, 1.5 + arm * 0.8, 0])["target"], [2, 1.5, 0])
+                self.assertEqual(engine("arrange")["undoes"], "Move Cube")
+                engine("undo")
+                near(engine("arrange")["target"], [2, 0.5, 0])
+                engine("redo")
+                near(engine("arrange")["target"], [2, 1.5, 0])
+                engine("undo"), engine("undo")
+                near(engine("arrange")["target"], at)
+
+                engine("arrange", mode="scale")
+                near(drag([arm * 0.5, 0.5, 0], [arm * 1.5, 0.5, 0])["sides"], [2, 1, 1])
+                engine("arrange", mode="turn")
+                # Round the upright ring, a quarter.
+                ring = arm * 0.86
+                drag([ring * math.sin(0.8), 0.5, ring * math.cos(0.8)], [-ring * math.cos(0.8), 0.5, ring * math.sin(0.8)])
+                self.assertEqual(engine("arrange")["undoes"], "Turn Cube")
+
+                # Two metres wide, it is along Z now: that is where a crate finds
+                # it, and not at its side.
+                for x, z, on in (0, 0.8, True), (0.9, 0, False):
+                    crate = engine("crate", at=[x, 1.6, z], size=0.2)["thing"]
+                    engine("tick", ticks=200)
+                    y = next(t["at"][1] for t in engine("things", kind="loose")["things"] if t["id"] == crate)
+                    self.assertAlmostEqual(y, 1.1 if on else 0.1, delta=0.05)
+                    engine("remove", thing=crate)
+
+                # Taken hold of and let go again, nothing was done.
+                self.assertEqual(engine("arrange", at=at, mode="move")["undoes"], "Turn Cube")
+                point([0, 0.5 + arm * 0.8, 0], "down"), point([0, 0.5 + arm * 0.8, 0], "up")
+                self.assertEqual(engine("arrange")["undoes"], "Turn Cube")
+
+                # Picked by a click, away from it nothing but the ground.
+                chosen = engine("arrange")["selected"]
+                point([4, 0, -4], "click")
+                self.assertEqual(engine("arrange")["selected"], 0)
+                engine("arrange", action="add", kind="crate"), engine("arrange", at=[0, 0.3, -1.33], density=0), point([4, 0, 4], "click")
+                point([0, 0.95, 0.3], "click")
+                self.assertEqual(engine("arrange")["selected"], chosen, "and not what is behind it")
+                engine("undo"), engine("undo"), engine("arrange", thing=next(t["id"] for t in engine("things")["things"] if t["kind"] not in ("loose", "ship")))
+
+                other = engine("arrange", action="duplicate")
+                self.assertEqual(other["name"], "Cube 2")
+                loose = engine("arrange", density=300, name="Crate of tea", at=[-3, 3, 0])
+                self.assertEqual(loose["undoes"], "Change Crate of tea")
+                engine("tick", ticks=200)
+                self.assertLess(engine("arrange")["target"][1], 0.6, "it fell")
+                engine("arrange", action="delete")
+                self.assertEqual(engine("arrange")["selected"], -1)
+                for _ in range(2):
+                    engine("undo")
+                self.assertEqual((engine("arrange")["name"], engine("arrange")["density"]), ("Cube 2", 0))
+                with self.assertRaisesRegex(RuntimeError, "cannot be so"):
+                    engine("arrange", size=0)
+
+                # Its cabin is lit: that puts no light out.
+                engine("arrange", action="add", kind="ship")
+                engine("arrange", at=[30, 3, 0])
+                engine("arrange", thing=engine("things", kind="ship")["things"][0]["id"], action="duplicate")
+                self.assertGreater(light(), before * 0.9)
+
+                engine("save_scene", path=str(scene))
+                engine("load_scene", path=str(scene))
+                names = {n["name"] for n in json.loads(scene.read_text())["nodes"]}
+                self.assertEqual(names, {"Ground", "Cube", "Cube 2", "Ship", "Ship 2"})
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+
 class InOneWorld(unittest.TestCase):
     """Two engines and a server, as three machines would have it."""
 

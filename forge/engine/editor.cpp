@@ -102,8 +102,6 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   Engine& engine;
   nprpc::Rpc* rpc = nullptr;
   std::unique_ptr<Outbox> outbox;
-  /// Of the nodes that the app is told of; -1 for none.
-  int32_t selected = -1;
   bool rayTracing = std::getenv("LAVA_FORGE_NO_RT") == nullptr;
   double slowest = 0, passed = 0, cpuBefore = 0;
   int frames = 0;
@@ -197,24 +195,33 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     std::fprintf(stderr, "LavaForgeEngine: %s\n", text.c_str());
     outbox->send("Failed", [text](idl::ForgeViewport& to) { to.Failed(text); });
   }
+  static idl::ForgeTransform transform(const Item& is) {
+    const Vec3 s = is.is == Item::Is::Ship ? Vec3{1, 1, 1} : is.sides;
+    const Quat q = is.pose.turn;
+    return {float(is.pose.at.x), float(is.pose.at.y), float(is.pose.at.z), q.x, q.y, q.z, q.w, s.x, s.y, s.z};
+  }
+  void moved(int node, const Item& to) override {
+    outbox->send("TransformChanged", [node, t = transform(to)](idl::ForgeViewport& app) { app.TransformChanged(node, t); });
+  }
   void sceneChanged() override {
     idl::ForgeScene s{};
-    s.selectedSpring = s.previewCamera = -1;
+    s.selected = s.selectedSpring = s.previewCamera = -1;
     s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
-    s.studioLight = true, s.rayTracing = rayTracing, s.waterAging = true;
+    s.studioLight = true, s.rayTracing = rayTracing, s.waterAging = true, s.gizmoMode = uint8_t(engine.arranger().handles());
     s.paused = engine.paused(), s.walking = engine.walking();
     if (engine.shown()) {
-      // Each world is a node, the only ones there are until scenes are edited here.
-      for (size_t i = 0; i < engine.shown()->worlds(); ++i) {
+      for (const Arranger::Node& n : engine.arranger().nodes()) {
         idl::ForgeNode node;
-        node.id = int32_t(i), node.parent = -1, node.shape = 5;
-        node.name = engine.shown()->settings(WorldId(i)).name;
-        if (node.name.empty()) node.name = engine.name();
+        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = n.item ? 1 : 5;
         s.nodes.push_back(node);
       }
-      if (size_t(selected) >= s.nodes.size()) selected = -1;
-      const WorldId on = selected < 0 ? WorldId(0) : WorldId(selected);
+      Arranger& things = engine.arranger();
+      s.selected = things.chosen();
+      s.undoLabel = engine.builder().tool().active ? (engine.builder().undoes() ? "Building" : "") : things.undone();
+      s.redoLabel = engine.builder().tool().active ? (engine.builder().redoes() ? "Building" : "") : things.redone();
+      if (const auto is = things.item(s.selected)) s.selectedTransform = transform(*is), s.selectedDensity = is->density;
+      const WorldId on = things.world();
       s.voxelGravity = engine.shown()->settings(on).gravity;
       if (const auto spec = engine.shown()->groundSpec(on)) {
         s.voxelSeed = spec->seed.value_or(engine.shown()->settings(on).airless ? 10 : 9), s.voxelExtent = spec->extent, s.voxelDepth = spec->depth;
@@ -227,7 +234,6 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         s.selectedSpring = engine.brush().chosen();
       }
     }
-    s.selected = selected;
     if (engine.shown()) {
       if (const auto& sky = engine.shown()->sky()) {
         s.sky = {true, float(sky->dayLength / 60), float(sky->tilt * 180 / std::numbers::pi), float(sky->speed)};
@@ -309,17 +315,45 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetBuildTool(nprpc::flat::Boolean active, uint8_t mode, nprpc::flat::Span<char> part, uint8_t snap, uint8_t rot, uint8_t port) override {
     engine.builder().set({yes(active), Builder::Tool::Mode(std::min<uint8_t>(mode, 4)), str(part), snap & 15, uint8_t(snap >> 4), rot, port});
   }
-  void Undo() override { engine.builder().undo(); }
-  void Redo() override { engine.builder().redo(); }
+  void Undo() override { engine.undo(); }
+  void Redo() override { engine.redo(); }
 
   // Sent all the time, and nothing to say about.
   void Pick(float, float) override {}
-  void SetGizmoMode(uint8_t) override {}
   void SetStudioLight(nprpc::flat::Boolean) override {}
   void SetWaterAging(nprpc::flat::Boolean) override {}
   void AuditionClip(int32_t, nprpc::flat::Span<char>, float, uint8_t) override {}
 
-  void Select(int32_t node) override { selected = node, sceneChanged(); }
+  void Select(int32_t node) override { engine.arranger().choose(node); }
+  void SetGizmoMode(uint8_t mode) override { engine.arranger().set(Arranger::Handles(std::min<uint8_t>(mode, 2))), sceneChanged(); }
+  /// By place, turn and sides; a ship keeps its size.
+  void SetTransform(int32_t node, idl::flat::ForgeTransform_Direct t) override {
+    auto is = engine.arranger().item(node);
+    if (!is) return unable("Moving a world");
+    is->pose = {{t.px(), t.py(), t.pz()}, normalized(Quat{t.rx(), t.ry(), t.rz(), t.rw()})};
+    if (is->is == Item::Is::Box) is->sides = {std::abs(t.sx()), std::abs(t.sy()), std::abs(t.sz())};
+    engine.arranger().change(node, *is, "Change");
+  }
+  void SetLoose(int32_t node, float density) override {
+    auto is = engine.arranger().item(node);
+    if (!is) return;
+    is->density = std::clamp(density, 0.0f, 30000.0f);
+    if (!engine.arranger().change(node, *is, "Density of")) notice("That cannot be fixed where it is.");
+  }
+  int32_t AddNode(uint8_t kind, int32_t) override {
+    switch (kind) {
+      case 1: return engine.arranger().add(Arranger::Kind::Box);
+      case 8: return engine.arranger().add(Arranger::Kind::Crate);
+      case 10: return engine.arranger().add(Arranger::Kind::Ship);
+      default: return unable("Adding one of these"), -1;
+    }
+  }
+  void DeleteNode(int32_t node) override { engine.arranger().item(node) ? engine.arranger().remove(node) : unable("Taking a world away"); }
+  int32_t DuplicateNode(int32_t node) override { return engine.arranger().item(node) ? engine.arranger().duplicate(node) : (unable("Another of a world"), -1); }
+  void RenameNode(int32_t node, nprpc::flat::Span<char> name) override {
+    if (auto is = engine.arranger().item(node)) is->name = str(name), engine.arranger().change(node, *is, "Rename");
+    else unable("Naming a world");
+  }
   void SetSculptBrush(nprpc::flat::Boolean active, uint8_t op, uint8_t shape, float radius, uint8_t material, float yaw, float pitch, float roll, uint8_t placement,
                       float distance, float offset) override {
     engine.brush().set({yes(active), Brush::Tool::Op(std::min<uint8_t>(op, 4)), Cut::Shape(std::min<uint8_t>(shape, 2)), radius, material, yaw, pitch, roll, placement == 1, distance, offset});
@@ -336,19 +370,13 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void RemoveSpring(int32_t index) override { engine.brush().remove(index); }
 
   // Of stages to come (docs/forge-cpp-rewrite.md).
-  void SetTransform(int32_t, idl::flat::ForgeTransform_Direct) override { unable("Editing a scene"); }
   void SetFluidParams(int32_t, idl::flat::ForgeFluidParams_Direct) override { unable("Editing a scene"); }
   void SetBulbIntensity(int32_t, float) override { unable("Editing a scene"); }
   void SetVolumeModel(int32_t, uint8_t) override { unable("Editing a scene"); }
   void SetLampClips(int32_t, nprpc::flat::Span<char>) override { later("Editing a scene"); }
   void SetCameraConfig(int32_t, idl::flat::ForgeCameraConfig_Direct) override { unable("Editing a scene"); }
   void SetLightConfig(int32_t, idl::flat::ForgeLightConfig_Direct) override { unable("Editing a scene"); }
-  void SetLoose(int32_t, float) override { unable("Editing a scene"); }
   void SetMaterial(int32_t, idl::flat::ForgeMaterial_Direct) override { unable("Editing a scene"); }
-  int32_t AddNode(uint8_t, int32_t) override { return unable("Editing a scene"), -1; }
-  void DeleteNode(int32_t) override { unable("Editing a scene"); }
-  int32_t DuplicateNode(int32_t) override { return unable("Editing a scene"), -1; }
-  void RenameNode(int32_t, nprpc::flat::Span<char>) override { unable("Editing a scene"); }
   void SaveScene(nprpc::flat::Span<char> path) override {
     tried([&] { engine.saveScene(str(path)); });
   }

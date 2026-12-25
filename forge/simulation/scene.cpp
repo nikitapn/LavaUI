@@ -230,7 +230,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     const Placed* host = landOf(&n, at.pose.at);
     at.pose = within(host, at.pose);
     if (kind == "ship" && n.loose && length(at.scale - Vec3{1, 1, 1}) < 1e-6f) {
-      if (const EntityId made = ship(in(host), {.pose = at.pose, .density = n.loose->density})) authored.loose[n.id] = made;
+      if (const EntityId made = ship(in(host), {.pose = at.pose, .density = n.loose->density})) authored.things[n.id] = made, names[made] = n.name;
       else left("ships of no weight");
       continue;
     }
@@ -242,11 +242,12 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     if (n.loose) {
       LooseSpec box = LooseSpec::box(at.scale * side, n.loose->density, at.pose.at);
       box.pose.turn = at.pose.turn;
-      if (const EntityId made = loose(in(host), box)) authored.loose[n.id] = made;
+      if (const EntityId made = loose(in(host), box)) authored.things[n.id] = made, names[made] = n.name;
       else left("loose things of no size");
     } else {
       Structure one{at.pose, {{{}, at.scale * (side / 2), false}}};
-      if (!structure(in(host), std::move(one))) left("boxes of no size");
+      if (const EntityId made = structure(in(host), std::move(one))) authored.things[n.id] = made, names[made] = n.name;
+      else left("boxes of no size");
     }
   }
 
