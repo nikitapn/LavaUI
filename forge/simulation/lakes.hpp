@@ -19,8 +19,9 @@ class Lakes {
  public:
   /// Reads the whole planet at the map's detail: some seconds for a large one.
   /// `drawn`: somebody looks at them, and frees what is for that
-  /// (lf_cms_water_trim).
-  static std::unique_ptr<Lakes> make(Ground& ground, double sea, bool drawn, std::string& error);
+  /// (lf_cms_water_trim). `resumes`: `resume` comes next with the levels, and
+  /// none are worked out before.
+  static std::unique_ptr<Lakes> make(Ground& ground, double sea, bool drawn, bool resumes, std::string& error);
   /// Of a world somewhere else, which says how high they stand (`levels`, from
   /// `packed`): nothing is worked out here.
   static std::unique_ptr<Lakes> copy(Ground& ground, double sea, std::span<const uint8_t> levels, std::string& error);
@@ -102,6 +103,8 @@ class Lakes {
   double sea_;
   bool drawn_;
   LFCmsGround* ground_ = nullptr;
+  bool survey(Ground& ground, std::string& error);
+
   LFCmsWater* water_ = nullptr;
   LFCmsRivers* rivers_ = nullptr;
   std::future<Solved> job_;

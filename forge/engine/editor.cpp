@@ -104,6 +104,9 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   std::unique_ptr<Outbox> outbox;
   bool rayTracing = std::getenv("LAVA_FORGE_NO_RT") == nullptr;
   double slowest = 0, passed = 0, cpuBefore = 0;
+  bool told = false;
+  /// By world: the app was told of water in it.
+  std::vector<char> pools;
   int frames = 0;
   /// Said once each.
   std::set<std::string> missing;
@@ -190,6 +193,26 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     }
     outbox->send("PerfStats", [s](idl::ForgeViewport& to) { to.PerfStats(s); });
     slowest = passed = 0, frames = 0;
+    if (std::exchange(told, !told)) inspect();
+  }
+  /// Twice a second: what the worlds' panels show of water and ground.
+  void inspect() {
+    const size_t worlds = engine.shown() ? engine.shown()->worlds() : 0;
+    pools.resize(std::max(pools.size(), worlds));
+    for (size_t i = 0; i < pools.size(); ++i) {
+      std::vector<idl::ForgeWaterIsland> all;
+      if (i < worlds)
+        for (const WaterBody& b : engine.shown()->waterBodies(WorldId(i)))
+          all.push_back({float(b.at.x), float(b.at.y), float(b.at.z), b.radius, float(b.volume), b.tiles, b.awake, b.costly});
+      // Once more when the last has gone.
+      if (std::exchange(pools[i], char(!all.empty())) || !all.empty())
+        outbox->send("WaterIslands", [node = int32_t(i), all = std::move(all)](idl::ForgeViewport& to) { to.WaterIslands(node, nprpc::flat::make_read_only_span(all)); });
+      const LFCmsStats* s = i < worlds && engine.view() ? engine.view()->groundStats(WorldId(i)) : nullptr;
+      if (!s) continue;
+      idl::ForgeVoxelStats is{s->cells_per_side, s->cell_size, s->live_bricks, s->cached_bricks, s->remeshed_bricks, s->triangles, s->open_loops, s->edit_count,
+                              s->last_remesh_ms, s->last_assemble_ms, s->last_gpu_ms, s->using_gpu != 0, {std::begin(s->reason_counts), std::end(s->reason_counts)}};
+      outbox->send("VoxelStats", [node = int32_t(i), is = std::move(is)](idl::ForgeViewport& to) { to.VoxelStats(node, is); });
+    }
   }
   void notice(const std::string& text) override {
     std::fprintf(stderr, "LavaForgeEngine: %s\n", text.c_str());
@@ -500,7 +523,12 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     if (level >= 0 || !yes(byEye)) return unable("Detail that is not by what the eye sees");
     if (engine.view() && engine.shown() && node >= 0 && size_t(node) < engine.shown()->worlds() && std::isfinite(pixels)) engine.view()->coarse(WorldId(node), pixels);
   }
-  void SetVoxelDebug(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean) override {}
+  /// Contours are what the CPU finds on its way, and here the GPU makes the
+  /// ground.
+  void SetVoxelDebug(int32_t node, nprpc::flat::Boolean bricks, nprpc::flat::Boolean octree, nprpc::flat::Boolean contours, nprpc::flat::Boolean water) override {
+    if (yes(contours)) unable("Contours");
+    if (engine.view() && node >= 0) engine.view()->mark(WorldId(node), {yes(bricks), yes(octree), yes(water)});
+  }
   void SetVoxelMesher(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean) override { unable("Another mesher"); }
   void SetVoxelSeaLevel(int32_t node, nprpc::flat::Boolean enabled, float level) override {
     if (!std::isfinite(level)) return;

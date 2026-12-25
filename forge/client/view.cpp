@@ -79,6 +79,11 @@ Quat between(Quat a, Quat b, float t) {
 
 }  // namespace
 
+static std::filesystem::path modelFolder() {
+  const char* folder = std::getenv("LAVA_FORGE_MODELS");
+  return folder ? folder : FORGE_MODELS;
+}
+
 std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint64_t>& modifiers, bool rayTracing, std::string& error) {
   char why[512]{};
   LFRenderer* renderer = lf_renderer_create_with_ray_tracing(node.c_str(), modifiers.data(), modifiers.size(), rayTracing, why, sizeof why);
@@ -89,6 +94,7 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
   std::unique_ptr<View> view(new View(renderer));
   view->cube_ = makeCube(renderer, error);
   if (!view->cube_) return nullptr;
+  if (std::string wrong; !view->figure_.open(renderer, modelFolder() / "person.glb", wrong)) std::fprintf(stderr, "forge: nobody can be seen: %s\n", wrong.c_str());
   const Mesh crate = crateMesh();
   view->crate_ = lf_renderer_create_mesh(renderer, crate.vertices.data(), uint32_t(crate.vertices.size()), crate.indices.data(), uint32_t(crate.indices.size()), why, sizeof why);
   if (!view->crate_) {
@@ -121,6 +127,7 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
 View::~View() {
   clear();
   unlearn();
+  figure_.close(renderer_);
   screens_.reset(), compute_.reset();
   lf_renderer_destroy(renderer_);
 }
@@ -313,7 +320,9 @@ bool View::surround(const std::string& file, std::string& error) {
 }
 
 void View::coarse(WorldId on, float pixels) {
-  if (on < sides_.size() && sides_[on].ground) sides_[on].ground->coarse(pixels);
+  if (on >= sides_.size()) return;
+  sides_[on].pixels = pixels;
+  if (sides_[on].ground) sides_[on].ground->coarse(pixels);
 }
 
 void View::play(std::map<EntityId, Played> all) {
@@ -451,7 +460,7 @@ void View::meet(EntityId id) {
   };
   if (std::get_if<PersonSpec>(&*thing)) {
     const PlayerState now = world_->player(id).value_or(PlayerState{});
-    people_[id] = {now, now};
+    people_[id] = {now, now, 0, Stride::of(now), Stride::of(now)};
   } else if (const auto* loose = std::get_if<LooseSpec>(&*thing)) {
     // The box round it: other shapes come with their models.
     Vec3 lo = loose->hull.front(), hi = lo;
@@ -550,6 +559,7 @@ void View::forget(EntityId id) {
 }
 
 void View::apply(const Changes& changes) {
+  const Tick passed = changes.tick > tick_ ? std::min<Tick>(changes.tick - tick_, 30) : 0;
   tick_ = changes.tick;
   for (const EntityId id : changes.removed) forget(id);
   for (const EntityId id : changes.added)
@@ -562,6 +572,12 @@ void View::apply(const Changes& changes) {
   };
   move(loose_, changes.loose);
   move(people_, changes.players);
+  for (auto& [id, who] : people_) {
+    who.stepped = who.stride;
+    for (Tick i = 0; i < passed; ++i) who.stride.step(who.now, float(kTickSeconds));
+    // Of both, or the legs would swing back to where they began.
+    if (const float round = 2 * std::numbers::pi_v<float>; who.stride.phase > round) who.stride.phase -= round, who.stepped.phase -= round;
+  }
   for (const auto& [id, state] : changes.machines) {
     if (const auto gate = gates_.find(id); gate != gates_.end()) gate->second.open = state.open;
     if (const auto it = lamps_.find(id); it != lamps_.end()) it->second.level = state.level, it->second.lit = state.on;
@@ -575,6 +591,7 @@ void View::apply(const Changes& changes) {
     // As it is now, with whatever comes after this one.
     std::string error;
     s.ground = GroundView::make(renderer_, *world_, cut.on, s.detailFrom, 1000, error);
+    if (s.ground) s.ground->coarse(s.pixels);
     if (!error.empty()) std::fprintf(stderr, "forge: the ground cannot be drawn: %s\n", error.c_str());
     anew.insert(cut.on);
   }
@@ -610,9 +627,8 @@ void View::learn(const std::shared_ptr<const Parts>& parts) {
   if (learned_ == parts) return;
   unlearn();
   learned_ = parts;
-  const char* folder = std::getenv("LAVA_FORGE_MODELS");
   std::vector<std::string> wrong;
-  auto all = partModels(*parts, folder ? folder : FORGE_MODELS, wrong);
+  auto all = partModels(*parts, modelFolder(), wrong);
   char why[256]{};
   lf_renderer_begin_mesh_batch(renderer_);
   for (auto& [kind, model] : all) {
@@ -743,28 +759,12 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
     }
 }
 
-/// Boxes, until there is a figure: legs that stride, a body, and arms that
-/// reach out for what they hold.
-void View::person(const PersonLook& who, float t, DVec3 eye, std::vector<LFInstance>& into) const {
-  const PlayerState& s = who.now;
-  const DVec3 feet = who.moved == tick_ ? between(who.before.at, s.at, t) : s.at;
-  const Vec3 ahead = normalized(s.heading - s.up * dot(s.heading, s.up));
-  Quat stand = fromAxes(normalized(cross(s.up, ahead)), s.up, ahead);
-  const float speed = length(s.velocity - s.up * dot(s.velocity, s.up));
-  const float swing = s.swimming || s.aboard ? 0 : std::min(speed / 5.5f, 1.0f) * 0.7f *
-                      std::sin(float(std::fmod((double(tick_) + t) * double(kTickSeconds) * (speed > 3 ? 11 : 7), 2 * std::numbers::pi)));
-  const auto part = [&](Vec3 joint, float turned, Vec3 middle, Vec3 size, Vec3 color) {
-    const Quat turn = stand * Camera::about({1, 0, 0}, turned);
-    box({feet + DVec3(stand.turn(joint) + turn.turn(middle)), turn}, size, color, 0, eye, into);
-  };
-  constexpr Vec3 kCoat{0.75f, 0.3f, 0.12f}, kTrousers{0.16f, 0.19f, 0.26f}, kSkin{0.82f, 0.62f, 0.48f};
-  part({0.1f, 0.85f, 0}, swing, {0, -0.42f, 0}, {0.15f, 0.85f, 0.18f}, kTrousers);
-  part({-0.1f, 0.85f, 0}, -swing, {0, -0.42f, 0}, {0.15f, 0.85f, 0.18f}, kTrousers);
-  part({0, 1.15f, 0}, 0, {}, {0.42f, 0.6f, 0.24f}, kCoat);
-  part({0, 1.62f, 0}, 0, {}, {0.2f, 0.25f, 0.22f}, kSkin);
-  const float reach = s.holding ? -1.35f : 0;
-  part({0.27f, 1.4f, 0}, s.holding ? reach : -swing, {0, -0.28f, 0}, {0.11f, 0.6f, 0.12f}, kCoat);
-  part({-0.27f, 1.4f, 0}, s.holding ? reach : swing, {0, -0.28f, 0}, {0.11f, 0.6f, 0.12f}, kCoat);
+void View::person(EntityId id, const PersonLook& who, bool mine, float t, DVec3 eye, std::vector<LFInstance>& into) const {
+  const DVec3 feet = who.moved == tick_ ? between(who.before.at, who.now.at, t) : who.now.at;
+  if (length(feet - eye) > 3000) return;
+  // To be told apart: each has a shirt of their own.
+  static constexpr Vec3 kShirts[] = {{0.10f, 0.42f, 0.62f}, {0.16f, 0.50f, 0.20f}, {0.62f, 0.12f, 0.16f}, {0.55f, 0.50f, 0.12f}};
+  figure_.draw(who.now, between(who.stepped, who.stride, t), feet, mine ? nullptr : &kShirts[id.index % std::size(kShirts)], eye, into);
 }
 
 /// Its hull, what is on it, its flames, and the lamp in its cabin.
@@ -997,7 +997,9 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   if (here && !aside) {
     here->drawn = true, here->detailFrom = eye;
     world_->lookFrom(eye, on), here->water->advance(*world_, eye, now);
-    if (here->ground) here->ground->advance(eye, 1 / pixel);
+    const Marks marks = marked_.contains(on) ? marked_[on] : Marks{};
+    if (here->ground) here->ground->mark(marks.bricks, marks.octree), here->ground->advance(eye, 1 / pixel);
+    world_->markTiles(marks.water, on);
   }
   // The other worlds first, for the sky of this one to show.
   const double time = world_ ? world_->skyTime(shot.between) : 0;
@@ -1032,7 +1034,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   for (const auto& [id, pane] : panes_)
     if (pane.on == on) dressed(pane.pose, pane.guise, eye, instances, pane.material);
   for (const auto& [id, who] : people_)
-    if (id != shot.self && who.now.on == on) person(who, shot.between, eye, instances);
+    if (id != shot.self && who.now.on == on) person(id, who, id == shot.mine || !shot.mine, shot.between, eye, instances);
 
   work(eye, on, now, shot.touch, instances);
   screens_->rest();
@@ -1091,6 +1093,14 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     for (int i = 0; i < kPieces; ++i)
       for (const Vec3 p : {at(float(i) / kPieces), at(float(i + 1) / kPieces)}) lines.push_back({{p.x, p.y, p.z}, {0.05f, 0.05f, 0.06f, 1}});
   }
+
+  if (here && here->ground) here->ground->marks(eye, lines);
+  if (world_)
+    for (const Line& l : world_->tileMarks(on))
+      for (const Vec3 p : {l.from, l.to}) {
+        const Vec3 at(DVec3(p) - eye);
+        lines.push_back({{at.x, at.y, at.z}, {l.color[0], l.color[1], l.color[2], l.color[3]}});
+      }
 
   std::optional<size_t> hidden;
   if (shot.ghost && shot.ghost->on == on && world_) {

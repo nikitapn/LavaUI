@@ -540,6 +540,12 @@ PlanetAsset::Flow PlanetAsset::flow(u32 face, double u, double v, u32 level) con
   return store_->flow({face, u, v, 0}, level);
 }
 
+std::shared_ptr<const PlanetAsset::FlowTile> PlanetAsset::flowTile(u32 face, u32 level, u32 i, u32 j) const {
+  check(hasChannels(), "no flow channels");
+  check(face < 6 && level < levels() && i < 1u << level && j < 1u << level, "invalid tile coordinates");
+  return store_->readFlow(indexOf(level, face, i, j));
+}
+
 void PlanetAsset::prefetch(const vec3& eye, float focalPx, float pixelError, float cellSize, size_t budget) const {
   if (budget && focalPx > 0) store_->prefetch(eye, focalPx, pixelError, cellSize, budget);
 }

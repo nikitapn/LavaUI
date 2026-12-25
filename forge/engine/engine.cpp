@@ -823,6 +823,15 @@ void Engine::lookAt(DVec3 target, float distance) {
   if (me_) setWalking(false);
   followed_ = {};
   camera_.target = target, camera_.distance = std::max(distance, 0.2f);
+  const double radius = shown() ? shown()->settings(camera_.on).planetRadius : 0;
+  if (!(radius > 0) || length(target) < radius / 2) return;
+  // Up is another way there than where it looked before: from above, or it
+  // would be in the ground.
+  const Vec3 up(normalized(target)), way = camera_.forward();
+  if (dot(way, up) < -0.3f) return;
+  Vec3 along = way - up * dot(way, up);
+  if (length(along) < 1e-3f) along = camera_.up() - up * dot(camera_.up(), up);
+  camera_.follow(target, normalized(normalized(along) - up * 0.7f), up, camera_.distance);
 }
 
 /// Keeps the camera with the world whose surface is nearest, where they are in
@@ -1085,7 +1094,7 @@ void Engine::draw() {
   Target& to = targets_[0];
   const auto slot = to.next();
   if (!slot) return;
-  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost(), .studio = studio_};
+  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .mine = me_ ? me_ : followed_, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost(), .studio = studio_};
   if (followed_ && room_ < 0.6f) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);
@@ -1128,7 +1137,7 @@ void Engine::drawPreview() {
   const auto by = view_->played().find(arranger_.thing(previewed_));
   const Pose pose = by == view_->played().end() ? is->pose : by->second.pose;
   View::Shot shot{.camera = {.target = pose.at, .on = is->on, .turn = pose.turn, .distance = 0, .fovY = is->lens.fov * std::numbers::pi_v<float> / 180},
-                  .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = to.width, .height = to.height, .studio = studio_, .aside = true, .lens = is->lens};
+                  .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .mine = me_ ? me_ : followed_, .width = to.width, .height = to.height, .studio = studio_, .aside = true, .lens = is->lens};
   const int fence = view_->draw(1, *slot, shot);
   if (fence == -2) return;
   to.last = *slot;

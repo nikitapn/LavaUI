@@ -27,7 +27,7 @@ Compute::~Compute() { lf_cms_device_destroy(device_); }
 std::string Compute::name() const { return lf_cms_device_name(device_); }
 
 std::unique_ptr<Water> Water::make(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings,
-                                   float gravity, std::string& error) {
+                                   float gravity, bool restores, std::string& error) {
   std::unique_ptr<Water> water(new Water(ground, std::move(compute), settings));
   const bool gpu = water->compute_ != nullptr;
   if (gpu) lf_cms_use_device(ground.volume(), water->compute_->handle());
@@ -44,9 +44,9 @@ std::unique_ptr<Water> Water::make(Ground& ground, std::shared_ptr<Compute> comp
   lf_cms_flood_set_aging(water->flood_, settings.filmSeconds > 0);
   water->report_.onGpu = gpu;
   if (settings.sea && ground.planet()) {
-    water->lakes_ = Lakes::make(ground, *settings.sea, water->drawn(), error);
+    water->lakes_ = Lakes::make(ground, *settings.sea, water->drawn(), restores, error);
     if (!water->lakes_) return nullptr;
-    lf_cms_flood_set_water(water->flood_, water->lakes_->levels());
+    if (!restores) lf_cms_flood_set_water(water->flood_, water->lakes_->levels());
   }
   return water;
 }
@@ -187,8 +187,31 @@ Water::Turn Water::collect(std::string& failure) {
   const uint32_t count = lf_cms_flood_shared(flood_, &tiles);
   shared_ = {tiles, count}, ++sharedAt_;
   read();
-  if (drawn()) show();
+  if (drawn()) show(), inspect();
   return Turn::Taken;
+}
+
+/// Borrowed from the flood, which has another step out most of the time.
+void Water::inspect() {
+  const LFCmsWaterIsland* islands = nullptr;
+  const uint32_t count = lf_cms_flood_islands(flood_, &islands);
+  bodies_.clear();
+  for (const LFCmsWaterIsland& w : std::span(islands, count)) {
+    const Vec3 lo{w.lo[0], w.lo[1], w.lo[2]}, hi{w.hi[0], w.hi[1], w.hi[2]};
+    bodies_.push_back({{w.centre[0], w.centre[1], w.centre[2]}, length(hi - lo) / 2, w.volume, w.tiles, w.awake, w.costly});
+  }
+  const LFCmsDebugLine* lines = nullptr;
+  const uint32_t drawn = lf_cms_flood_debug_lines(flood_, &lines);
+  marks_.clear();
+  for (const LFCmsDebugLine& l : std::span(lines, drawn))
+    marks_.push_back({{l.a[0], l.a[1], l.a[2]}, {l.b[0], l.b[1], l.b[2]}, {l.color[0], l.color[1], l.color[2], l.color[3]}});
+}
+
+void Water::markTiles(bool shown) {
+  if (std::exchange(marked_, shown) == shown) return;
+  lf_cms_flood_set_debug_tiles(flood_, shown);
+  if (shown) unseen_ = true;
+  else marks_.clear();
 }
 
 void Water::read() {

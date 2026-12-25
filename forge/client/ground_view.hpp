@@ -33,6 +33,12 @@ class GroundView {
   /// how far off it is, whatever is asked for (kFinest).
   void coarse(float pixels) { error_ = std::clamp(pixels, 16.0f, 64.0f), quiet_ = 0; }
   static constexpr float kError = 32;
+  /// Lines round the blocks it is cut into, by why they are as fine as they
+  /// are, and round what the field keeps.
+  void mark(bool bricks, bool octree);
+  void marks(DVec3 eye, std::vector<LFOverlayVertex>& into) const;
+  /// Of what was meshed last.
+  const LFCmsStats& stats() const { return stats_; }
   /// `sea`: how high the water its frame is for stands (LFOcean).
   void draw(DVec3 eye, std::optional<double> sea, std::vector<LFInstance>& into) const;
 
@@ -53,6 +59,7 @@ class GroundView {
   };
   GroundView(LFRenderer* renderer) : renderer_(renderer), volume_(lf_cms_create()) {}
   float detail(DVec3 eye, float focal) const;
+  void inspect();
   void upload();
   void drop(Staging& staging);
 
@@ -65,6 +72,9 @@ class GroundView {
   uint32_t material_ = 0;
   std::map<uint32_t, Chunk> chunks_;
   Staging staging_;
+  bool bricks_ = false, octree_ = false, marked_ = true;
+  std::vector<LFOverlayVertex> marks_;
+  LFCmsStats stats_{};
   /// Frames in which nothing came and nothing was missing.
   int quiet_ = 0;
   DVec3 quietAt_;

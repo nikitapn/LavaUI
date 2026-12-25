@@ -393,7 +393,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
 std::string Simulation::World::flood(Land& in, std::shared_ptr<Compute> compute, const WaterSettings& how, const Water::Restored* saved,
                                      const std::string& file, const std::string& edits) {
   std::string error;
-  in.water = Water::make(*in.ground, std::move(compute), how, in.settings.gravity, error);
+  in.water = Water::make(*in.ground, std::move(compute), how, in.settings.gravity, saved != nullptr, error);
   if (!in.water || !saved) return error;
   // Its walls and pipes are there before it is, and so is whoever is in it.
   std::vector<DVec3> eyes;

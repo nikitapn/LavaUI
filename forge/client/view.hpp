@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include "forge/client/figure.hpp"
 #include "forge/client/ground_view.hpp"
 #include "forge/client/part_models.hpp"
 #include "forge/client/screen_view.hpp"
@@ -58,6 +59,9 @@ class View {
     float between = 1;
     /// Whose eyes these are: not drawn.
     EntityId self;
+    /// Who looks, and wears what the figure came with. Others have shirts of
+    /// other colours. Nobody: all are dressed alike.
+    EntityId mine{};
     uint32_t width = 0, height = 0;
     ScreenView::Touch touch{};
     const Ghost* ghost = nullptr;
@@ -77,6 +81,14 @@ class View {
   bool surround(const std::string& file, std::string& error);
   /// How fine the ground of a world is drawn (GroundView::coarse).
   void coarse(WorldId on, float pixels);
+  /// Lines over a world that show how it is made, of whatever is shown from
+  /// now on.
+  struct Marks {
+    bool bricks = false, octree = false, water = false;
+  };
+  void mark(WorldId on, Marks what) { marked_[on] = what; }
+  /// Null without any that is looked at.
+  const LFCmsStats* groundStats(WorldId on) const { return on < sides_.size() && sides_[on].ground ? &sides_[on].ground->stats() : nullptr; }
   /// What scripts do to things, for the pictures to come: where they are seen
   /// instead, and how. Who is not named is as it is. A loose thing is where it
   /// lies, whatever a script says.
@@ -114,6 +126,7 @@ class View {
     std::map<EntityId, uint32_t> standing;
     /// Seen, so that there is a view of its ground if it has any.
     bool met = false, drawn = false;
+    float pixels = GroundView::kError;
     /// Where its detail is chosen for, while it is only in the sky.
     DVec3 detailFrom;
   };
@@ -176,6 +189,8 @@ class View {
   struct PersonLook {
     PlayerState before, now;
     Tick moved = 0;
+    /// At the tick before, and now.
+    Stride stepped, stride;
   };
   struct LampLook {
     DVec3 at;
@@ -199,7 +214,7 @@ class View {
   void dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into, uint32_t material = 0) const;
   void drop(WaxLook& wax);
   void wax(DVec3 eye, WorldId on, double now, bool aside, std::vector<LFVolume>& volumes, std::vector<LFLight>& lights);
-  void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
+  void person(EntityId id, const PersonLook& who, bool mine, float between, DVec3 eye, std::vector<LFInstance>& into) const;
   void ship(const Pose& pose, const ShipState& state, const Surface& paint, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const;
   std::optional<Look> look(WorldId on, DVec3 eye, double time) const;
   std::vector<Far> others(const Shot& shot, double time) const;
@@ -212,10 +227,12 @@ class View {
   std::shared_ptr<Compute> compute_;
   std::unique_ptr<ScreenView> screens_;
   uint32_t cube_ = 0;
+  Figure figure_;
   std::array<uint32_t, kShipPieces> ship_{};
 
   Shown* world_ = nullptr;
   std::vector<Side> sides_;
+  std::map<WorldId, Marks> marked_;
   WorldId from_ = 0;
   std::string surrounding_;
   std::array<uint32_t, LF_MAX_PICTURES> pictureSizes_{};

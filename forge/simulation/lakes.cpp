@@ -21,16 +21,24 @@ constexpr float kDrift = 0.02f;
 constexpr float kTell = 0.04f;
 }  // namespace
 
-std::unique_ptr<Lakes> Lakes::make(Ground& ground, double sea, bool drawn, std::string& error) {
+/// The ground water stands on, and the rivers: each reads all of the planet.
+bool Lakes::survey(Ground& ground, std::string& error) {
+  char why[256]{}, whyNot[256]{};
+  auto rivers = std::async(std::launch::async, [&] { return lf_cms_planet_rivers(ground.planet(), sea_, whyNot, sizeof whyNot); });
+  ground_ = lf_cms_planet_ground(ground.planet(), kMapLevel, why, sizeof why);
+  rivers_ = rivers.get();
+  if (!ground_ || !rivers_) error = ground_ ? whyNot : why;
+  return ground_ && rivers_;
+}
+
+std::unique_ptr<Lakes> Lakes::make(Ground& ground, double sea, bool drawn, bool resumes, std::string& error) {
   std::unique_ptr<Lakes> lakes(new Lakes(ground, sea, drawn));
-  char why[256]{};
-  lakes->ground_ = lf_cms_planet_ground(ground.planet(), kMapLevel, why, sizeof why);
-  if (lakes->ground_) lakes->rivers_ = lf_cms_planet_rivers(ground.planet(), sea, why, sizeof why);
-  if (!lakes->rivers_) {
-    error = why;
-    return nullptr;
-  }
+  if (!lakes->survey(ground, error)) return nullptr;
   lakes->follow(true);  // what is dug and built already
+  if (resumes) {
+    lakes->wanted_ = lakes->newGround_ = false;
+    return lakes;
+  }
   Solved first = lakes->solve(nullptr).get();
   lakes->water_ = first.water;
   lakes->wanted_ = lakes->newGround_ = false;
@@ -42,12 +50,7 @@ std::unique_ptr<Lakes> Lakes::copy(Ground& ground, double sea, std::span<const u
   std::unique_ptr<Lakes> lakes(new Lakes(ground, sea, true));
   lakes->copy_ = true;
   char why[256]{};
-  lakes->ground_ = lf_cms_planet_ground(ground.planet(), kMapLevel, why, sizeof why);
-  if (lakes->ground_) lakes->rivers_ = lf_cms_planet_rivers(ground.planet(), sea, why, sizeof why);
-  if (!lakes->rivers_) {
-    error = why;
-    return nullptr;
-  }
+  if (!lakes->survey(ground, error)) return nullptr;
   const size_t n = lf_cms_ground_cells(lakes->ground_);
   lakes->levels_.resize(6 * n * n);
   if (!unpackLevels(levels, lakes->levels_, true)) {

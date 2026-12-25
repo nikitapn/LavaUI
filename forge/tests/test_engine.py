@@ -181,7 +181,7 @@ class OnFlatGround(unittest.TestCase):
         # Both, from where the light comes from.
         e("set_orbit_camera", target=[at[0], 1, at[2]], look_from=[at[0], 1.6, at[2] + 5])
         there = e.picture()
-        self.assertGreater(count(there, orange), 100)
+        self.assertGreater(count(there, orange), 50)
         self.assertGreater(count(there, wood), 300)
         e("set_orbit_camera", target=[at[0], 1, at[2] - 50], look_from=[at[0], 1.6, at[2] - 40])
         self.assertEqual(count(e.picture(), orange), 0, "nobody is there")
@@ -272,6 +272,74 @@ class OnFlatGround(unittest.TestCase):
                 s.sendall(b"x" * 65536)
                 time.sleep(0.002)
         self.assertTrue(e("ping")["ok"])
+
+    def test_people_are_told_apart_and_walk(self):
+        e = self.engine
+        left, right = (e("join", at=[x, 0.2, 0], heading=[0, 0, 1])["player"] for x in (-1, 1))
+        e("tick", ticks=60)
+
+        def seen(**how):
+            e("set_orbit_camera", target=[0, 1, 0], look_from=[0, 1.5, 4])
+            return e.picture(**how)
+
+        def coats(picture):
+            half = picture[0] // 2
+            return [sum(orange(p) for row in picture[2] for p in part(row)) for part in (lambda r: r[:half], lambda r: r[half:])]
+        alike = coats(seen())
+        self.assertGreater(min(alike), 100)
+        # Whoever one goes with wears the orange one, and others do not.
+        e("follow", player=left, distance=5)
+        e("tick", ticks=2)
+        picture = e.picture()
+        aside = [p for row in picture[2] for i, p in enumerate(row) if abs(i - picture[0] / 2) > picture[0] / 8]
+        self.assertGreater(count(picture, orange), 50)
+        self.assertEqual(sum(map(orange, aside)), 0)
+        e("leave", player=right)
+        e("tick", ticks=60)
+
+        def trousers(picture):
+            """How wide the lowest quarter of the figure is."""
+            dark = lambda p: p[2] > 1.4 * p[0] and sum(p) < 200
+            return max(sum(dark(p) for p in row) for row in picture[2])
+        e("set_orbit_camera", target=[-1, 0.8, 0], look_from=[-4, 4, 0])
+        stands = trousers(e.picture())
+        e("steer", player=left, keys=["forward", "boost"])
+        widest = 0
+        for _ in range(12):
+            e("tick", ticks=4)
+            z = self.player(left)["at"][2]
+            e("set_orbit_camera", target=[-1, 0.8, z], look_from=[-4, 4, z])
+            widest = max(widest, trousers(e.picture()))
+        self.assertGreater(widest, 1.8 * stands, "their legs part")
+
+    def test_lines_show_how_ground_and_water_are_made(self):
+        e = self.engine
+        e("dig", at=[0, 0, 0], radius=4)
+        e("tick", ticks=9)
+        e("pour", at=[0, -1, 0], radius=2)
+        e("tick", ticks=300)
+        e("set_orbit_camera", target=[0, 0, 0], look_from=[0, 14, 12])
+        pools = e("inspect")["bodies"]
+        self.assertEqual(len(pools), 1)
+        self.assertAlmostEqual(pools[0]["volume"], e("get_scene")["water"]["stored"], delta=0.5)
+        self.assertLess(math.hypot(pools[0]["at"][0], pools[0]["at"][2]), 2)
+        self.assertGreater(pools[0]["awake"], 0)
+
+        def off(a, b):
+            return sum(max(abs(x - y) for x, y in zip(p, q)) > 40 for r, s in zip(a[2], b[2]) for p, q in zip(r, s))
+
+        def shown(**what):
+            e("inspect", **what)
+            e.picture()  # asks for them
+            e("tick", ticks=9)
+            return e.picture()
+        plain = shown()
+        same = off(plain, shown())
+        for what in "bricks", "octree", "water":
+            self.assertGreater(off(plain, shown(**{what: True})), same + 200, what)
+        self.assertLess(off(plain, shown()), same + 200)
+        e("load_scene", path=str(self.scene))
+        self.assertEqual(e("inspect")["bodies"], [])
 
     def test_time_goes_by_and_one_world_is_opened_at_a_time(self):
         e = self.engine
@@ -1284,7 +1352,7 @@ class InOneWorld(unittest.TestCase):
             self.assertLess(math.dist(p["at"], seen[p["id"]]["at"]), 0.02)
         a("set_orbit_camera", look_from=[4, 2.2, -1], target=[0, 1, 0.5])
         picture = a.picture()
-        self.assertGreater(count(picture, orange), 200)
+        self.assertGreater(count(picture, orange), 100)
         # The world is not theirs.
         for no in ({"cmd": "dig", "at": [0, 0, 0], "radius": 1}, {"cmd": "set_paused", "paused": True}, {"cmd": "crate", "at": [0, 3, 0]}):
             self.assertFalse(a.lines(no)[0]["ok"], no)

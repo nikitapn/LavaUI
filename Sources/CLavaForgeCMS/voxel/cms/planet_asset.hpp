@@ -63,6 +63,11 @@ public:
   bool hasChannels() const;
   // Bilinear in direction, log area and deposit. Throws without channels.
   Flow flow(u32 face, double u, double v, u32 level) const;
+  // Tile (i, j) of `level` as stored, row by row, for whoever reads all of it.
+  // Read past the cache: a scan of the planet would only wash it out, and its
+  // lock costs more than a vertex does.
+  using FlowTile = std::array<FlowSample, size_t(cells + 1) * (cells + 1)>;
+  std::shared_ptr<const FlowTile> flowTile(u32 face, u32 level, u32 i, u32 j) const;
   struct Stats {
     size_t residentBytes, pinnedBytes;
     u64 reads, evictions; // reads include the roots and every prefetch

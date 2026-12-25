@@ -89,33 +89,44 @@ RiverNetwork::RiverNetwork(const PlanetAsset& asset, double seaLevel, double min
 
   // The river vertices, tile by tile. A coarse vertex holds the largest area
   // of its footprint, so a coarse tile without rivers rules out its children.
+  // Level by level, each in the order of its parents: saves name rivers by
+  // their place in this order.
   struct Found { Cube::At at; float area; };
-  std::vector<std::vector<Found>> perFace(6);
-  parallelFor(6, [&](size_t f) {
-    const u32 face = u32(f);
-    const auto scan = [&](auto&& self, u32 l, u32 ti, u32 tj) -> void {
+  struct TileAt { u32 face, i, j; };
+  std::vector<TileAt> tiles;
+  for (u32 face = 0; face < 6; ++face) tiles.push_back({face, 0, 0});
+  std::vector<std::vector<Found>> perTile;
+  for (u32 l = 0; l <= level; ++l) {
+    std::vector<std::array<bool, 4>> wet(tiles.size());
+    if (l == level) perTile.resize(tiles.size());
+    parallelFor(tiles.size(), [&](size_t t) {
       const u32 cells = PlanetAsset::cells;
-      const double n = double(cells << l);
-      bool wet[4] = {};
+      const auto [face, ti, tj] = tiles[t];
+      const auto tile = asset.flowTile(face, l, ti, tj);
       for (u32 b = 0; b <= cells; ++b)
         for (u32 a = 0; a <= cells; ++a) {
-          const u32 i = ti * cells + a, j = tj * cells + b;
-          const float area = asset.flow(face, 2 * i / n - 1, 2 * j / n - 1, l).area;
+          const float area = (*tile)[b * (cells + 1) + a].decode().area;
           if (area < minArea) continue;
           if (l == level) {
+            const u32 i = ti * cells + a, j = tj * cells + b;
             // The tile that starts at a shared edge owns it.
             const bool ownsI = a < cells || i == cells << l, ownsJ = b < cells || j == cells << l;
-            if (ownsI && ownsJ) perFace[f].push_back({{face, int(i), int(j)}, area});
+            if (ownsI && ownsJ) perTile[t].push_back({{face, int(i), int(j)}, area});
             continue;
           }
           for (u32 q = 0; q < 4; ++q)
-            wet[q] |= (q & 1 ? a >= cells / 2 : a <= cells / 2) && (q & 2 ? b >= cells / 2 : b <= cells / 2);
+            wet[t][q] |= (q & 1 ? a >= cells / 2 : a <= cells / 2) && (q & 2 ? b >= cells / 2 : b <= cells / 2);
         }
+    });
+    if (l == level) break;
+    std::vector<TileAt> next;
+    for (size_t t = 0; t < tiles.size(); ++t)
       for (u32 q = 0; q < 4; ++q)
-        if (wet[q]) self(self, l + 1, 2 * ti + (q & 1), 2 * tj + (q >> 1));
-    };
-    scan(scan, 0, 0, 0);
-  });
+        if (wet[t][q]) next.push_back({tiles[t].face, 2 * tiles[t].i + (q & 1), 2 * tiles[t].j + (q >> 1)});
+    tiles = std::move(next);
+  }
+  std::vector<std::vector<Found>> perFace(6);
+  for (size_t t = 0; t < tiles.size(); ++t) perFace[tiles[t].face].insert(perFace[tiles[t].face].end(), perTile[t].begin(), perTile[t].end());
 
   const auto direction = [&](const Cube::At& a) {
     return PlanetAsset::direction(a.face, cube.coordinate(a.i), cube.coordinate(a.j));

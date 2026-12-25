@@ -23,7 +23,7 @@ struct Pipes {
 class Water {
  public:
   static std::unique_ptr<Water> make(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings,
-                                     float gravity, std::string& error);
+                                     float gravity, bool restores, std::string& error);
   /// Of the same ground somewhere else: it is never stepped, and shows what it
   /// is given. `levels`: of the lakes over there, from `packedLevels`.
   static std::unique_ptr<Water> copy(Ground& ground, std::shared_ptr<Compute> compute, const WaterSettings& settings,
@@ -109,6 +109,10 @@ class Water {
   /// Boxes round what moves.
   std::span<const Ground::Box> awake() const { return awake_; }
   WaterReport report() const;
+  const std::vector<WaterBody>& bodies() const { return bodies_; }
+  /// From its next step on, which comes even at rest.
+  void markTiles(bool shown);
+  std::span<const Line> marks() const { return marks_; }
   const WaterSettings& settings() const { return settings_; }
   /// From its next step on.
   void setGravity(float gravity) { gravity_ = gravity; }
@@ -133,6 +137,7 @@ class Water {
   void read();
   /// What it looks like has to be fetched before the next step.
   void show();
+  void inspect();
   bool drawn() const { return copy_ || (compute_ && compute_->drawn()); }
 
   Ground& ground_;
@@ -154,6 +159,9 @@ class Water {
   std::map<uint32_t, float> tanks_;
   std::vector<Ground::Box> awake_;
   WaterReport report_;
+  std::vector<WaterBody> bodies_;
+  bool marked_ = false;
+  std::vector<Line> marks_;
   std::string lakesFailure_;
   /// Looked at from, and where that was at the last step.
   DVec3 eye_, seenFrom_;

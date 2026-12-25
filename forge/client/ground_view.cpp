@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <span>
+#include <utility>
 
 #include "forge/stamp.hpp"
 
@@ -101,11 +103,37 @@ void GroundView::advance(DVec3 eye, float focal) {
     uint32_t count = 0;
     lf_cms_dirty_chunks(volume_, &ids, &count);
     if (count) staging_.ids.assign(ids, ids + count), quiet_ = 0;
+    // While nobody works on it: it could not say then.
+    if (came == 1 || !marked_) inspect();
   }
   if (!staging_.ids.empty()) upload();
   if (!staging_.ids.empty()) return;
   const Vec3 from(eye);
   lf_cms_refresh_view(volume_, from.x, from.y, from.z, detail(eye, focal), error_);
+}
+
+void GroundView::mark(bool bricks, bool octree) {
+  if (std::exchange(bricks_, bricks) != bricks || std::exchange(octree_, octree) != octree) marked_ = false;
+}
+
+void GroundView::inspect() {
+  marked_ = true;
+  lf_cms_stats(volume_, &stats_);
+  marks_.clear();
+  if (!bricks_ && !octree_) return;
+  const LFCmsDebugLine* lines = nullptr;
+  uint32_t count = 0;
+  lf_cms_debug_lines(volume_, bricks_, octree_, 0, &lines, &count);
+  for (const LFCmsDebugLine& l : std::span(lines, count))
+    for (const float* p : {l.a, l.b}) marks_.push_back({{p[0], p[1], p[2]}, {l.color[0], l.color[1], l.color[2], l.color[3]}});
+}
+
+void GroundView::marks(DVec3 eye, std::vector<LFOverlayVertex>& into) const {
+  for (LFOverlayVertex v : marks_) {
+    const Vec3 at(DVec3(Vec3{v.position[0], v.position[1], v.position[2]}) - eye);
+    v.position[0] = at.x, v.position[1] = at.y, v.position[2] = at.z;
+    into.push_back(v);
+  }
 }
 
 void GroundView::upload() {

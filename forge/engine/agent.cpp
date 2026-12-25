@@ -24,7 +24,7 @@ namespace forge {
 struct AgentAsk {
   std::string cmd;
   std::optional<std::string> path, player, thing, action, kind, name;
-  std::optional<bool> preview;
+  std::optional<bool> preview, bricks, octree, water;
   std::optional<std::vector<double>> from, at, target, look_from, near, heading;
   std::optional<std::vector<std::string>> keys, content;
   std::optional<float> pixels, size, density, radius, distance, yaw, pitch, roll, nod;
@@ -123,6 +123,12 @@ struct AgentSky {
   double day_minutes = 0, tilt_degrees = 0, speed = 0, hour = 0, time = 0;
   std::vector<AgentBody> bodies;
 };
+struct AgentPool {
+  Point at{};
+  float radius = 0;
+  double volume = 0;
+  uint32_t tiles = 0, awake = 0, costly = 0;
+};
 struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64, part;
@@ -157,6 +163,7 @@ struct AgentReply {
   std::optional<uint32_t> count, width, height, frames, ground_chunks, camera_world, world_pictures;
   std::optional<std::vector<AgentWorld>> worlds;
   std::optional<AgentWater> water;
+  std::optional<std::vector<AgentPool>> bodies;
   std::optional<AgentServer> server;
   std::optional<AgentSky> sky;
   std::optional<double> gravity, planet_radius, slowest_tick_ms, slowest_frame_ms;
@@ -796,6 +803,11 @@ void Agent::handle(const std::string& line, Answer answer) {
         if (ask.yaw || ask.pitch || ask.roll) c.setAngles(ask.yaw.value_or(0), ask.pitch.value_or(0), ask.roll.value_or(0));
       }
       reply.target = point(c.target), reply.eye = point(c.eye()), reply.distance = c.distance, reply.camera_world = c.on;
+    } else if (cmd == "inspect") {
+      if (!engine_.view()) throw std::runtime_error("nothing is drawn");
+      engine_.view()->mark(on(), {ask.bricks.value_or(false), ask.octree.value_or(false), ask.water.value_or(false)});
+      reply.bodies.emplace();
+      for (const WaterBody& b : shown().waterBodies(on())) reply.bodies->push_back({point(b.at), b.radius, b.volume, b.tiles, b.awake, b.costly});
     } else if (cmd == "follow") {
       engine_.follow(ask.player ? idOf(*ask.player) : EntityId{}, ask.distance.value_or(4));
 

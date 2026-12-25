@@ -650,6 +650,17 @@ WaterReport Simulation::water(WorldId on) const {
   const Land* in = world_->land(on);
   return in && in->water ? in->water->report() : WaterReport{};
 }
+std::vector<WaterBody> Simulation::waterBodies(WorldId on) const {
+  const Land* in = world_->land(on);
+  return in && in->water ? in->water->bodies() : std::vector<WaterBody>{};
+}
+void Simulation::markTiles(bool shown, WorldId on) {
+  if (Land* in = world_->land(on); in && in->water) in->water->markTiles(shown);
+}
+std::span<const Line> Simulation::tileMarks(WorldId on) const {
+  const Land* in = world_->land(on);
+  return in && in->water ? in->water->marks() : std::span<const Line>{};
+}
 void Simulation::awaitWater() {
   for (auto& in : world_->lands)
     if (in->water) in->water->await();
