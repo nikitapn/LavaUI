@@ -111,7 +111,12 @@ double PipeNetwork::edgeFlow(const Edge& e, double hU, double hV) const {
       return 0.0;
     }
     const double coeff = (e.pumpMaxHead / (e.pumpMaxFlow * e.pumpMaxFlow)) + Rint;
-    return std::sqrt(netHead / coeff);
+    const double pumped = std::sqrt(netHead / coeff);
+    // Downhill it lets by at least what it does when it stands still.
+    if (hU <= hV) return pumped;
+    Edge still = e;
+    still.pumpEnabled = false;
+    return std::max(pumped, edgeFlow(still, hU, hV));
   }
 
   const double dH = hU - hV;
@@ -328,7 +333,8 @@ void PipeNetwork::step(double dt, HybridWater& water, const DensityFn& density,
           const double coeff = (e.pumpMaxHead / std::max(1e-8, e.pumpMaxFlow * e.pumpMaxFlow)) + Rint;
           const double netH = e.pumpMaxHead - (hV - hU);
           if (netH > 1e-6) {
-            dFlow_dH += 0.5 / std::sqrt(coeff * netH);
+            const double pumped = 0.5 / std::sqrt(coeff * netH);
+            dFlow_dH += hU > hV ? std::max(pumped, edgeConductance(e, hU - hV)) : pumped;
           } else {
             dFlow_dH += 1e-6;
           }

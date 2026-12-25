@@ -218,15 +218,11 @@ TEST_F(Site, CablesAreForWhatFitsThem) {
   run(12);
 }
 
-/// A pool, and a pump that fills a tank from it.
-struct Pumped : Site {
-  std::filesystem::path parts() override { return partsWithPumps(0); }
+/// A pump that fills a tank from the water in the middle.
+struct Plumbed : Site {
   PartRef pump, valve, tank;
-  void build() {
-    ASSERT_TRUE(sim->startWater(nullptr, {}, error)) << error;
-    sim->dig({0, 0, 0}, 3);
-    run(6);
-    for (int i = 0; i < 20; ++i) sim->pour({0, -1, 0}, 1), run(6);
+  /// So many cells over the ground.
+  void lay(int top = 4) {
     uint32_t c = 0;
     // Up from the middle of it, over the edge, and into a tank beside it.
     const auto rotOf = [](Way from, Way to) {
@@ -239,7 +235,7 @@ struct Pumped : Site {
     ASSERT_EQ(mouth.outcome, Outcome::Done);
     c = mouth.part.construct;
     int y = -4;
-    for (; y < 4; y += 4) ASSERT_EQ(put("pipe.straight.4", {0, y, 0}, c, up).outcome, Outcome::Done);
+    for (; y < top; y += 4) ASSERT_EQ(put("pipe.straight.4", {0, y, 0}, c, up).outcome, Outcome::Done);
     // Its first port looks down and its second towards -Z.
     uint8_t bend = 0;
     for (int r = 0; r < Turned::kWays; ++r)
@@ -259,6 +255,18 @@ struct Pumped : Site {
     tank = t.part;
   }
   float full() { return sim->machine(machine(tank))->level; }
+};
+
+/// It has a pool there.
+struct Pumped : Plumbed {
+  std::filesystem::path parts() override { return partsWithPumps(0); }
+  void build() {
+    ASSERT_TRUE(sim->startWater(nullptr, {}, error)) << error;
+    sim->dig({0, 0, 0}, 3);
+    run(6);
+    for (int i = 0; i < 20; ++i) sim->pour({0, -1, 0}, 1), run(6);
+    lay();
+  }
 };
 
 TEST_F(Pumped, APumpFillsATank) {
@@ -624,7 +632,7 @@ TEST(PointedAtAPlanet, ItStandsUpright) {
 }
 
 /// A pool with a turbine in its wall, and two controllers on its line.
-struct Programmed : Site {
+struct Programmed : Plumbed {
   uint32_t c = 0;
   PartRef turbine, plc, other, gate;
   void SetUp() override {
@@ -725,7 +733,6 @@ TEST_F(Programmed, ABadProgramHurtsNobody) {
 
 /// A pump on the grid of that small dam, which gives a few kilowatts.
 struct Gridded : Programmed {
-  PartRef pump;
   std::filesystem::path parts() override { return partsWithPumps(400); }
   void SetUp() override {
     Programmed::SetUp();
@@ -758,6 +765,40 @@ TEST_F(Gridded, APumpRunsOnElectricityAndDrawsMostAsItStarts) {
   again();
   EXPECT_LT(watch(60).first, 420);
   EXPECT_NEAR(of(pump).watts, 400, 10);
+}
+
+/// Its motor could lift 1 kg by 30 m and more in a second, not a ton.
+TEST_F(Gridded, APumpGivesTheWaterNoMoreThanItsMotorHas) {
+  sim->dig({0, 0, 0}, 3);
+  for (int i = 0; i < 30; ++i) sim->pour({0, 1.2, 0}, 1.4), run(6);
+  lay(16);
+  ASSERT_FALSE(HasFatalFailure());
+  run(60);
+  EXPECT_EQ(full(), 0) << "without electricity nothing comes";
+  ASSERT_EQ(sim->tie({machine(other), machine(pump)}), Outcome::Done);
+  run(120);
+  const float before = full();
+  run(600);
+  const double each = (full() - before) / 10.0;  // m3/s, into a tank of 1 m3
+  std::printf("[pipes] a pump of 400 W: %.4f m3/s by its own word, %.4f in the tank\n", of(pump).flow, each);
+  EXPECT_NEAR(of(pump).watts, 400, 10);
+  // So thin a stream loses up to half to rounding: water moves in drops of 15 ml.
+  EXPECT_GT(each, 0.001);
+  EXPECT_LT(each, 400 * 0.75 / (0.385 * 9810 * 30) * 1.05);
+}
+
+/// The tank is lower than the water: a pump that runs is not in its way.
+TEST_F(Gridded, DownhillWaterComesByItself) {
+  sim->dig({0, 0, 0}, 3);
+  for (int i = 0; i < 30; ++i) sim->pour({0, 1.2, 0}, 1.4), run(6);
+  lay();
+  ASSERT_FALSE(HasFatalFailure());
+  run(60);
+  const float still = of(pump).flow;
+  EXPECT_GT(still, 0.02);
+  ASSERT_EQ(sim->tie({machine(other), machine(pump)}), Outcome::Done);
+  run(120);
+  EXPECT_GT(of(pump).flow, still * 0.8f);
 }
 
 struct Overloaded : Gridded {

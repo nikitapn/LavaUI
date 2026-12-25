@@ -537,7 +537,16 @@ void Simulation::World::plumb(const Construct& in, const Land& land, Pipes& out)
       const Motor* motor = part.machine == entt::null ? nullptr : registry.try_get<Motor>(part.machine);
       const double speed = motor ? motor->speed : 1;
       e.check_valve = 1, e.pump_enabled = (!state || state->on) && speed > 0.05;
-      e.pump_max_head = double(spec ? spec->head : u->maxHeadMeters) * speed * speed, e.pump_max_flow = double(u->maxFlowM3s);
+      e.pump_max_head = double(spec ? spec->head : u->maxHeadMeters) * speed * speed;
+      e.pump_max_flow = double(u->maxFlowM3s) * speed;
+      if (motor && e.pump_max_head > 0) {
+        // Lifting H (1 - (q / Q)^2) it does most at q = Q / sqrt(3), and that is
+        // no more than its motor can: else one could drive a turbine that
+        // drives it.
+        constexpr double kEfficiency = 0.75, kMost = 2 / (3 * std::numbers::sqrt3);
+        const double watts = double(motor->spec.watts) * speed * speed * speed * kEfficiency;
+        e.pump_max_flow = std::min(e.pump_max_flow, watts / (kMost * 1000 * double(land.settings.gravity) * e.pump_max_head));
+      }
     } else if (const auto* i = std::get_if<PartDef::Intake>(&part.def->plumbing)) {
       const uint32_t inner = place(at), mouth = node(id, 2, cellAt(part.piece.cell), {0, 0, -1}, double(i->diameter));
       edge(id | kStub, mouth, inner, 0, cell * 2, double(i->diameter), kSmooth, 0.5);

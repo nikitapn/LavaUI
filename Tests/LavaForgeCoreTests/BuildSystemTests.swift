@@ -54,7 +54,7 @@ final class BuildSystemTests: XCTestCase {
         let pylon = Set(catalog["power.pylon"]?.footprint ?? [])
         XCTAssertTrue(pylon.isSuperset(of: [Cell3(0, 0, 0), Cell3(9, 0, 9), Cell3(4, 67, 4), Cell3(5, 67, 5)]))
         XCTAssertTrue(pylon.isDisjoint(with: [Cell3(4, 5, 4), Cell3(3, 67, 4), Cell3(4, 68, 4)]))
-        XCTAssertEqual(catalog["pipe.pump"]?.hydraulic, .pump(maxHeadMeters: 30, maxFlowM3s: 1.5, diameter: 0.20))
+        XCTAssertEqual(catalog["pipe.pump"]?.hydraulic, .pump(maxHeadMeters: 30, maxFlowM3s: 0.05, diameter: 0.20))
         // What was written before it, with every cell.
         XCTAssertEqual(try JSONDecoder().decode([PartDef].self, from: JSONEncoder().encode(catalog.allParts)), catalog.allParts)
     }
