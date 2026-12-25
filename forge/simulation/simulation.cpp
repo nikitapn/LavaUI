@@ -265,7 +265,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   // Here nothing is on its way: the last tick is over, and so is the water's
   // step.
   if (!saves.empty() && tick % kWaterEvery == 0 && std::ranges::none_of(lands, [](const auto& in) { return (in->water && in->water->out()) || (!in->emptied.empty() && !in->waterStopped); })) {
-    for (const auto& folder : saves) next.saves.push_back(write(folder));
+    for (const auto& to : saves) next.saves.push_back(std::holds_alternative<SceneFile>(to) ? writeScene(std::get<SceneFile>(to)) : write(std::get<std::filesystem::path>(to)));
     saves.clear();
   }
   for (const Request& r : requests) answer(r);
@@ -425,6 +425,7 @@ void Simulation::input(EntityId player, const Input& input) {
 
 const Changes& Simulation::step(std::span<const Request> requests) { return world_->step(requests); }
 void Simulation::save(const std::filesystem::path& folder) { world_->saves.push_back(folder); }
+void Simulation::save(const SceneFile& scene) { world_->saves.push_back(scene); }
 
 std::unique_ptr<Simulation> Simulation::load(const std::filesystem::path& folder, std::shared_ptr<Compute> compute, std::string& error) {
   auto simulation = std::make_unique<Simulation>();

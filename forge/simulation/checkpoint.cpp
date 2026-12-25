@@ -233,6 +233,23 @@ std::filesystem::path to(const std::filesystem::path& folder, const std::string&
 
 }  // namespace
 
+bool flushedFolder(const std::filesystem::path& folder) { return flushed(folder, O_RDONLY | O_DIRECTORY); }
+
+std::string replaceFile(const std::filesystem::path& path, const std::string& text) {
+  std::filesystem::path fresh = path;
+  fresh += ".new";
+  {
+    std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
+    file << text;
+    file.close();
+    if (!file || !flushed(fresh, O_RDONLY)) return "could not write " + fresh.string();
+  }
+  std::error_code failed;
+  std::filesystem::rename(fresh, path, failed);
+  if (failed) return "could not put " + fresh.string() + " in place";
+  return {};
+}
+
 std::string Simulation::World::write(const std::filesystem::path& folder) {
   std::error_code failed;
   std::filesystem::create_directories(folder, failed);
@@ -342,18 +359,10 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
 
   std::string text;
   if (glz::write_json(out, text)) return "could not write down the world";
-  const std::filesystem::path fresh = folder / (std::string(kManifest) + ".new");
-  {
-    std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
-    file << text;
-    file.close();
-    if (!file || !flushed(fresh, O_RDONLY)) return "could not write " + fresh.string();
-  }
-  std::filesystem::rename(fresh, folder / kManifest, failed);
-  if (failed) return "could not put " + fresh.string() + " in place";
+  if (const std::string wrong = replaceFile(folder / kManifest, text); !wrong.empty()) return wrong;
   // Until the folder is on the disk, the save from before may be what is found
   // there after a power cut: its files stay.
-  if (!flushed(folder, O_RDONLY | O_DIRECTORY)) return "could not make sure that " + folder.string() + " is written";
+  if (!flushedFolder(folder)) return "could not make sure that " + folder.string() + " is written";
   for (size_t i = 0; known && i < before.worlds.size(); ++i) {
     if (before.worlds[i].ground) std::filesystem::remove(folder / groundFile(before.serial, i), failed);
     if (before.worlds[i].water) std::filesystem::remove(folder / waterFile(before.serial, i), failed);

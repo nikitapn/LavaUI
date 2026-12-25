@@ -212,6 +212,18 @@ void Engine::save(const std::filesystem::path& folder, Done done) {
   saved_.push_back(std::move(done));
 }
 
+void Engine::saveScene(const std::filesystem::path& scene) {
+  // Another may be on its way: they are answered in turn.
+  std::optional<std::string> answer;
+  own().save(SceneFile{scene, SceneFile::Look{camera_.on, camera_.target, camera_.turn, camera_.distance}});
+  saved_.push_back([&answer](const std::string& error) { answer = error; });
+  for (int i = 0; i < 120 && !answer; ++i) step(), world_->awaitWater();
+  if (!answer) saved_.back() = [](const std::string&) {};
+  if (!answer || !answer->empty()) throw std::runtime_error("The scene could not be saved: " + answer.value_or("the water takes too long"));
+  path_ = scene, name_ = scene.parent_path().filename().string();
+  if (display_) display_->sceneChanged();
+}
+
 // MARK: Others' worlds
 
 /// Of a world that runs elsewhere this decides nothing.
@@ -858,7 +870,7 @@ void Engine::leaveScreen() {
 void Engine::draw() {
   const auto slot = freeSlot();
   if (!slot) return;
-  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_, .ghost = builder_.ghost()};
+  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost()};
   if (followed_ && room_ < 0.6f) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);

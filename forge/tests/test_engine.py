@@ -670,6 +670,15 @@ class TheBuildTool(unittest.TestCase):
                     engine("redo")
                 self.assertEqual((built(), cables()), (without, 1))
                 engine("tool", active=False)
+
+                # Saved as a scene while it stands still, and reset to that.
+                other = pathlib.Path(folder) / "again.json"
+                engine("save_scene", path=str(other))
+                self.assertEqual(engine("get_scene")["path"], str(other))
+                with self.assertRaisesRegex(RuntimeError, "no folder"):
+                    engine("save_scene", path=str(pathlib.Path(folder) / "none/scene.json"))
+                engine("load_scene", path=str(other))
+                self.assertEqual((built(), cables()), (without, 1))
             finally:
                 self.assertEqual(engine.stop(), 0)
 

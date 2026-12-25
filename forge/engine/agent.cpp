@@ -422,6 +422,8 @@ void Agent::handle(const std::string& line, Answer answer) {
       return engine_.connect(need(ask.path, "path"), ask.name.value_or(""), std::move(content), later);
     } else if (cmd == "close") {
       engine_.close();
+    } else if (cmd == "save_scene") {
+      engine_.saveScene(need(ask.path, "path"));
     } else if (cmd == "save_world") {
       engine_.save(need(ask.path, "path"), later);
       // A paused world does not come to a tick where it can be saved.

@@ -182,5 +182,52 @@ TEST(Worlds, OfAScene) {
   EXPECT_LT(length(crates[1] - DVec3{0, 500, 2}), 1e-3);
 }
 
+/// The scene has its worlds turned and far apart: what is saved is where the
+/// scene would have it.
+TEST(Worlds, BackIntoAScene) {
+  const auto folder = files().path / "back";
+  std::filesystem::create_directories(folder);
+  std::ofstream(folder / "scene.json") << R"({"version":1,"nodes":[
+    {"id":7,"parent":-1,"name":"Luna","position":[9000,50,-20],"rotation":[0,0.6,0,0.8],"voxel":{"seed":10,"extent":640,"brickDepth":8}},
+    {"id":3,"parent":-1,"name":"Terra","position":[1,2,3],"rotation":[0.6,0,0,0.8],"voxel":{"seed":9,"extent":1024,"brickDepth":8}},
+    {"id":4,"parent":7,"name":"on it","position":[500,1,0],"rotation":[0,0,0,1],"mesh":{"primitive":{"_0":"crate"}},"loose":{"density":250}},
+    {"id":5,"parent":3,"name":"at home","position":[0,800,3],"rotation":[0,0,0,1],"mesh":{"primitive":{"_0":"crate"}},"loose":{"density":250}}]})";
+  std::string error;
+  std::vector<std::string> skipped;
+  auto sim = Simulation::open({.scene = folder / "scene.json", .parts = {}}, nullptr, skipped, error);
+  ASSERT_TRUE(sim) << error;
+  sim->addLoose(LooseSpec::box({1, 2, 3}, 100, {700, 9, 1}), 0);
+  sim->addShip({.pose = {{4, 480, 5}, normalized(Quat{0, 0, 0.3f, 1})}}, 1);
+  const auto where = [&] {
+    std::vector<LooseState> out;
+    for (const EntityId id : sim->everything())
+      if (const auto l = sim->loose(id)) out.push_back(*l);
+    std::ranges::sort(out, {}, [](const LooseState& l) { return std::pair(l.on, l.pose.at.x); });
+    return out;
+  };
+  const SceneFile to{folder / "scene.json", SceneFile::Look{1, {3, 600, 8}, {}, 20}};
+  for (int again = 0; again < 2; ++again) {
+    sim->save(to);
+    std::string answer = "never";
+    for (int i = 0; i < 60 && answer == "never"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    ASSERT_EQ(answer, "");
+    // It was written before the tick that says so.
+    const auto had = where();
+    ASSERT_EQ(had.size(), 4u);
+    std::vector<Pose> placed;
+    sim = Simulation::open({.scene = folder / "scene.json", .parts = {}}, nullptr, skipped, error, &placed);
+    ASSERT_TRUE(sim) << error;
+    EXPECT_NEAR(placed[1].at.x, 9000, 1e-9);
+    const auto has = where();
+    ASSERT_EQ(has.size(), 4u);
+    for (size_t i = 0; i < 4; ++i) {
+      EXPECT_EQ(has[i].on, had[i].on);
+      EXPECT_LT(length(has[i].pose.at - had[i].pose.at), 0.1) << i;
+      EXPECT_GT(std::abs((has[i].pose.turn.inverse() * had[i].pose.turn).w), 0.9999) << i;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace forge

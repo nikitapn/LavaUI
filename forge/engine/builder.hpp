@@ -52,6 +52,8 @@ class Builder {
   void undo() { goBack(undo_, redo_); }
   void redo() { goBack(redo_, undo_); }
 
+  /// The place on a touchscreen that is pointed at.
+  const ScreenView::Touch& touch() const { return touch_; }
   const View::Ghost* ghost() const { return tool_.active ? &ghost_ : nullptr; }
   /// What is there would be allowed.
   bool fits() const { return fits_; }
@@ -102,6 +104,7 @@ class Builder {
   DVec3 marked_;
 
   std::optional<PartSpot> hit_;
+  ScreenView::Touch touch_;
   std::optional<Placing> placed_;
   struct Drag {
     Placing first;

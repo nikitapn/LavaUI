@@ -319,7 +319,9 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void DeleteNode(int32_t) override { unable("Editing a scene"); }
   int32_t DuplicateNode(int32_t) override { return unable("Editing a scene"), -1; }
   void RenameNode(int32_t, nprpc::flat::Span<char>) override { unable("Editing a scene"); }
-  void SaveScene(nprpc::flat::Span<char>) override { later("Saving a scene"); }
+  void SaveScene(nprpc::flat::Span<char> path) override {
+    tried([&] { engine.saveScene(str(path)); });
+  }
   void SetPreviewCamera(int32_t node) override {
     if (node >= 0) later("A preview");
   }

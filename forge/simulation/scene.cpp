@@ -22,6 +22,9 @@ struct Voxel {
   int brickDepth = 0;
   std::string file, planet, procedural, waterFile;
   uint64_t waterEnd = 0;
+  /// Of the lakes and rivers, from this engine only.
+  std::vector<uint32_t> waterHeldCells, waterRivers;
+  std::vector<double> waterHeldVolumes;
   std::optional<double> seaLevel;
   std::optional<float> gravity;
   std::vector<Spring> springs;
@@ -72,6 +75,8 @@ struct Construct {
   std::array<double, 3> origin{};
   std::array<float, 4> orientation{0, 0, 0, 1};
   float cellSize = 0.25f;
+  /// Programs know parts by number: that of one gone is not given again.
+  uint32_t nextPartId = 1;
   std::vector<Placed> parts;
 };
 struct Cable {
@@ -179,8 +184,9 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     settle(*sky);
   }
   seat();
-  if (placed)
-    for (const Placed& w : worlds) placed->push_back(w.pose);
+  authored.text = json, authored.folder = std::filesystem::absolute(spec.scene).lexically_normal().parent_path();
+  for (const Placed& w : worlds) authored.placed.push_back(w.pose);
+  if (placed) *placed = authored.placed;
   if (lands.size() > 1 && std::ranges::any_of(lands, [](const auto& in) { return !in->settings.body; }))
     left("the way between the worlds, as they are in no sky together");
 
@@ -224,7 +230,8 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     const Placed* host = landOf(&n, at.pose.at);
     at.pose = within(host, at.pose);
     if (kind == "ship" && n.loose && length(at.scale - Vec3{1, 1, 1}) < 1e-6f) {
-      if (!ship(in(host), {.pose = at.pose, .density = n.loose->density})) left("ships of no weight");
+      if (const EntityId made = ship(in(host), {.pose = at.pose, .density = n.loose->density})) authored.loose[n.id] = made;
+      else left("ships of no weight");
       continue;
     }
     const float side = kind == "cube" ? 1 : kind == "crate" ? 0.6f : 0;
@@ -235,7 +242,8 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     if (n.loose) {
       LooseSpec box = LooseSpec::box(at.scale * side, n.loose->density, at.pose.at);
       box.pose.turn = at.pose.turn;
-      if (!loose(in(host), box)) left("loose things of no size");
+      if (const EntityId made = loose(in(host), box)) authored.loose[n.id] = made;
+      else left("loose things of no size");
     } else {
       Structure one{at.pose, {{{}, at.scale * (side / 2), false}}};
       if (!structure(in(host), std::move(one))) left("boxes of no size");
@@ -283,6 +291,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
         registry.get<Machine>(e).state.on = state.program && state.programRunning.value_or(false);
       }
     }
+    made->next = std::max(made->next, std::min(c.nextPartId, 0x10000u));
     // One emptied by the editor is still there in the file.
     if (made->parts.empty()) constructs.erase(c.id);
   }
@@ -305,7 +314,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     WaterSettings how = spec.water;
     how.sea = v.seaLevel;
     std::optional<Water::Restored> saved;
-    if (!v.waterFile.empty()) saved = {.end = v.waterEnd, .steps = 0, .heldCells = {}, .heldVolumes = {}, .rivers = {}};
+    if (!v.waterFile.empty()) saved = {.end = v.waterEnd, .steps = 0, .heldCells = v.waterHeldCells, .heldVolumes = v.waterHeldVolumes, .rivers = v.waterRivers};
     error = flood(*w.land, compute, how, saved ? &*saved : nullptr, beside(v.waterFile).string(), beside(v.file).string());
     if (!error.empty()) return error;
   }

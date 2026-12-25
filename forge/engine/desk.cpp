@@ -84,7 +84,7 @@ std::string controllerDesk(Engine& engine, const std::string& action, const std:
       } else if (std::holds_alternative<GateSpec>(*thing)) {
         std::snprintf(value, sizeof value, "%.0f%% open", double(s.open) * 100);
         out.devices.push_back({"gate", part.part, part.construct, "Gate #" + named(part), value, "SET_GATE(" + number + ", 0.5);"});
-      } else {
+      } else if (std::holds_alternative<LampSpec>(*thing) || std::holds_alternative<PlumbingSpec>(*thing)) {
         out.powerUsedWatts += double(s.watts);
       }
       // From a server it comes a moment later: they ask again.

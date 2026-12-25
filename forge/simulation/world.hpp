@@ -243,7 +243,19 @@ struct Simulation::World {
   Changes changes, next;
   float sharedReach = 0;
 
-  std::vector<std::filesystem::path> saves;
+  std::vector<std::variant<std::filesystem::path, SceneFile>> saves;
+  /// The scene it was opened from, or was saved to since.
+  struct Authored {
+    std::string text;
+    std::filesystem::path folder;
+    /// Where the scene has each of the worlds.
+    std::vector<Pose> placed;
+    /// Its nodes that are loose things here, or ships.
+    std::map<int32_t, EntityId> loose;
+    /// The last save, and what files came with it.
+    std::filesystem::path saved;
+    std::vector<std::filesystem::path> files;
+  } authored;
   /// Of the last save, which the next one's files are not called.
   uint64_t serial = 0;
 
@@ -403,11 +415,19 @@ struct Simulation::World {
   std::string flood(Land& in, std::shared_ptr<Compute> compute, const WaterSettings& settings, const Water::Restored* saved,
                     const std::string& file, const std::string& edits);
 
+  // scene_save.cpp
+  std::string writeScene(const SceneFile& to);
   // scene.cpp
   std::string open(const SceneSpec& spec, std::shared_ptr<Compute> compute, std::vector<std::string>& skipped, std::vector<Pose>* placed);
 
   const Changes& step(std::span<const Request> requests);
 };
+
+/// Puts it in the place of what is there, once it is on the disk. The reason
+/// why it could not, or none.
+std::string replaceFile(const std::filesystem::path& path, const std::string& text);
+/// Makes sure that what was renamed in a folder is.
+bool flushedFolder(const std::filesystem::path& folder);
 
 LooseState looseState(const LFLoose& s, WorldId on);
 /// What a body carries of its entity. One more, as 0 is none.

@@ -347,6 +347,44 @@ TEST_F(Ships, ToTheMoonAndBack) {
   }
 }
 
+/// It stood on one world in the scene, and flew to the other since.
+TEST_F(Ships, IsSavedWhereItFlewTo) {
+  const auto scene = files().path / "flown.json";
+  std::vector<std::string> skipped;
+  const auto open = [&](const std::string& ship) {
+    std::ofstream(scene) << R"({"version":1,"nodes":[
+      {"id":1,"parent":-1,"name":"Home","voxel":{"seed":9,"extent":1024,"brickDepth":8}},
+      {"id":2,"parent":-1,"name":"Moon","position":[9000,0,0],"voxel":{"seed":10,"extent":640,"brickDepth":8}})" + ship + "]}";
+    sim = Simulation::open({.scene = scene, .parts = {}}, nullptr, skipped, error);
+    return sim && sim->setSky(Sky::round(625, 9.81), error);
+  };
+  ASSERT_TRUE(open("")) << error;
+  const DVec3 at = sim->sky()->carried({0, 700, 0}, *sim->settings(1).body, *sim->settings(0).body, sim->skyTime());
+  char ship[300];
+  std::snprintf(ship, sizeof ship, R"(,{"id":3,"parent":1,"name":"Ship","position":[%.9g,%.9g,%.9g],"mesh":{"primitive":{"_0":"ship"}},"loose":{"density":250}})", at.x, at.y, at.z);
+  ASSERT_TRUE(open(ship)) << error;
+  const EntityId flown = sim->ships().at(0);
+  EXPECT_EQ(sim->on(flown), 0) << "it hangs on that one";
+  const EntityId me = board(flown);
+  ASSERT_EQ(ask(me, Helm{flown}), Outcome::Done);
+  hold(me, kUp);
+  run(5);
+  ASSERT_EQ(sim->on(flown), 1);
+  sim->save(SceneFile{scene});
+  std::string answer = "never";
+  DVec3 was;
+  for (int i = 0; i < 60 && answer == "never"; ++i) {
+    was = pose(flown).at;
+    if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+  }
+  ASSERT_EQ(answer, "");
+  sim = Simulation::open({.scene = scene, .parts = {}}, nullptr, skipped, error);
+  ASSERT_TRUE(sim) << error;
+  const EntityId back = sim->ships().at(0);
+  EXPECT_EQ(sim->on(back), 1);
+  EXPECT_LT(length(pose(back).at - was), 0.01);
+}
+
 TEST(ShipScene, IsInTheWorld) {
   const auto scene = files().path / "ship.json";
   std::ofstream(scene) << R"({"version":1,"nodes":[

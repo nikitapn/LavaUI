@@ -53,7 +53,7 @@ void Builder::set(Tool tool) {
     drag_.reset(), from_.reset(), lift_.reset();
     if (!tool.active || tool.mode != Mode::Route) start_.reset();
   }
-  tool_ = std::move(tool);
+  tool_ = std::move(tool), touch_ = {};
   changed();
 }
 
@@ -114,7 +114,7 @@ void Builder::frame() {
 void Builder::refresh() {
   stale_ = false, seen_ = engine_.camera();
   ghost_ = {}, ghost_.on = seen_.on, fits_ = false;
-  hit_.reset(), placed_.reset(), pipe_.reset(), over_.reset();
+  hit_.reset(), placed_.reset(), pipe_.reset(), over_.reset(), touch_ = {};
   const Shown& world = *engine_.shown();
   if (!world.parts()) return;
   switch (tool_.mode) {
@@ -130,6 +130,8 @@ void Builder::refresh() {
         break;
       }
       fits_ = true;
+      if (const auto spot = tool_.mode == Mode::Operate ? screenAt(world, at.from, at.ray * (hit_->far + 1), at.on) : std::nullopt; spot && spot->machine == world.part(hit_->part))
+        touch_ = {.screen = spot->machine, .x = spot->x, .y = spot->y};
       for (const PiecesSpec& all : world.built(at.from, at.from + DVec3(at.ray * hit_->far), 1, at.on))
         if (all.construct == hit_->part.construct)
           for (const Piece& p : all.pieces)

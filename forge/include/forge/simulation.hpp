@@ -231,6 +231,19 @@ struct SceneSpec {
   WaterSettings water{.filmSeconds = 3};
 };
 
+/// Where a world is written to as a scene of the editor.
+struct SceneFile {
+  std::filesystem::path path;
+  /// From where it is to be seen.
+  struct Look {
+    WorldId on = 0;
+    DVec3 target;
+    Quat turn;
+    float distance = 9;
+  };
+  std::optional<Look> look{};
+};
+
 /// Counts of what the last tick touched: what lies still should not be in it.
 struct Work {
   uint32_t physicsSteps = 0;
@@ -448,6 +461,9 @@ class Simulation : public Shown {
   /// Changes::saves says how it went. What was saved there before stays good
   /// until all of this is written.
   void save(const std::filesystem::path& folder);
+  /// The same into a scene.json, for a world that was opened from one. What it
+  /// says of things that are not in here stays as it was.
+  void save(const SceneFile& scene);
   static std::unique_ptr<Simulation> load(const std::filesystem::path& folder, std::shared_ptr<Compute> compute,
                                           std::string& error);
 

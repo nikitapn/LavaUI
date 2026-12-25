@@ -75,6 +75,9 @@ class Engine {
   void close();
   /// Done at the next tick where all of it agrees.
   void save(const std::filesystem::path& folder, Done done);
+  /// Into a scene of the editor, at once: the ticks it takes until the water
+  /// is where it can be written are run here. Throws why it could not.
+  void saveScene(const std::filesystem::path& scene);
 
   void setPaused(bool paused);
   bool paused() const { return paused_; }

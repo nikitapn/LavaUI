@@ -62,7 +62,11 @@ everybody; the app's builder changes them, and its laptop the programs
 it has in the Swift engine, nor can it clear what a program printed. The app's
 [build tool](../forge/engine/builder.hpp) works in all its modes, also for a
 guest and while the world stands still, with undo; what a machine was set to,
-its cables and its program do not come back with a part that was taken away. [Parts look](../forge/client/part_models.hpp)
+its cables and its program do not come back with a part that was taken away.
+[Saving](../forge/simulation/scene_save.cpp) writes the world back into the
+scene.json it came from, which both engines open: only what can have changed is
+replaced, and what is not known here stays as it was. It does not keep who is
+in the world, nor how a ship was flying: that is what a saved world is for. [Parts look](../forge/client/part_models.hpp)
 as they do in the editor: shapes made by the names in parts.json, the .glb
 models, and walls of one piece of the grid as one mesh. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
