@@ -587,6 +587,10 @@ class Simulation : public Shown {
   /// Another one, whose `time` is now, or none. The first world is its home, and
   /// the others that it does not know become moons. False when it cannot be.
   bool setSky(std::optional<Sky> sky, std::string& error);
+  /// The picture round everything where there is no sky: an .hdr all round, or
+  /// a folder of six. Nothing for none. Whoever shows the world reads it.
+  const std::string& surrounding() const;
+  void surround(std::string file);
   /// How hard a planet pulls, m/s2, and with it how fast its moons go round.
   /// Guests that are there already are not told.
   bool setGravity(float gravity, WorldId on = 0);

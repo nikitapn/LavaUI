@@ -40,6 +40,9 @@ Who flies [guesses ahead](../forge/simulation/flying.hpp) as somebody on foot
 does. Nobody can walk about in one that flies, nor board it by a jump. What is
 left of stage 5 are physical orbits, as a mode of their own.
 
+[run-forge-cpp.sh](../run-forge-cpp.sh) builds it optimised and starts the
+editor on it.
+
 Stage 6 has begun with [building](../forge/simulation/building.cpp): parts go
 up and come down while the world runs, by its owner or by a player's hands, and
 nothing is built twice in one place or through somebody. A construct's grid is

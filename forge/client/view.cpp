@@ -6,7 +6,11 @@
 #include <set>
 #include <cmath>
 #include <cstdio>
+#include <cctype>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <numbers>
 #include <utility>
 
@@ -260,6 +264,46 @@ void View::dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<
   }
   i.color[3] = s.opacity, i.metallic = s.metallic, i.roughness = std::max(s.roughness, 0.04f), i.checker = s.checker, i.material = material;
   if (s.bends > 0) i.glass = 1, i.ior = s.bends, i.thickness = s.thickness;
+}
+
+bool View::surround(const std::string& file, std::string& error) {
+  if (file == surrounding_) return true;
+  char why[256]{};
+  const auto read = [&](const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {});
+  };
+  const auto fail = [&](const std::string& what) { return error = file + ": " + what, false; };
+  std::error_code failed;
+  if (file.empty()) {
+    lf_renderer_set_skybox_cubemap(renderer_, nullptr, nullptr, why, sizeof why);
+    if (lf_renderer_set_environment_hdr(renderer_, nullptr, 0, why, sizeof why) != 0) return fail(why);
+  } else if (std::filesystem::is_directory(file, failed)) {
+    // Told by how their names end.
+    static const std::vector<std::string> ends[6] = {{"posx", "px", "right", "+x"}, {"negx", "nx", "left", "-x"}, {"posy", "py", "top", "up", "+y"},
+                                                     {"negy", "ny", "bottom", "down", "-y"}, {"posz", "pz", "front", "+z"}, {"negz", "nz", "back", "-z"}};
+    std::vector<uint8_t> faces[6];
+    for (const auto& entry : std::filesystem::directory_iterator(file, failed)) {
+      const auto small = [](std::string s) { return std::ranges::transform(s, s.begin(), [](unsigned char c) { return char(std::tolower(c)); }), s; };
+      const std::string kind = small(entry.path().extension().string()), stem = small(entry.path().stem().string());
+      if (kind != ".png" && kind != ".jpg" && kind != ".jpeg" && kind != ".hdr") continue;
+      for (int i = 0; i < 6; ++i)
+        if (faces[i].empty() && std::ranges::any_of(ends[i], [&](const std::string& end) { return stem == end || stem.ends_with("_" + end) || stem.ends_with("-" + end); })) faces[i] = read(entry.path());
+    }
+    const uint8_t* bytes[6];
+    size_t sizes[6];
+    for (int i = 0; i < 6; ++i) {
+      if (faces[i].empty()) return fail("there is no picture of the side " + ends[i][0]);
+      bytes[i] = faces[i].data(), sizes[i] = faces[i].size();
+    }
+    if (lf_renderer_set_skybox_cubemap(renderer_, bytes, sizes, why, sizeof why) != 0) return fail(why);
+  } else {
+    const auto bytes = read(file);
+    if (bytes.empty()) return fail("cannot be read");
+    if (lf_renderer_set_environment_hdr(renderer_, bytes.data(), bytes.size(), why, sizeof why) != 0) return fail(why);
+  }
+  surrounding_ = file;
+  return true;
 }
 
 /// Triangles that somebody else has the file of.

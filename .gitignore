@@ -13,6 +13,7 @@ compositor/.cache/
 build
 build-release
 build-tracy
+build-forge
 
 # Cloned by scripts/fetch-nprpc.sh / scripts/build-wlroots.sh, not vendored.
 # third-party/wlroots is meson's checkout of wlroots.wrap; the wrap and the

@@ -681,6 +681,8 @@ std::optional<std::vector<uint8_t>> Simulation::sharedRivers(uint64_t& since, Wo
 
 const std::optional<Sky>& Simulation::sky() const { return world_->sky; }
 double Simulation::skyTime(double between) const { return world_->sky ? world_->sky->at(double(world_->tick) - 1 + between) : 0; }
+const std::string& Simulation::surrounding() const { return world_->surrounding; }
+void Simulation::surround(std::string file) { world_->surrounding = std::move(file); }
 bool Simulation::setGravity(float gravity, WorldId on) {
   Land* in = world_->land(on);
   if (!in || !(gravity >= 0.1f && gravity <= 100)) return false;

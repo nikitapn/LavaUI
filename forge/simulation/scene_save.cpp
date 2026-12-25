@@ -165,7 +165,6 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
     const auto moved = [&](Json* j) {
       if (const std::string old = text(j); !old.empty() && fs::path(old).is_relative()) *j = fs::proximate(authored.folder / old, folder, failed).string();
     };
-    moved(under(scene, "environment"));
     for (Json& n : all(scene, "nodes")) {
       if (Json* mesh = under(n, "mesh"))
         if (Json* asset = under(*mesh, "asset")) moved(under(*asset, "path"));
@@ -424,6 +423,9 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
   }
 
   // MARK: The rest
+  if (surrounding.empty()) drop(scene, "environment");
+  else if (const std::string old = text(under(scene, "environment")); old.empty() || (authored.folder / old).lexically_normal() != fs::path(surrounding) || (folder != authored.folder && fs::path(old).is_relative()))
+    scene["environment"] = fs::proximate(surrounding, folder, failed).string();
   if (sky) {
     // Its time is counted from when the scene is opened.
     Sky now = *sky;
@@ -536,9 +538,14 @@ std::string reworld(const std::filesystem::path& file, const Reworld& how, int32
     }
     if (how.extent) v["extent"] = double(*how.extent);
     if (how.depth) v["brickDepth"] = int64_t(*how.depth);
-    // What was dug, and the water, is of the ground as it was.
+    // What was dug, and the water, is of the ground as it was; and the water
+    // also of the sea that it ran into.
+    const Json* sea = under(v, "seaLevel");
+    const std::optional<double> stood = sea && !sea->holds<std::nullptr_t>() ? std::optional(sea->as<double>()) : std::nullopt;
     if (other)
-      for (const char* key : {"file", "waterFile", "waterEnd", "waterHeldCells", "waterHeldVolumes", "waterRivers", "springs"}) drop(v, key);
+      for (const char* key : {"file", "springs"}) drop(v, key);
+    if (other || (how.sea && *how.sea != stood))
+      for (const char* key : {"waterFile", "waterEnd", "waterHeldCells", "waterHeldVolumes", "waterRivers"}) drop(v, key);
     if (how.gravity) v["gravity"] = number(*how.gravity);
     if (how.sea && *how.sea) v["seaLevel"] = **how.sea;
     else if (how.sea) drop(v, "seaLevel");

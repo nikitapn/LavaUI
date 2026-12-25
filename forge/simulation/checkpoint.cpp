@@ -145,6 +145,7 @@ struct Saved {
   Directory::Saved ids;
   /// The list of what can be built, from the folder.
   std::string parts;
+  std::string surrounding;
   uint32_t lastConstruct = 0;
   std::vector<Town> constructs;
   struct Called {
@@ -333,6 +334,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
     else out.lamps.push_back({id(e), at(e), {registry.get<Lamp>(e).spec, m.state.on}});
   }
   if (parts) out.parts = from(folder, parts->file);
+  out.surrounding = from(folder, surrounding);
   out.lastConstruct = lastConstruct;
   for (const auto& [number, c] : constructs) {
     Saved::Town& to = out.constructs.emplace_back(Saved::Town{number, c.next, c.name, c.on, c.grid.pose, c.grid.cell, {}, {}});
@@ -432,6 +434,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   for (const auto& s : in.lamps) good &= bool(lamp(*lands[s.on], s.is.spec, s.is.on, s.id));
   for (const auto& s : in.poles) good &= bool(pole(*lands[s.on], s.is.spec, s.id));
   for (const auto& s : in.transformers) good &= bool(transformer(*lands[s.on], s.is.spec, s.id));
+  surrounding = to(folder, in.surrounding).string();
   if (!in.parts.empty() && !(parts = readParts(to(folder, in.parts), error))) return error;
   std::map<std::pair<uint32_t, Cell>, EntityId> chunks;
   for (const Saved::Town& c : in.constructs) {

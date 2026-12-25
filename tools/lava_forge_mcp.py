@@ -199,6 +199,7 @@ WORLD_TOOLS: dict[str, dict] = {
         action={"type": "string"}, world={"type": "integer"}, name={"type": "string"}, seed={"type": "integer"}, size={"type": "number"},
         depth={"type": "integer"}, gravity={"type": "number"}, sea={"type": "number"},
     ),
+    "surround": world_tool("The picture round everything where there is no sky: an .hdr, or a folder of six; none without a path.", [], path={"type": "string"}),
     "new_scene": world_tool("Close what is open and begin with an empty floor.", []),
     "studio": world_tool("The light there is to see by over flat ground, on or off.", [], on={"type": "boolean"}),
     "brush_undo": world_tool("Take back the last stroke of the brush."),

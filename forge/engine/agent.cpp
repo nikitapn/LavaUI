@@ -666,6 +666,8 @@ void Agent::handle(const std::string& line, Answer answer) {
         if (ask.gravity) engine_.arranger().pull(int(on), *ask.gravity), how.gravity.reset();
       }
       if (!how.node || how.gone || how.name || how.seed || how.extent || how.depth || how.sea) engine_.reworld(how, what == "add" ? "Add world" : what == "delete" ? "Delete world" : "Change world");
+    } else if (cmd == "surround") {
+      engine_.surround(ask.path.value_or(""));
     } else if (cmd == "new_scene") {
       engine_.newScene();
     } else if (cmd == "studio") {

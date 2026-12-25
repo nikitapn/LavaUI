@@ -916,6 +916,20 @@ class TheWorldsOfAScene(unittest.TestCase):
                 engine("new_scene")
                 self.assertEqual([w["planet_radius"] for w in done()["worlds"]], [0])
                 self.assertGreater(len({p for row in engine.picture()[2][::9] for p in row[::9]}), 5)
+                # Something to see round it, which stays with the scene.
+                engine("set_orbit_camera", look_from=[0, 1, 6], target=[0, 3, 0])
+                corner = lambda: [p for row in engine.picture()[2][:60:6] for p in row[::12]]
+                plain = corner()
+                with self.assertRaisesRegex(RuntimeError, "side posx"):
+                    engine("surround", path=folder)
+                engine("surround", path=str(ROOT / "Examples/ForgeDemo/Assets/skybox"))
+                stars = corner()
+                self.assertGreater(len(set(stars)), 4 * len(set(plain)))
+                self.assertTrue(nodes()["environment"].endswith("Assets/skybox"))
+                engine("surround")
+                self.assertEqual(corner(), plain)
+                self.assertNotIn("environment", nodes())
+
                 engine("arrange", action="add", kind="cube")
                 engine("world", action="add", name="Home", seed=9, size=4096, depth=11)
                 home = done()

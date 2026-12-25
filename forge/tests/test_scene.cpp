@@ -447,6 +447,46 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
   }
 }
 
+/// What of a world stays when it is made another, in the file.
+TEST_F(Scene, AWorldIsChangedInItsFile) {
+  const std::string was = R"({"news": 7, "nodes": [{"id": 1, "name": "Home", "parent": -1, "position": [0, 0, 0], "voxel": {"seed": 9, "extent": 4096, "brickDepth": 11,
+      "file": "a.cms", "waterFile": "a.water", "waterEnd": 9, "waterRivers": [1], "seaLevel": 3, "springs": [{"x": 1, "y": 2, "z": 3, "flow": 4}], "future": 1}},
+      {"id": 4, "name": "Hut", "parent": 1}, {"id": 5, "name": "Door", "parent": 4}, {"id": 6, "name": "Free", "parent": -1}],
+      "constructs": [{"id": 1, "hostNodeId": 1}, {"id": 2, "hostNodeId": -1}],
+      "cables": [{"a": {"construct": 2, "part": 1}, "b": {"construct": 1, "part": 1}}, {"a": {"construct": 2, "part": 1}, "b": {"construct": 2, "part": 2}}],
+      "sky": {"bodies": [{"name": "Sun"}, {"name": "Home", "node": 1, "radius": 2500, "mu": 100}]}})";
+  const auto file = folder / "scene.json";
+  const auto after = [&](const Reworld& how) {
+    std::ofstream(file) << was;
+    int32_t node = -1;
+    EXPECT_EQ(reworld(file, how, node), "");
+    std::stringstream text;
+    text << std::ifstream(file).rdbuf();
+    std::string json = text.str();
+    std::erase_if(json, [](char c) { return c == ' ' || c == '\n'; });
+    return [json](const char* what) { return json.find(what) != std::string::npos; };
+  };
+  std::function<bool(const char*)> has = after({.node = 1, .name = "Mine", .gravity = 4.905f});
+  for (const char* kept : {"\"news\":7", "\"Mine\"", "a.cms", "a.water", "\"future\":1", "springs", "\"seaLevel\":3", "\"gravity\":4.905", "\"mu\":50", "\"radius\":2500"}) EXPECT_TRUE(has(kept)) << kept;
+  has = after({.node = 1, .sea = std::optional(3.0)});
+  EXPECT_TRUE(has("a.water")) << "it is the sea that it had";
+  has = after({.node = 1, .sea = std::optional(5.0)});
+  EXPECT_TRUE(has("\"seaLevel\":5") && has("a.cms") && has("springs"));
+  EXPECT_FALSE(has("water")) << "it ran into another sea";
+  has = after({.node = 1, .sea = std::optional<double>()});
+  EXPECT_FALSE(has("seaLevel") || has("water"));
+  has = after({.node = 1, .extent = 8192});
+  EXPECT_TRUE(has("\"radius\":5000") && has("\"mu\":400") && has("\"seaLevel\":3") && has("\"future\":1"));
+  EXPECT_FALSE(has("a.cms") || has("water") || has("springs"));
+  has = after({.node = 1, .gone = true});
+  EXPECT_TRUE(has("Free") && has("\"radius\":2500") && has("\"part\":2"));
+  EXPECT_FALSE(has("Hut") || has("Door") || has("\"node\"") || has("hostNodeId\":1") || has("\"construct\":1,"));
+  has = after({.name = "Home", .seed = 10, .extent = 2560, .depth = 10});
+  EXPECT_TRUE(has("\"Home2\"") && has("\"id\":7") && has("[60000,0,0]")) << "apart from the other";
+  int32_t node = 0;
+  EXPECT_NE(reworld(file, {.node = 6, .gravity = 3}, node), "") << "that is no world";
+}
+
 /// Out of a file, solid as it looks, and found again from wherever it is saved.
 TEST_F(Scene, ModelsAreThere) {
   const std::string file = (kExamples / "ForgeDemo/Assets/lava_lamp.glb").string();

@@ -429,7 +429,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     });
   }
   void SetEnvironment(nprpc::flat::Span<char> path) override {
-    if (path.size()) later("Another surrounding");
+    tried([&] { engine.surround(str(path)); });
   }
   void SetVoxelConfig(int32_t node, uint32_t seed, float extent, int32_t depth) override {
     const bool round = seed == 9 || seed == 10;

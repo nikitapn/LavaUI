@@ -106,6 +106,7 @@ struct Scene {
   std::vector<Construct> constructs;
   std::vector<Cable> cables;
   std::optional<Sky> sky;
+  std::string environment;
 };
 }  // namespace scenefile
 
@@ -201,6 +202,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     settle(*sky);
   }
   seat();
+  surrounding = beside(scene.environment).string();
   authored.text = json, authored.folder = std::filesystem::absolute(spec.scene).lexically_normal().parent_path();
   for (const Placed& w : worlds) authored.placed.push_back(w.pose);
   if (placed) *placed = authored.placed;

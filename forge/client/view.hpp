@@ -67,6 +67,9 @@ class View {
   /// Into a buffer of a target of the renderer. What lf_renderer_draw_target
   /// gives back: a sync_file, -1 when it waited, -2 when it failed.
   int draw(uint32_t target, uint32_t index, const Shot& shot);
+  /// The picture round everything, where no sky is: an .hdr, a folder of six
+  /// pictures, or nothing. False with the reason, and then it is as before.
+  bool surround(const std::string& file, std::string& error);
 
   /// Between the last two ticks.
   Pose poseOf(EntityId loose, float between) const;
@@ -180,6 +183,7 @@ class View {
   Shown* world_ = nullptr;
   std::vector<Side> sides_;
   WorldId from_ = 0;
+  std::string surrounding_;
   std::array<uint32_t, LF_MAX_PICTURES> pictureSizes_{};
   uint32_t pictured_ = 0, frame_ = 0;
   Tick tick_ = 0;

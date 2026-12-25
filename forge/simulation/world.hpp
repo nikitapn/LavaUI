@@ -441,6 +441,8 @@ struct Simulation::World {
                     const std::string& file, const std::string& edits);
 
   // items.cpp
+  /// The picture round everything where there is no sky: a file or a folder.
+  std::string surrounding;
   std::map<EntityId, std::string> names;
   std::map<EntityId, Guise> guises;
   /// By file, those that things here are made from.

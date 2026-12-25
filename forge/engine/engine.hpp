@@ -107,6 +107,8 @@ class Engine {
   std::shared_ptr<Shelf> putAway();
   /// Opens that instead of what is open. `then` is told before the app is.
   void takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then);
+  /// The picture round everything, where there is no sky.
+  void surround(const std::string& file);
   /// An empty floor.
   void newScene();
   bool opening() const { return opening_.valid() || joining_ || coming_.valid(); }

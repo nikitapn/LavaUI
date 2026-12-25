@@ -204,6 +204,7 @@ void Engine::adopt(Opened opened) {
       if (!opened.camera) camera_.follow(player->at + DVec3(player->up * kHead), player->heading, player->up, 6), camera_.on = player->on, opened.camera = camera_;
     }
   std::string error;
+  if (std::string wrong; !view_->surround(world_->surrounding(), wrong)) say("What is round the scene cannot be shown: " + wrong);
   if (!view_->show(world_.get(), camera_, error) && display_) display_->notice("The ground cannot be drawn: " + error);
   if (display_) display_->sceneChanged();
   done("");
@@ -311,6 +312,18 @@ void Engine::remake(std::shared_ptr<Shelf> before, std::shared_ptr<Shelf> after,
           camera_.on = WorldId(i), camera_.target = {}, camera_.distance = float(radius * 3.4);
       }
   });
+}
+
+void Engine::surround(const std::string& file) {
+  Simulation& world = own();
+  // As a scene has it, or from here.
+  std::filesystem::path path = file;
+  if (!file.empty() && path.is_relative() && std::filesystem::exists(path_.parent_path() / path)) path = path_.parent_path() / path;
+  if (!file.empty()) path = std::filesystem::absolute(path).lexically_normal();
+  std::string error;
+  if (view_ && !view_->surround(path.string(), error)) throw std::runtime_error(error);
+  world.surround(path.string());
+  changed();
 }
 
 void Engine::newScene() {
