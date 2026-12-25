@@ -443,6 +443,9 @@ struct Simulation::World {
   // items.cpp
   std::map<EntityId, std::string> names;
   std::map<EntityId, Guise> guises;
+  /// By file, those that things here are made from.
+  mutable std::map<std::string, std::shared_ptr<const Glb>> models;
+  std::shared_ptr<const Glb> model(const std::string& file, std::string& error) const;
   std::optional<Item> item(EntityId id) const;
   EntityId arrange(const Item& as, EntityId instead = {});
   // scene_save.cpp

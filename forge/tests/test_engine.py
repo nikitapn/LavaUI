@@ -861,6 +861,21 @@ class Arranging(unittest.TestCase):
                 self.assertGreater(light(), dark * 1.25)
                 engine("undo"), engine("undo"), engine("studio", on=True)
 
+                # A model with its picture, as one step, and picked by its shape.
+                engine("set_orbit_camera", look_from=[0, 1.6, -9], target=[0, 0, -11.5])
+                lamp = engine("arrange", action="import", path=str(ROOT / "Examples/ForgeDemo/Assets/lava_lamp.glb"))
+                self.assertEqual((lamp["name"], lamp["undoes"], lamp["skipped"]), ("LampBase", "Import lava_lamp", []))
+                marble = lambda: count(engine.picture(), lambda rgb: rgb[1] > 25 and rgb[1] > 1.4 * max(rgb[0], rgb[2]))
+                there = marble()
+                self.assertGreater(there, 1000)
+                engine("undo")
+                self.assertLess(marble(), there / 10)
+                engine("redo")
+                self.assertGreater(marble(), there * 0.9)
+                with self.assertRaisesRegex(RuntimeError, "cannot be read"):
+                    engine("arrange", action="import", path="/none.glb")
+                engine("undo"), engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+
                 # Its cabin is lit: that puts no light out.
                 engine("arrange", action="add", kind="ship")
                 engine("arrange", at=[30, 3, 0])

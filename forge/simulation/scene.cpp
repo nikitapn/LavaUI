@@ -32,8 +32,13 @@ struct Voxel {
 struct Primitive {
   std::string _0;
 };
+struct Asset {
+  std::string path;
+  uint32_t index = 0;
+};
 struct Mesh {
   std::optional<Primitive> primitive;
+  std::optional<Asset> asset;
 };
 struct Glass {
   float ior = 1.5f, thickness = 0.5f;
@@ -241,14 +246,23 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       if (n.loose) left("loose things without a shape");
       continue;
     }
-    if ((n.mesh && is == known.end()) || (!n.rotation.empty() && n.rotation.size() != 4)) {
-      left(n.mesh && n.mesh->primitive ? "meshes of an unknown shape" : "imported models");
+    const scenefile::Asset* asset = n.mesh && n.mesh->asset ? &*n.mesh->asset : nullptr;
+    if ((n.mesh && !asset && is == known.end()) || (!n.rotation.empty() && n.rotation.size() != 4)) {
+      left("meshes of an unknown shape");
       continue;
     }
     Place at = placeOf(n, nodes);
     const Placed* host = landOf(&n, at.pose.at);
-    Item item{.is = n.mesh ? is->second.first : Item::Is::Light, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
-    if (n.mesh) item.sides = at.scale * is->second.second;
+    Item item{.is = asset ? Item::Is::Model : n.mesh ? is->second.first : Item::Is::Light, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
+    if (asset) {
+      item.sides = at.scale, item.model = beside(asset->path).string(), item.mesh = asset->index;
+      if (std::string why; !model(item.model, why)) {
+        left("the model " + why);
+        continue;
+      }
+    } else if (n.mesh) {
+      item.sides = at.scale * is->second.second;
+    }
     // A ship is as large as it is.
     if (item.is == Item::Is::Ship && (!n.loose || length(at.scale - Vec3{1, 1, 1}) > 1e-6f)) {
       left("ships that are not loose, or of another size");

@@ -277,7 +277,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   out.sky = sky;
   out.ids = directory.save();
   for (const auto& [id, name] : names) out.names.push_back({id, name});
-  for (const auto& [id, guise] : guises) out.guises.push_back({id, guise});
+  for (const auto& [id, guise] : guises) out.guises.push_back({id, guise}), out.guises.back().guise.model = from(folder, guise.model);
   char why[256]{};
   for (const auto& in : lands) {
     const WorldSettings& w = in->settings;
@@ -519,7 +519,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   for (Saved::Called& n : in.names)
     if (directory.find(n.id) != entt::null) names[n.id] = std::move(n.name);
   for (const Saved::Seen& l : in.guises)
-    if (directory.find(l.id) != entt::null) guises[l.id] = l.guise;
+    if (directory.find(l.id) != entt::null) guises[l.id] = l.guise, guises[l.id].model = to(folder, l.guise.model).string();
   if (!good || !directory.whole()) return "world.json names something twice, or that cannot be";
   for (size_t i = 0; i < lands.size(); ++i) {
     const Saved::Place& w = in.worlds[i];

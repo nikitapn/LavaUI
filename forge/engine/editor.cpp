@@ -419,7 +419,15 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   idl::ForgeScripts LoadScripts(nprpc::flat::Span<char>) override { later("Running scripts"); }
   void SetScript(int32_t, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { later("Running scripts"); }
-  idl::ForgeImport ImportModel(nprpc::flat::Span<char>) override { later("Importing a model"); }
+  idl::ForgeImport ImportModel(nprpc::flat::Span<char> path) override {
+    return tried([&] {
+      idl::ForgeImport out;
+      const size_t had = engine.world() ? engine.world()->everything().size() : 0;
+      out.root = engine.arranger().import(str(path), out.skipped);
+      out.meshes = uint32_t(engine.world()->everything().size() - had);
+      return out;
+    });
+  }
   void SetEnvironment(nprpc::flat::Span<char> path) override {
     if (path.size()) later("Another surrounding");
   }

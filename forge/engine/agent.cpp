@@ -685,6 +685,9 @@ void Agent::handle(const std::string& line, Answer answer) {
         static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}};
         if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light or a ship");
         things.add(known.at(ask.kind.value_or("cube")));
+      } else if (what == "import") {
+        reply.skipped.emplace();
+        things.import(need(ask.path, "path"), *reply.skipped);
       } else if (what == "duplicate") {
         things.duplicate(things.chosen());
       } else if (what == "delete") {

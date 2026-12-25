@@ -116,12 +116,23 @@ class View {
     Tick moved = 0;
     bool ship = false;
     std::optional<Guise> guise{};
+    uint32_t material = 0;
   };
   /// What stands still and is seen through, which the renderer does not keep.
   struct Pane {
     Pose pose;
     Guise guise;
     WorldId on = 0;
+    /// Of a model that has pictures on it.
+    uint32_t material = 0;
+  };
+  /// A mesh of a file, and what of the file's pictures is on it, -1 for none.
+  struct ModelLook {
+    uint32_t mesh = 0;
+    int32_t albedo = -1, bumps = -1, metal = -1, glow = -1;
+    float bumpiness = 1;
+    bool unlit = false;
+    bool plain() const { return albedo < 0 && bumps < 0 && metal < 0 && glow < 0 && !unlit; }
   };
   struct Shining {
     LightSpec is;
@@ -147,7 +158,10 @@ class View {
   void meet(EntityId id);
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;
-  void dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into) const;
+  const ModelLook* model(const Guise& guise);
+  uint32_t materialOf(const Guise& guise);
+  uint32_t shapeOf(const MeshSpec& from);
+  void dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into, uint32_t material = 0) const;
   void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
   void ship(const Pose& pose, const ShipState& state, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const;
   std::optional<Look> look(WorldId on, DVec3 eye, double time) const;
@@ -172,6 +186,12 @@ class View {
   Vec3 sun_{0, 1, 0};
   std::map<EntityId, LooseLook> loose_;
   std::map<EntityId, Pane> panes_;
+  /// By file: its meshes, and the pictures it has, as colours and as numbers.
+  struct ModelFile {
+    std::vector<ModelLook> meshes;
+    std::vector<int32_t> textures;
+  };
+  std::map<std::string, ModelFile> files_;
   std::map<EntityId, Shining> shining_;
   std::map<EntityId, PersonLook> people_;
   std::map<EntityId, LampLook> lamps_;

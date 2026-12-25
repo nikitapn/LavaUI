@@ -447,6 +447,80 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
   }
 }
 
+/// Out of a file, solid as it looks, and found again from wherever it is saved.
+TEST_F(Scene, ModelsAreThere) {
+  const std::string file = (kExamples / "ForgeDemo/Assets/lava_lamp.glb").string();
+  const auto glb = readGlb(file, error);
+  ASSERT_TRUE(glb) << error;
+  ASSERT_EQ(glb->meshes.size(), 6u);
+  EXPECT_EQ(glb->meshes[5].name, "TableTop");
+  EXPECT_GE(glb->meshes[5].albedo, 0);
+  EXPECT_EQ(glb->meshes[0].surface.metallic, 1) << "Blender leaves that out";
+  EXPECT_NEAR(glb->meshes[2].surface.bends, 1.38, 1e-4);
+  const Vec3 lo = glb->meshes[5].lo, hi = glb->meshes[5].hi;
+  std::filesystem::create_directories(folder / "Assets");
+  std::filesystem::copy_file(file, folder / "Assets/lamp.glb");
+  ASSERT_TRUE(open(R"({"version": 1, "nodes": [)" + kFlat + R"(,
+      {"id": 2, "parent": -1, "name": "Set", "position": [0, 3, 0], "rotation": [0, 0, 0, 1], "scale": [2, 2, 2], "color": [1, 1, 1, 1]},
+      {"id": 3, "parent": 2, "name": "Top", "position": [1, 0, 0], "rotation": [0, 0, 0, 1], "scale": [2, 1, 2], "color": [1, 1, 1, 1],
+       "mesh": {"asset": {"path": "Assets/lamp.glb", "index": 5}}},
+      {"id": 4, "parent": -1, "name": "None", "position": [0, 3, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "color": [1, 1, 1, 1],
+       "mesh": {"asset": {"path": "Assets/none.glb", "index": 0}}}]})")) << error;
+  ASSERT_EQ(skipped.size(), 1u);
+  EXPECT_NE(skipped[0].find("none.glb"), std::string::npos) << skipped[0];
+  const auto named = [&](const std::string& name) {
+    for (const EntityId id : sim->everything())
+      if (const auto is = sim->item(id); is && is->name == name) return id;
+    return EntityId{};
+  };
+  const Item top = *sim->item(named("Top"));
+  EXPECT_EQ(top.is, Item::Is::Model);
+  EXPECT_LT(length(top.sides - Vec3{4, 2, 4}), 1e-5f);
+  // Upon it, and beside it past it.
+  const auto down = [&](double x) { return 10 - 20 * double(sim->cast({x, 10, 0}, {0, -20, 0}).far); };
+  EXPECT_NEAR(down(2), 3 + hi.y * 2, 0.02);
+  EXPECT_LT(down(2 + hi.x * 4 + 0.05), 0.02);
+  EXPECT_LT(lo.y, hi.y);
+
+  // Loose, it lies on its flat side.
+  Item falls = top;
+  falls.name = "Falls", falls.pose = {{20, 3, 0}, {}}, falls.density = 500, falls.sides = {1, 1, 1};
+  const EntityId fallen = sim->arrange(falls);
+  ASSERT_TRUE(fallen);
+  run(240);
+  EXPECT_NEAR(sim->loose(fallen)->pose.at.y, -lo.y, 0.02);
+  falls.mesh = 6;
+  EXPECT_FALSE(sim->arrange(falls)) << "it has no such mesh";
+  falls.mesh = 0, falls.model = "none.glb";
+  EXPECT_FALSE(sim->arrange(falls));
+
+  const auto saved = [&](auto to) {
+    sim->save(to);
+    std::string answer = "never";
+    for (int i = 0; i < 60 && answer == "never"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    EXPECT_EQ(answer, "");
+  };
+  std::filesystem::create_directories(folder / "else");
+  saved(SceneFile{folder / "else/scene.json"});
+  saved(folder / "world");
+  std::stringstream text;
+  text << std::ifstream(folder / "else/scene.json").rdbuf();
+  const std::string json = text.str();
+  size_t times = 0;
+  for (size_t at = 0; (at = json.find("\"../Assets/lamp.glb\"", at)) != std::string::npos; ++at) ++times;
+  EXPECT_EQ(times, 2u) << json;
+  for (const bool scene : {true, false}) {
+    sim = scene ? Simulation::open({folder / "else/scene.json", kParts}, nullptr, skipped, error) : Simulation::load(folder / "world", nullptr, error);
+    ASSERT_TRUE(sim) << error;
+    const auto again = sim->item(named("Falls"));
+    ASSERT_TRUE(again);
+    EXPECT_EQ(std::filesystem::path(again->model), folder / "Assets/lamp.glb");
+    EXPECT_NEAR(again->pose.at.y, -lo.y, 0.02);
+    EXPECT_NEAR(down(2), 3 + hi.y * 2, 0.02);
+  }
+}
+
 /// A dam on a planet with its lake, a turbine at work, and seven cables to a
 /// lamp far away: what somebody built and saved in the editor.
 TEST_F(Scene, TheRiversExampleRunsWithNobodyThere) {

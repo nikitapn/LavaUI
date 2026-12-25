@@ -519,9 +519,17 @@ TEST_F(Net, ThingsLookTheSame) {
   };
   const EntityId ball = put(Item::Is::Ball, {3, 1, 3}, 300), sheet = put(Item::Is::Sheet, {-3, 1, 3}, 0), far = put(Item::Is::Light, {50000, 1, 0}, 0);
   ASSERT_TRUE(ball && sheet && far);
+  Item lamp{.is = Item::Is::Model, .pose = {{0, 1, -9}, {}}, .sides = {1, 1, 1}, .density = 0, .name = "lamp", .surface = {.color = {0, 1, 0}},
+            .model = (kExamples / "ForgeDemo/Assets/lamp.glb").string()};
+  const EntityId model = sim.arrange(lamp);
+  ASSERT_TRUE(model);
   open();
   Client& c = come();
   ASSERT_TRUE(all());
+  ASSERT_TRUE(c.world->guise(model));
+  EXPECT_EQ(c.world->guise(model)->surface, lamp.surface);
+  EXPECT_EQ(c.world->guise(model)->model, "") << "where the server has it is nobody's business";
+  EXPECT_EQ(std::get<MeshSpec>(*c.world->thing(model)).indices, std::get<MeshSpec>(*sim.thing(model)).indices);
   const EntityId late = put(Item::Is::Crate, {0, 1, 4}, 0);
   run(60);
   for (const EntityId id : {ball, sheet, late}) {

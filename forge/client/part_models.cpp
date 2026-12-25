@@ -1,5 +1,6 @@
 #include "part_models.hpp"
 
+#include "forge/glb.hpp"
 #include "forge/screen.hpp"
 
 #include <algorithm>
@@ -249,6 +250,39 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
     if (look.id == "logic.hmi") add({.procedural = {{"logic.hmi.screen"}}, .model = {}}, Moves::Screen, {0.05f, 0.07f, 0.09f, 1}, 0, 0.25f);
   }
   return out;
+}
+
+bool readModel(const std::filesystem::path& file, std::vector<ModelNode>& out, std::string& error) {
+  const auto glb = readGlb(file, error);
+  if (!glb) return false;
+  // Moved, turned and scaled, all the way down.
+  struct Frame {
+    Vec3 at{}, x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+    Vec3 along(Vec3 v) const { return x * v.x + y * v.y + z * v.z; }
+  };
+  std::vector<Frame> frames;
+  for (const Glb::Node& n : glb->nodes) {
+    const Frame up = n.parent >= 0 ? frames[size_t(n.parent)] : Frame{};
+    const Frame f{up.at + up.along(n.at), up.along(n.turn.turn({n.scale.x, 0, 0})), up.along(n.turn.turn({0, n.scale.y, 0})), up.along(n.turn.turn({0, 0, n.scale.z}))};
+    frames.push_back(f);
+    const bool mirrored = dot(cross(f.x, f.y), f.z) < 0;
+    for (const uint32_t which : n.meshes) {
+      const Glb::Mesh& m = glb->meshes[which];
+      ModelNode& node = out.emplace_back();
+      node.name = n.name, node.at = f.at, node.color = m.surface.color, node.metallic = m.surface.metallic, node.roughness = m.surface.roughness;
+      for (size_t i = 0; i < m.at.size(); ++i) {
+        const Vec3 p = f.along(m.at[i]), v = m.facing[i];
+        // A normal is not scaled as what it stands on.
+        Vec3 facing = (cross(f.y, f.z) * v.x + cross(f.z, f.x) * v.y + cross(f.x, f.y) * v.z) * (mirrored ? -1.0f : 1.0f);
+        facing = length(facing) > 0 ? normalized(facing) : Vec3{0, 1, 0};
+        node.mesh.vertices.push_back({{p.x, p.y, p.z}, {facing.x, facing.y, facing.z}, {m.uv[i][0], m.uv[i][1]}});
+      }
+      node.mesh.indices = m.indices;
+      if (mirrored)
+        for (size_t k = 0; k < node.mesh.indices.size(); k += 3) std::swap(node.mesh.indices[k + 1], node.mesh.indices[k + 2]);
+    }
+  }
+  return true;
 }
 
 void addBlock(Mesh& to, const Grid& grid, const CellBox& box) {

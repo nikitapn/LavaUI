@@ -47,6 +47,8 @@ class Arranger {
   /// Where the camera looks. Its node.
   int add(Item::Is is);
   void remove(int node);
+  /// All meshes of a .glb, as one step. Throws what is wrong with it.
+  int import(const std::filesystem::path& file, std::vector<std::string>& skipped);
   /// Beside it.
   int duplicate(int node);
   /// Changes one as it is told, in one step with the last change of that sort
@@ -100,8 +102,11 @@ class Arranger {
     std::shared_ptr<Shelf> scene{};
     /// Or how hard a world pulls: `node` is its number.
     std::optional<std::pair<float, float>> pull{};
+    /// It is done and undone with the one before.
+    bool goesOn = false;
   };
   Frame frameOf(const Item& item) const;
+  std::pair<Vec3, Vec3> boundsOf(const Item& item) const;
   int handleAt(const Frame& frame, float x, float y) const;
   std::optional<DVec3> across(const Frame& frame, int axis, float x, float y) const;
   std::optional<double> along(const Frame& frame, int axis, float x, float y) const;

@@ -20,6 +20,7 @@ constexpr float kInner = 0.22f, kOuter = 0.48f, kRing = 0.86f, kNear = 0.07f;
 constexpr Vec3 kShip{3.2f, 1.7f, 5};
 
 float& of(Vec3& v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
+/// Round where it is, but for a model.
 Vec3 halfOf(const Item& i) {
   switch (i.is) {
     case Item::Is::Ship: return kShip;
@@ -29,14 +30,21 @@ Vec3 halfOf(const Item& i) {
   }
 }
 const char* called(Item::Is is) {
-  static constexpr const char* names[] = {"Cube", "Ship", "Crate", "Sphere", "Plane", "Light"};
+  static constexpr const char* names[] = {"Cube", "Ship", "Crate", "Sphere", "Plane", "Light", "Model"};
   return names[size_t(is)];
 }
 
-/// How far along the ray a box is met.
-std::optional<double> meets(const Item& item, DVec3 from, Vec3 ray) {
+/// Upright, with its back to who looks that way.
+Quat standing(Vec3 up, Vec3 ahead) {
+  Vec3 back = up * dot(ahead, up) - ahead;
+  back = length(back) > 1e-3f ? normalized(back) : normalized(cross(up, std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}));
+  return fromAxes(cross(up, back), up, back);
+}
+
+/// How far along the ray the box round it is met.
+std::optional<double> meets(const Item& item, std::pair<Vec3, Vec3> box, DVec3 from, Vec3 ray) {
   const Quat back = item.pose.turn.inverse();
-  const Vec3 o = back.turn(Vec3(from - item.pose.at)), d = back.turn(ray), h = halfOf(item);
+  const Vec3 o = back.turn(Vec3(from - item.pose.at)) - (box.first + box.second) * 0.5f, d = back.turn(ray), h = (box.second - box.first) * 0.5f;
   float in = 0, out = 1e9f;
   for (int k = 0; k < 3; ++k) {
     Vec3 oo = o, dd = d, hh = h;
@@ -49,6 +57,24 @@ std::optional<double> meets(const Item& item, DVec3 from, Vec3 ray) {
     in = std::max(in, std::min(s, t)), out = std::min(out, std::max(s, t));
   }
   return in <= out ? std::optional(double(in)) : std::nullopt;
+}
+
+/// And the triangles of a model.
+std::optional<double> meets(const Item& item, const Glb::Mesh& mesh, DVec3 from, Vec3 ray) {
+  const Quat back = item.pose.turn.inverse();
+  const auto own = [&](Vec3 v) { return Vec3{v.x / item.sides.x, v.y / item.sides.y, v.z / item.sides.z}; };
+  // As long as the ray is in the world, so far is as far there.
+  const Vec3 o = own(back.turn(Vec3(from - item.pose.at))), d = own(back.turn(ray));
+  std::optional<double> best;
+  for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+    const Vec3 a = mesh.at[mesh.indices[i]], u = mesh.at[mesh.indices[i + 1]] - a, v = mesh.at[mesh.indices[i + 2]] - a, p = cross(d, v);
+    const float det = dot(u, p);
+    if (det == 0) continue;
+    const Vec3 w = o - a, q = cross(w, u);
+    const float s = dot(w, p) / det, t = dot(d, q) / det, far = dot(v, q) / det;
+    if (s >= 0 && t >= 0 && s + t <= 1 && far > 0 && (!best || far < *best)) best = far;
+  }
+  return best;
 }
 
 /// How far a line passes a point, before the eye only.
@@ -65,6 +91,17 @@ void Arranger::reset() {
 }
 
 // MARK: What there is
+
+/// The box round it, in its own space.
+std::pair<Vec3, Vec3> Arranger::boundsOf(const Item& item) const {
+  std::string ignored;
+  if (const auto glb = item.is == Item::Is::Model && engine_.world() ? engine_.world()->model(item.model, ignored) : nullptr; glb && item.mesh < glb->meshes.size()) {
+    const Vec3 lo = glb->meshes[item.mesh].lo, hi = glb->meshes[item.mesh].hi, s = item.sides;
+    return {{lo.x * s.x, lo.y * s.y, lo.z * s.z}, {hi.x * s.x, hi.y * s.y, hi.z * s.z}};
+  }
+  const Vec3 h = halfOf(item);
+  return {h * -1.0f, h};
+}
 
 int Arranger::nodeOf(EntityId thing) {
   const auto [it, fresh] = numbers_.try_emplace(thing, 0);
@@ -134,7 +171,8 @@ bool Arranger::make(int node, const std::optional<Item>& is) {
 
 void Arranger::record(Step step) {
   if (step.was == step.is && !step.pull) return;
-  if (undo_.size() >= kMostSteps) undo_.erase(undo_.begin());
+  if (undo_.size() >= kMostSteps && !step.goesOn) undo_.erase(undo_.begin());
+  while (!undo_.empty() && undo_.front().goesOn) undo_.erase(undo_.begin());
   undo_.push_back(std::move(step)), redo_.clear();
 }
 
@@ -176,6 +214,7 @@ int Arranger::add(Item::Is what) {
     case Item::Is::Crate: s.color = {0.64f, 0.47f, 0.3f}, s.roughness = 0.8f, is.sides = {0.6f, 0.6f, 0.6f}, is.density = 250; break;
     case Item::Is::Ship: is.density = 250; break;
     case Item::Is::Light: break;
+    case Item::Is::Model: return -1;  // they are imported
   }
   const char* base = called(what);
   is.name = base;
@@ -189,9 +228,7 @@ int Arranger::add(Item::Is what) {
   const DVec3 at = c.eye() + DVec3(c.forward()) * far;
   const Vec3 up = engine_.upAt(at, c.on);
   const double rise = what == Item::Is::Ship ? 0.05 - ship::kFeet : what == Item::Is::Light ? 2.2 : halfOf(is).y + (is.density > 0 ? 0.05 : 0);
-  Vec3 back = c.forward() * -1.0f - up * dot(c.forward() * -1.0f, up);
-  back = length(back) > 1e-3f ? normalized(back) : normalized(cross(up, std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}));
-  is.pose = {at + DVec3(up) * rise, fromAxes(cross(up, back), up, back)};
+  is.pose = {at + DVec3(up) * rise, standing(up, c.forward())};
   const int node = ++last_;
   if (!make(node, is)) return engine_.say("That cannot be put there."), -1;
   record({node, std::nullopt, is, "Add " + is.name});
@@ -200,10 +237,55 @@ int Arranger::add(Item::Is what) {
   return node;
 }
 
+int Arranger::import(const std::filesystem::path& file, std::vector<std::string>& skipped) {
+  Simulation* world = engine_.world();
+  if (!world) throw std::runtime_error("There is no world to put it into.");
+  std::string error;
+  const std::string path = std::filesystem::absolute(file).lexically_normal().string();
+  const auto glb = world->model(path, error);
+  if (!glb) throw std::runtime_error(error);
+  skipped = glb->skipped;
+  // On what is looked at, and level there.
+  const Camera& c = engine_.camera();
+  const auto ground = world->groundAlong(c.eye(), c.forward(), c.on);
+  const Pose root{ground.value_or(c.target), standing(engine_.upAt(ground.value_or(c.target), c.on), c.forward())};
+  struct Place {
+    Pose pose;
+    Vec3 scale{1, 1, 1};
+  };
+  std::vector<Place> places;
+  int first = -1;
+  const std::string what = "Import " + file.stem().string();
+  for (const Glb::Node& n : glb->nodes) {
+    const Place up = n.parent >= 0 ? places[size_t(n.parent)] : Place{root};
+    const Place at{{up.pose.at + DVec3(up.pose.turn.turn({n.at.x * up.scale.x, n.at.y * up.scale.y, n.at.z * up.scale.z})), normalized(up.pose.turn * n.turn)},
+                   {up.scale.x * n.scale.x, up.scale.y * n.scale.y, up.scale.z * n.scale.z}};
+    places.push_back(at);
+    for (const uint32_t mesh : n.meshes) {
+      Item is;
+      is.is = Item::Is::Model, is.pose = at.pose, is.sides = at.scale, is.density = 0, is.on = c.on;
+      is.name = n.meshes.size() > 1 ? glb->meshes[mesh].name : n.name, is.surface = glb->meshes[mesh].surface, is.model = path, is.mesh = mesh;
+      const int node = ++last_;
+      if (!make(node, is)) {
+        skipped.push_back(is.name + ": it is mirrored or of no size");
+        continue;
+      }
+      Step step{node, std::nullopt, is, what, {}, {}};
+      step.goesOn = first >= 0;
+      record(std::move(step));
+      if (first < 0) first = node;
+    }
+  }
+  if (first >= 0) chosen_ = first;
+  open_ = false;
+  engine_.changed();
+  return first;
+}
+
 int Arranger::duplicate(int node) {
   auto is = item(node);
   if (!is) return -1;
-  is->pose.at += DVec3(is->pose.turn.turn({halfOf(*is).x * 2 + 0.1f, 0, 0}));
+  is->pose.at += DVec3(is->pose.turn.turn({boundsOf(*is).second.x - boundsOf(*is).first.x + 0.1f, 0, 0}));
   std::set<std::string> taken;
   for (const Node& n : nodes()) taken.insert(n.name);
   std::string base = is->name;
@@ -246,10 +328,14 @@ void Arranger::goBack(std::vector<Step>& from, std::vector<Step>& to) {
     to.push_back(std::move(step));
     return engine_.changed();
   }
+  // Several that are one, from this end or from the other.
+  const bool redo = &from == &redo_;
   if (!make(step.node, step.was)) return engine_.changed();
   if (step.was) chosen_ = step.node;
   std::swap(step.was, step.is);
+  const bool more = redo ? !from.empty() && from.back().goesOn : step.goesOn && !from.empty();
   to.push_back(std::move(step));
+  if (more) return goBack(from, to);
   engine_.changed();
 }
 
@@ -388,16 +474,22 @@ void Arranger::pick(float x, float y) {
   if (const auto ground = engine_.shown()->groundAlong(c.eye(), ray, c.on)) least = length(*ground - c.eye()), node = c.on;
   for (const Node& n : nodes())
     if (n.item && n.item->on == c.on)
-      if (const auto far = meets(*n.item, c.eye(), ray); far && *far < least) least = *far, node = n.id;
+    {
+      auto far = meets(*n.item, boundsOf(*n.item), c.eye(), ray);
+      if (std::string ignored; far && *far < least && n.item->is == Item::Is::Model)
+        if (const auto glb = engine_.world()->model(n.item->model, ignored)) far = meets(*n.item, glb->meshes[n.item->mesh], c.eye(), ray);
+      if (far && *far < least) least = *far, node = n.id;
+    }
   choose(node);
 }
 
 /// A light by what it shines at, the rest by the box round it.
 void Arranger::mark(const Item& item, Vec3 color) {
   const auto line = [&](Vec3 a, Vec3 b) { ghost_.lines.push_back({item.pose.at + DVec3(item.pose.turn.turn(a)), item.pose.at + DVec3(item.pose.turn.turn(b)), color}); };
-  const Vec3 h = halfOf(item) * 1.01f;
+  const auto [lo, hi] = boundsOf(item);
+  const Vec3 h = (hi - lo) * 0.505f, middle = (lo + hi) * 0.5f;
   if (item.is != Item::Is::Light) {
-    const auto corner = [&](int i) { return Vec3{i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z}; };
+    const auto corner = [&](int i) { return middle + Vec3{i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z}; };
     for (int i = 0; i < 8; ++i)
       for (const int bit : {1, 2, 4})
         if (!(i & bit)) line(corner(i), corner(i | bit));

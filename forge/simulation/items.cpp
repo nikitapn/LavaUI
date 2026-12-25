@@ -52,12 +52,31 @@ SolidMesh sheetMesh(const Pose& pose, Vec3 sides) {
   const float x = sides.x / 2, z = sides.z / 2;
   return {{{-x, 0, z}, {x, 0, z}, {x, 0, -z}, {-x, 0, -z}}, {0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0}, pose};
 }
+SolidMesh modelMesh(const Pose& pose, Vec3 sides, const Glb::Mesh& from) {
+  SolidMesh out{{}, from.indices, pose};
+  out.vertices.reserve(from.at.size());
+  for (const Vec3 v : from.at) out.vertices.push_back({v.x * sides.x, v.y * sides.y, v.z * sides.z});
+  return out;
+}
+/// Of something loose: what sticks out farthest each way, and nothing hollow.
+std::vector<Vec3> modelHull(Vec3 sides, const Glb::Mesh& from) {
+  std::vector<Vec3> out;
+  for (const Vec3 way : ballHull({2, 2, 2})) {
+    Vec3 best{};
+    float far = -std::numeric_limits<float>::max();
+    for (const Vec3 v : from.at)
+      if (const Vec3 p{v.x * sides.x, v.y * sides.y, v.z * sides.z}; dot(p, way) > far) far = dot(p, way), best = p;
+    if (std::ranges::none_of(out, [&](Vec3 p) { return length(p - best) < 1e-4f; })) out.push_back(best);
+  }
+  return out;
+}
 constexpr Item::Is isOf(Guise::Form form) {
   switch (form) {
     case Guise::Form::Box: return Item::Is::Box;
     case Guise::Form::Crate: return Item::Is::Crate;
     case Guise::Form::Ball: return Item::Is::Ball;
     case Guise::Form::Sheet: return Item::Is::Sheet;
+    case Guise::Form::Model: return Item::Is::Model;
   }
   return Item::Is::Box;
 }
@@ -67,6 +86,7 @@ constexpr std::optional<Guise::Form> formOf(Item::Is is) {
     case Item::Is::Crate: return Guise::Form::Crate;
     case Item::Is::Ball: return Guise::Form::Ball;
     case Item::Is::Sheet: return Guise::Form::Sheet;
+    case Item::Is::Model: return Guise::Form::Model;
     case Item::Is::Ship:
     case Item::Is::Light: break;
   }
@@ -86,6 +106,7 @@ std::optional<Item> Simulation::World::item(EntityId id) const {
   if (loose && loose->isShip) return out.is = Item::Is::Ship, out;
   if (const auto guise = guises.find(id); guise != guises.end()) {
     out.is = isOf(guise->second.form), out.sides = guise->second.sides, out.surface = guise->second.surface;
+    out.model = guise->second.model, out.mesh = guise->second.mesh;
     if (const auto* mesh = registry.try_get<SolidMesh>(e)) out.pose = mesh->pose;
     else if (const auto* built = registry.try_get<Structure>(e)) out.pose = built->pose;
     return out;
@@ -116,6 +137,14 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   if (!within(f.opacity, 0, 1) || !within(f.emissive, 0, 100) || !within(f.metallic, 0, 1) || !within(f.roughness, 0, 1) || !within(f.checker, 0, 10000) ||
       !within(f.bends, 0, 10) || !within(f.thickness, 0, 10000) || !within(std::min({f.color.x, f.color.y, f.color.z}), 0, 100) || !within(std::max({f.color.x, f.color.y, f.color.z}), 0, 100))
     return {};
+  std::shared_ptr<const Glb> glb;
+  if (as.is == Item::Is::Model) {
+    std::string ignored;
+    glb = model(as.model, ignored);
+    if (!glb || as.mesh >= glb->meshes.size()) return {};
+  } else {
+    as.model.clear(), as.mesh = 0;
+  }
   const Light& l = as.light;
   if (as.is == Item::Is::Light && (as.density > 0 || !within(l.intensity, 0, 1e6f) || !within(l.range, 0, 1e6f) || !within(l.radius, 0, 1e4f) || !within(l.inner, 0, 90) ||
                                    !within(l.outer, 0, 90) || !within(std::min({l.color.x, l.color.y, l.color.z}), 0, 100) || !within(std::max({l.color.x, l.color.y, l.color.z}), 0, 100)))
@@ -156,8 +185,11 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   } else if (as.density > 0) {
     LooseSpec spec = LooseSpec::box(as.sides, as.density, as.pose.at);
     if (ball) spec.hull = ballHull(as.sides);
+    if (glb) spec.hull = modelHull(as.sides, glb->meshes[as.mesh]);
     spec.pose.turn = as.pose.turn;
     made = loose(*in, spec);
+  } else if (glb) {
+    made = solid(*in, modelMesh(as.pose, as.sides, glb->meshes[as.mesh]));
   } else if (ball || as.is == Item::Is::Sheet) {
     made = solid(*in, ball ? ballMesh(as.pose, as.sides) : sheetMesh(as.pose, as.sides));
   } else {
@@ -165,7 +197,7 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   }
   if (!made) return {};
   names[made] = as.name;
-  if (form) guises[made] = {*form, as.sides, as.surface};
+  if (form) guises[made] = {*form, as.sides, as.surface, as.model, as.mesh};
   if (instead) {
     for (auto& [node, thing] : authored.things)
       if (thing == instead) thing = made;
@@ -174,6 +206,14 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   return made;
 }
 
+std::shared_ptr<const Glb> Simulation::World::model(const std::string& file, std::string& error) const {
+  if (const auto it = models.find(file); it != models.end()) return it->second;
+  auto is = readGlb(file, error);
+  if (is) models[file] = is;
+  return is;
+}
+
+std::shared_ptr<const Glb> Simulation::model(const std::string& file, std::string& error) const { return world_->model(file, error); }
 std::optional<Item> Simulation::item(EntityId id) const { return world_->item(id); }
 EntityId Simulation::arrange(const Item& item, EntityId instead) { return world_->arrange(item, instead); }
 

@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "forge/glb.hpp"
 #include "forge/compute.hpp"
 #include "forge/sky.hpp"
 #include "forge/model.hpp"
@@ -217,26 +218,17 @@ struct PlumbingSpec {
 };
 struct PersonSpec {};
 
-/// What something is made of, to look at.
-struct Surface {
-  Vec3 color{0.8f, 0.8f, 0.8f};  ///< sRGB
-  float opacity = 1;
-  /// The share of the colour that is there whatever the light.
-  float emissive = 0;
-  float metallic = 0, roughness = 0.45f;
-  /// Squares per side on its top.
-  float checker = 0;
-  /// It is glass when it bends light, and how far that goes through it, m.
-  float bends = 0, thickness = 0;
-  friend bool operator==(const Surface&, const Surface&) = default;
-};
 /// How something is drawn, where what it is does not say.
 struct Guise {
-  enum class Form : uint8_t { Box, Crate, Ball, Sheet };
+  enum class Form : uint8_t { Box, Crate, Ball, Sheet, Model };
   Form form = Form::Box;
-  /// Of the box round it.
+  /// Of the box round it; of a model, how much larger it is than in its file.
   Vec3 sides{1, 1, 1};
   Surface surface{};
+  /// The file of a model and which of its meshes. Guests are not told of a
+  /// file, and draw the shape that it has.
+  std::string model{};
+  uint32_t mesh = 0;
   friend bool operator==(const Guise&, const Guise&) = default;
 };
 /// Shines along its own -Z, as the camera of a scene looks.
@@ -272,7 +264,7 @@ struct SceneSpec {
 
 /// What one arranges in a scene.
 struct Item {
-  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light };
+  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light, Model };
   Is is = Is::Box;
   Pose pose;
   Vec3 sides{1, 1, 1};
@@ -282,6 +274,9 @@ struct Item {
   std::string name{};
   Surface surface{};
   Light light{};
+  /// As of a Guise.
+  std::string model{};
+  uint32_t mesh = 0;
   friend bool operator==(const Item&, const Item&) = default;
 };
 
@@ -490,6 +485,8 @@ class Simulation : public Shown {
   EntityId addShip(const ShipSpec& spec, WorldId on = 0);
   /// Nothing for what is neither, and for shapes that are no boxes.
   std::optional<Item> item(EntityId id) const;
+  /// One that something here is made from, or could be.
+  std::shared_ptr<const Glb> model(const std::string& file, std::string& error) const;
   /// `instead`: of that one, which keeps its id if only its place is another.
   /// Nothing, with all as it was, when there can be no such thing.
   EntityId arrange(const Item& item, EntityId instead = {});

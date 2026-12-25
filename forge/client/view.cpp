@@ -129,7 +129,14 @@ void View::clear() {
   sides_.clear();  // waits for what reads the old world
   screens_->clear();
   merged_.clear(), working_.clear(), rotors_.clear(), gates_.clear();
-  panes_.clear(), shining_.clear();
+  for (const auto& [id, pane] : panes_) lf_renderer_destroy_material(renderer_, pane.material);
+  for (const auto& [id, l] : loose_) lf_renderer_destroy_material(renderer_, l.material);
+  for (const auto& [name, file] : files_) {
+    for (const ModelLook& m : file.meshes)
+      if (m.mesh) lf_renderer_destroy_mesh(renderer_, m.mesh);
+    for (const int32_t t : file.textures) lf_renderer_destroy_texture(renderer_, t);
+  }
+  panes_.clear(), shining_.clear(), files_.clear();
   loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
   world_ = nullptr;
 }
@@ -189,14 +196,88 @@ void View::box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 ey
   i.mesh = cube_, i.emissive = emissive, i.roughness = 0.75f;
 }
 
-void View::dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into) const {
+/// Read once for as long as a world is shown. Null for what is not there: then
+/// it is drawn as it is solid.
+const View::ModelLook* View::model(const Guise& guise) {
+  if (guise.form != Guise::Form::Model || guise.model.empty()) return nullptr;
+  const auto [it, fresh] = files_.try_emplace(guise.model);
+  ModelFile& file = it->second;
+  if (fresh) {
+    std::string error;
+    char why[256]{};
+    if (const auto glb = readGlb(guise.model, error)) {
+      // A picture that is a colour here and numbers there is there twice.
+      std::map<std::pair<int, bool>, int32_t> known;
+      const auto picture = [&](int which, bool color) -> int32_t {
+        if (which < 0) return -1;
+        const auto [to, first] = known.try_emplace({which, color}, -1);
+        if (first) {
+          const auto& bytes = glb->images[size_t(which)];
+          to->second = lf_renderer_create_texture_encoded(renderer_, bytes.data(), bytes.size(), color, why, sizeof why);
+          if (to->second >= 0) file.textures.push_back(to->second);
+          else std::fprintf(stderr, "forge: a picture of %s: %s\n", guise.model.c_str(), why);
+        }
+        return to->second;
+      };
+      for (const Glb::Mesh& m : glb->meshes) {
+        std::vector<LFVertex> vertices;
+        for (size_t i = 0; i < m.at.size(); ++i) vertices.push_back({{m.at[i].x, m.at[i].y, m.at[i].z}, {m.facing[i].x, m.facing[i].y, m.facing[i].z}, {m.uv[i][0], m.uv[i][1]}});
+        const uint32_t made = lf_renderer_create_mesh(renderer_, vertices.data(), uint32_t(vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
+        file.meshes.push_back({made, picture(m.albedo, true), picture(m.bumps, false), picture(m.metal, false), picture(m.glow, true), m.bumpiness, m.unlit});
+      }
+    } else {
+      std::fprintf(stderr, "forge: %s\n", error.c_str());
+    }
+  }
+  return guise.mesh < file.meshes.size() && file.meshes[guise.mesh].mesh ? &file.meshes[guise.mesh] : nullptr;
+}
+
+/// 0 for what needs none.
+uint32_t View::materialOf(const Guise& guise) {
+  const ModelLook* m = model(guise);
+  if (!m || m->plain()) return 0;
+  const Surface& s = guise.surface;
+  LFMaterial is{};
+  is.color[0] = s.color.x, is.color[1] = s.color.y, is.color[2] = s.color.z, is.color[3] = s.opacity;
+  is.metallic = s.metallic, is.roughness = std::max(s.roughness, 0.04f), is.emissive = s.emissive, is.normal_strength = m->bumpiness, is.checker = s.checker;
+  is.shading_model = s.bends > 0 ? LF_SHADING_GLASS : m->unlit ? LF_SHADING_UNLIT : LF_SHADING_PBR;
+  is.ior = s.bends, is.thickness = s.thickness;
+  is.albedo_tex = m->albedo, is.normal_tex = m->bumps, is.mr_tex = m->metal, is.emissive_tex = m->glow;
+  char why[256]{};
+  return lf_renderer_create_material(renderer_, &is, why, sizeof why);
+}
+
+void View::dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into, uint32_t material) const {
   const Surface& s = guise.surface;
   box(pose, guise.form == Guise::Form::Sheet ? Vec3{guise.sides.x, 1, guise.sides.z} : guise.sides, s.color, s.emissive, eye, into);
   LFInstance& i = into.back();
-  const uint32_t meshes[] = {cube_, crate_, ball_, sheet_};
-  i.mesh = meshes[size_t(guise.form)];
-  i.color[3] = s.opacity, i.metallic = s.metallic, i.roughness = std::max(s.roughness, 0.04f), i.checker = s.checker;
+  if (guise.form == Guise::Form::Model) {
+    const auto file = files_.find(guise.model);
+    i.mesh = file != files_.end() && guise.mesh < file->second.meshes.size() ? file->second.meshes[guise.mesh].mesh : 0;
+  } else {
+    const uint32_t meshes[] = {cube_, crate_, ball_, sheet_};
+    i.mesh = meshes[size_t(guise.form)];
+  }
+  i.color[3] = s.opacity, i.metallic = s.metallic, i.roughness = std::max(s.roughness, 0.04f), i.checker = s.checker, i.material = material;
   if (s.bends > 0) i.glass = 1, i.ior = s.bends, i.thickness = s.thickness;
+}
+
+/// Triangles that somebody else has the file of.
+uint32_t View::shapeOf(const MeshSpec& from) {
+  std::vector<Vec3> facing(from.vertices.size());
+  for (size_t i = 0; i + 2 < from.indices.size(); i += 3) {
+    const uint32_t a = from.indices[i], b = from.indices[i + 1], c = from.indices[i + 2];
+    if (std::max({a, b, c}) >= from.vertices.size()) return 0;
+    const Vec3 n = cross(from.vertices[b] - from.vertices[a], from.vertices[c] - from.vertices[a]);
+    for (const uint32_t k : {a, b, c}) facing[k] = facing[k] + n;
+  }
+  std::vector<LFVertex> vertices;
+  for (size_t i = 0; i < facing.size(); ++i) {
+    const Vec3 p = from.vertices[i], n = length(facing[i]) > 0 ? normalized(facing[i]) : Vec3{0, 1, 0};
+    vertices.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {0, 0}});
+  }
+  char why[256]{};
+  return lf_renderer_create_mesh(renderer_, vertices.data(), uint32_t(vertices.size()), from.indices.data(), uint32_t(from.indices.size()), why, sizeof why);
 }
 
 void View::meet(EntityId id) {
@@ -228,10 +309,16 @@ void View::meet(EntityId id) {
       hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
     }
     const LooseState now = world_->loose(id).value_or(LooseState{});
-    loose_[id] = {(lo + hi) * 0.5f, hi - lo, now, now, 0, false, world_->guise(id)};
+    loose_[id] = {(lo + hi) * 0.5f, hi - lo, now, now, 0, false, world_->guise(id), 0};
+    LooseLook& look = loose_[id];
+    if (look.guise && look.guise->form == Guise::Form::Model) {
+      // Who has no file of it sees the box round it.
+      if (!model(*look.guise)) look.guise.reset();
+      else look.material = materialOf(*look.guise);
+    }
   } else if (std::get_if<ShipSpec>(&*thing)) {
     const LooseState now = world_->loose(id).value_or(LooseState{});
-    loose_[id] = {{}, {}, now, now, 0, true, {}};
+    loose_[id] = {{}, {}, now, now, 0, true, {}, 0};
   } else if (const auto* light = std::get_if<LightSpec>(&*thing)) {
     shining_[id] = {*light, on};
   } else if (const auto guise = world_->guise(id)) {
@@ -239,12 +326,23 @@ void View::meet(EntityId id) {
     const auto* box = std::get_if<BlocksSpec>(&*thing);
     if (!mesh && !box) return;
     const Pose& pose = mesh ? mesh->pose : box->pose;
-    if (guise->surface.opacity < 1 || guise->surface.bends > 0) {
-      panes_[id] = {pose, *guise, on};
+    const bool shape = guise->form == Guise::Form::Model && !model(*guise);
+    const uint32_t material = materialOf(*guise);
+    if (material || (!shape && (guise->surface.opacity < 1 || guise->surface.bends > 0))) {
+      panes_[id] = {pose, *guise, on, material};
       return;
     }
     std::vector<LFInstance> all;
     dressed(pose, *guise, pose.at, all);
+    if (shape) {
+      const uint32_t made = mesh ? shapeOf(*mesh) : 0;
+      if (!made) return;
+      merged_[id] = {made};
+      // As large as it is.
+      this->box(pose, {1, 1, 1}, guise->surface.color, guise->surface.emissive, pose.at, all);
+      std::ranges::copy(all.back().model, all.front().model);
+      all.pop_back(), all.front().mesh = made, all.front().glass = 0, all.front().color[3] = 1;
+    }
     put(pose, all);
   } else if (const auto* built = std::get_if<BlocksSpec>(&*thing)) {
     stand(built->pose, built->blocks, kConcrete);
@@ -280,6 +378,8 @@ void View::forget(EntityId id) {
     merged_.erase(it);
   }
   working_.erase(id);
+  if (const auto it = panes_.find(id); it != panes_.end()) lf_renderer_destroy_material(renderer_, it->second.material);
+  if (const auto it = loose_.find(id); it != loose_.end()) lf_renderer_destroy_material(renderer_, it->second.material);
   panes_.erase(id), shining_.erase(id);
   loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id);
   screens_->forget(id);
@@ -289,7 +389,7 @@ void View::apply(const Changes& changes) {
   tick_ = changes.tick;
   for (const EntityId id : changes.removed) forget(id);
   for (const EntityId id : changes.added)
-    if (!loose_.contains(id) && !people_.contains(id) && std::ranges::none_of(sides_, [id](const Side& s) { return s.standing.contains(id); })) meet(id);
+    if (!loose_.contains(id) && !people_.contains(id) && !panes_.contains(id) && std::ranges::none_of(sides_, [id](const Side& s) { return s.standing.contains(id); })) meet(id);
   const auto move = [this](auto& known, const auto& states) {
     for (const auto& [id, state] : states)
       if (const auto it = known.find(id); it != known.end()) it->second.before = it->second.now.on == state.on ? it->second.now : state, it->second.now = state, it->second.moved = tick_;
@@ -752,14 +852,14 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
       continue;
     }
     if (l.guise) {
-      dressed(p, *l.guise, eye, instances);
+      dressed(p, *l.guise, eye, instances, l.material);
       continue;
     }
     box({p.at + DVec3(p.turn.turn(l.middle)), p.turn}, l.size, kWood, 0, eye, instances);
     instances.back().mesh = crate_;
   }
   for (const auto& [id, pane] : panes_)
-    if (pane.on == on) dressed(pane.pose, pane.guise, eye, instances);
+    if (pane.on == on) dressed(pane.pose, pane.guise, eye, instances, pane.material);
   for (const auto& [id, who] : people_)
     if (id != shot.self && who.now.on == on) person(who, shot.between, eye, instances);
 

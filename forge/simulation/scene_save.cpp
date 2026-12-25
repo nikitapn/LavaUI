@@ -315,12 +315,13 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       const Item is = *item(id);
       const Vec3 scale = scaleOf(is);
       const Pose pose = inScene(is.on, is.pose);
-      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane", ""}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light"};
+      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane"}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light", "Model"};
       Json n;
       n["id"] = int64_t(++last), n["parent"] = int64_t(-1);
       n["name"] = !is.name.empty() ? is.name : called[size_t(is.is)];
       n["position"] = list(pose.at), n["rotation"] = list(pose.turn), n["scale"] = list(scale.x, scale.y, scale.z);
-      if (is.is != Item::Is::Light) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
+      if (is.is == Item::Is::Model) n["mesh"]["asset"]["path"] = fs::proximate(is.model, folder, failed).string(), n["mesh"]["asset"]["index"] = int64_t(is.mesh);
+      else if (is.is != Item::Is::Light) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
       wear(n, is);
       if (!under(n, "color")) n["color"] = list(0.8, 0.8, 0.8, 1.0);
       if (is.density > 0) n["loose"]["density"] = number(is.density);

@@ -365,7 +365,7 @@ void io(A& a, Surface& s) {
 template <class A>
 void io(A& a, Guise& l) {
   io(a, l.form), io(a, l.sides), io(a, l.surface);
-  needs(a, l.form <= Guise::Form::Sheet);
+  needs(a, l.form <= Guise::Form::Model);
 }
 template <class A>
 void io(A& a, LightSpec& s) {

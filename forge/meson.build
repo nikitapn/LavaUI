@@ -74,7 +74,7 @@ endif
 # EnTT is the simulation's own business: nobody else gets its headers.
 forge_simulation_lib = static_library(
   'forge_simulation',
-  'simulation/building.cpp', 'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/flying.cpp', 'simulation/ground.cpp', 'simulation/items.cpp', 'simulation/lakes.cpp', 'simulation/lay.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp', 'simulation/ships.cpp',
+  'simulation/building.cpp', 'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/flying.cpp', 'simulation/ground.cpp', 'simulation/glb.cpp', 'simulation/items.cpp', 'simulation/lakes.cpp', 'simulation/lay.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp', 'simulation/ships.cpp',
   'simulation/controller.cpp', 'simulation/players.cpp', 'simulation/programs.cpp', 'simulation/snap.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp', 'simulation/scene_save.cpp', 'simulation/screens.cpp',
   'simulation/simulation.cpp', 'simulation/water.cpp',
   cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include',
@@ -123,7 +123,7 @@ if libdrm_dep.found() and nprpc_peers
     override_options: ['optimization=2'],
   )
   forge_client_lib = static_library(
-    'forge_client', 'client/glb.cpp', 'client/ground_view.cpp', 'client/part_models.cpp', 'client/screen_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
+    'forge_client', 'client/ground_view.cpp', 'client/part_models.cpp', 'client/screen_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
                '-DFORGE_MODELS="' + (forge_root / 'Sources/LavaForgeEngine/Resources/Parts') + '"'],
     include_directories: include_directories('..', render_src / 'include'),
@@ -186,7 +186,7 @@ endif
 if forge_gtest_dep.found()
   # How parts look, without a GPU.
   test('forge_model_tests', executable(
-    'forge_model_tests', 'tests/test_models.cpp', 'client/glb.cpp', 'client/part_models.cpp',
+    'forge_model_tests', 'tests/test_models.cpp', 'simulation/glb.cpp', 'client/part_models.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
                '-DFORGE_MODELS="' + (forge_root / 'Sources/LavaForgeEngine/Resources/Parts') + '"',
                '-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"'],
