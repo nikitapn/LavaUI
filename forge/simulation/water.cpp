@@ -201,10 +201,14 @@ void Water::read() {
   report_.fastest = float(st.max_speed), report_.took = st.seconds;
 
   turbines_.clear();
-  std::vector<LFCmsTurbine> found(lf_cms_flood_turbines(flood_, nullptr, 0));
-  found.resize(std::min<size_t>(found.size(), lf_cms_flood_turbines(flood_, found.data(), uint32_t(found.size()))));
+  std::vector<LFCmsTurbine> found(lf_cms_flood_pipe_flows(flood_, nullptr, 0));
+  found.resize(std::min<size_t>(found.size(), lf_cms_flood_pipe_flows(flood_, found.data(), uint32_t(found.size()))));
   bool turning = false;
-  for (const LFCmsTurbine& t : found) turbines_[t.edge] = {t.flow, t.head}, turning |= t.flow > 0;
+  for (const LFCmsTurbine& t : found) turbines_[t.edge] = {t.flow, t.head}, turning |= std::abs(t.flow) > 1e-5f;
+  std::vector<LFCmsTank> tanks(lf_cms_flood_tanks(flood_, nullptr, 0));
+  tanks.resize(std::min<size_t>(tanks.size(), lf_cms_flood_tanks(flood_, tanks.data(), uint32_t(tanks.size()))));
+  tanks_.clear();
+  for (const LFCmsTank& t : tanks) tanks_[t.node] = t.capacity > 0 ? float(t.stored / t.capacity) : 0;
 
   const float* boxes = nullptr;
   const uint32_t n = lf_cms_flood_awake_boxes(flood_, &boxes);
@@ -341,6 +345,11 @@ bool Water::out() const { return out_ || !lf_cms_flood_wait(flood_, 0); }
 Water::Through Water::turbine(uint32_t edge) const {
   const auto it = turbines_.find(edge);
   return it == turbines_.end() ? Through{} : it->second;
+}
+
+float Water::tank(uint32_t node) const {
+  const auto it = tanks_.find(node);
+  return it == tanks_.end() ? 0 : it->second;
 }
 
 uint64_t Water::save(const std::string& file, const std::string& edits, std::string& error) const {

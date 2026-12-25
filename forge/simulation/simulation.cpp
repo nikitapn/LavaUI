@@ -121,8 +121,8 @@ EntityId Simulation::World::structure(Land& in, Structure built, EntityId as) {
   put(at, built.pose.at), put(turn, built.pose.turn);
   const entt::entity e = create(in);
   registry.emplace<Solid>(e, lf_physics_add(in.physics, mesh, at, turn), mesh);
+  in.boxesChanged |= std::ranges::any_of(built.blocks, &Structure::Block::stopsWater);
   registry.emplace<Structure>(e, std::move(built));
-  in.boxesChanged = true;
   return enrol(e, as);
 }
 
@@ -199,15 +199,6 @@ EntityId Simulation::World::turbine(Land& in, const TurbineSpec& spec, bool on, 
   return id;
 }
 
-template <class T>
-EntityId Simulation::World::machine(Land& in, const T& of, DVec3 at, bool on, EntityId as) {
-  const entt::entity e = create(in);
-  registry.emplace<T>(e, of);
-  registry.emplace<Machine>(e, at).state.on = on;
-  const EntityId id = enrol(e, as);
-  line(machines, e);
-  return id;
-}
 EntityId Simulation::World::lamp(Land& in, const LampSpec& spec, bool on, EntityId as) {
   return spec.volts > 0 && spec.watts > 0 ? machine(in, Lamp{spec}, spec.at, on, as) : EntityId{};
 }
@@ -252,10 +243,11 @@ bool Simulation::World::remove(EntityId id) {
     lf_physics_remove(in.physics, solid->body);
     lf_physics_mesh_destroy(solid->mesh);
   }
-  in.boxesChanged |= registry.any_of<SolidBox, Structure>(e);
+  in.boxesChanged |= registry.all_of<SolidBox>(e);
+  if (const Structure* built = registry.try_get<Structure>(e)) in.boxesChanged |= std::ranges::any_of(built->blocks, &Structure::Block::stopsWater);
   in.springsChanged |= registry.all_of<Spring>(e);
-  in.pipesChanged |= registry.all_of<Turbine>(e);
-  for (auto* list : {&players, &machines, &cables, &in.lapped}) std::erase(*list, e);
+  in.pipesChanged |= registry.any_of<Turbine, Plumbing>(e);
+  for (auto* list : {&players, &machines, &cables, &moving, &in.lapped}) std::erase(*list, e);
   registry.destroy(e);
   directory.remove(id);
   // One that came and went between two ticks was never there.
@@ -272,11 +264,13 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   for (auto& in : lands) takeWater(*in);
   // Here nothing is on its way: the last tick is over, and so is the water's
   // step.
-  if (!saves.empty() && tick % kWaterEvery == 0 && std::ranges::none_of(lands, [](const auto& in) { return in->water && in->water->out(); })) {
+  if (!saves.empty() && tick % kWaterEvery == 0 && std::ranges::none_of(lands, [](const auto& in) { return (in->water && in->water->out()) || (!in->emptied.empty() && !in->waterStopped); })) {
     for (const auto& folder : saves) next.saves.push_back(write(folder));
     saves.clear();
   }
   for (const Request& r : requests) answer(r);
+  if (!stale.empty()) putUp();
+  moveGates();
   if (tick % kPowerEvery == 0 && !machines.empty()) electrify();
   if (tick % kWaterEvery == 0) {
     for (auto& in : lands) in->eyes.clear();
@@ -374,7 +368,23 @@ EntityId Simulation::join(DVec3 at, Vec3 heading, WorldId on) { IN_LAND(player(*
 EntityId Simulation::addCable(EntityId a, EntityId b, float metres, int aSide, int bSide) {
   return world_->cable(a, b, metres, aSide, bSide);
 }
-bool Simulation::remove(EntityId id) { return world_->remove(id); }
+bool Simulation::remove(EntityId id) {
+  const entt::entity e = world_->directory.find(id);
+  // Of what is built a part is taken away, not a piece of the grid.
+  if (e != entt::null && world_->registry.all_of<Pieces>(e)) return false;
+  if (const PartRef part = partOf(id); part.construct) return world_->unbuild(part) == Outcome::Done;
+  return world_->remove(id);
+}
+
+bool Simulation::setParts(const std::filesystem::path& file, std::string& error) {
+  if (world_->parts) error = "what can be built is known already";
+  else world_->parts = readParts(file, error);
+  return error.empty();
+}
+Simulation::Made Simulation::build(const Build& how, WorldId on) { return world_->build(how, on); }
+Outcome Simulation::unbuild(PartRef part) { return world_->unbuild(part); }
+Outcome Simulation::tie(const Tie& how) { return world_->tie(how); }
+Outcome Simulation::set(const Set& how) { return world_->set(how.machine, how.open); }
 
 void Simulation::dig(DVec3 at, float radius, WorldId on) {
   if (Land* in = world_->land(on); in && in->ground && radius > 0) in->cuts.push_back({at, radius, false, on});
@@ -415,10 +425,14 @@ std::unique_ptr<Simulation> Simulation::open(const SceneSpec& spec, std::shared_
 }
 
 EntityId Simulation::part(PartRef part) const {
-  for (const entt::entity e : world_->machines)
-    if (world_->registry.get<Machine>(e).part == part && part != PartRef{}) return world_->id(e);
-  return {};
+  const Construct::Part* p = world_->find(part);
+  return p && p->machine != entt::null ? world_->id(p->machine) : EntityId{};
 }
+PartRef Simulation::partOf(EntityId machine) const {
+  const Machine* m = world_->find<Machine>(machine);
+  return m ? m->part : PartRef{};
+}
+const std::shared_ptr<const Parts>& Simulation::parts() const { return world_->parts; }
 
 Tick Simulation::tick() const { return world_->tick; }
 const Work& Simulation::work() const { return world_->work; }
@@ -517,9 +531,12 @@ std::optional<Thing> Simulation::thing(EntityId id) const {
   if (const auto* t = r.try_get<Pole>(e)) return t->spec;
   if (const auto* t = r.try_get<Transformer>(e)) return t->spec;
   if (const auto* t = r.try_get<Spring>(e)) return *t;
+  if (const auto* t = r.try_get<Pieces>(e)) return world_->pieces(*t);
+  if (const auto* t = r.try_get<Gate>(e)) return t->spec;
+  if (const auto* t = r.try_get<Plumbing>(e)) return t->spec;
   if (const auto* t = r.try_get<SolidMesh>(e)) return *t;
   if (const auto* t = r.try_get<Structure>(e)) return *t;
-  if (const auto* t = r.try_get<SolidBox>(e)) return BlocksSpec{t->pose, {{{}, Vec3(t->half), true}}, 0};
+  if (const auto* t = r.try_get<SolidBox>(e)) return BlocksSpec{t->pose, {{{}, Vec3(t->half), true}}};
   if (const auto* t = r.try_get<Cable>(e))
     return CableSpec{world_->id(t->a), world_->id(t->b), t->metres, t->aSide, t->bSide, t->from, t->to};
   return std::nullopt;

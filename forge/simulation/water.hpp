@@ -51,6 +51,9 @@ class Water {
   /// Only between steps.
   void setSprings(std::span<const LFCmsSpring> springs);
   void setPipes(const Pipes& pipes);
+  /// What is in a tank runs out where it stands: before the pipes are set
+  /// without it.
+  void empty(uint32_t tank) { lf_cms_flood_empty_tank(flood_, tank); }
   void setSolids(std::span<const LFCmsSolid> solids);
   void pour(DVec3 at, float radius);
   void disturbed();
@@ -101,6 +104,8 @@ class Water {
     float flow, head;
   };
   Through turbine(uint32_t edge) const;
+  /// How full a tank of the pipes is, 0 to 1.
+  float tank(uint32_t node) const;
   /// Boxes round what moves.
   std::span<const Ground::Box> awake() const { return awake_; }
   WaterReport report() const;
@@ -143,6 +148,7 @@ class Water {
   /// Rivers run through it: whether any does, and all as they will go on.
   bool live_ = false, steady_ = false;
   std::map<uint32_t, Through> turbines_;
+  std::map<uint32_t, float> tanks_;
   std::vector<Ground::Box> awake_;
   WaterReport report_;
   std::string lakesFailure_;

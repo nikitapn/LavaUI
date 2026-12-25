@@ -87,17 +87,36 @@ struct Saved {
   struct Built {
     TurbineSpec spec;
     bool on = true;
-    PartRef part;
   };
   struct Lit {
     LampSpec spec;
     bool on = true;
-    PartRef part;
+  };
+  /// A construct as it stands: its parts, the machines they are, and the pieces
+  /// of its grid.
+  struct Town {
+    uint32_t id = 0, next = 1;
+    std::string name;
+    WorldId on = 0;
+    Pose pose;
+    float cell = 0.25f;
+    struct One {
+      Piece is;
+      EntityId machine;
+      bool running = true;
+      float open = 0, set = 0, head = 0;
+      bool oneWay = false;
+    };
+    std::vector<One> parts;
+    struct Chunk {
+      Cell at;
+      EntityId id;
+    };
+    std::vector<Chunk> chunks;
   };
   template <class T>
   struct Standing {
     T spec;
-    PartRef part;
   };
   struct Tied {
     EntityId a, b;
@@ -124,6 +143,10 @@ struct Saved {
   std::optional<Sky> sky;
   std::vector<Place> worlds;
   Directory::Saved ids;
+  /// The list of what can be built, from the folder.
+  std::string parts;
+  uint32_t lastConstruct = 0;
+  std::vector<Town> constructs;
   std::vector<Of<SolidMesh>> meshes;
   std::vector<Of<SolidBox>> boxes;
   std::vector<Of<Structure>> structures;
@@ -249,8 +272,8 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   }
   const auto at = [this](entt::entity e) { return registry.get<On>(e).on; };
   for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, at(e), mesh});
-  for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine>).each()) out.boxes.push_back({id.id, at(e), box});
-  for (const auto [e, id, built] : registry.view<Id, Structure>().each()) out.structures.push_back({id.id, at(e), built});
+  for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine, Gate>).each()) out.boxes.push_back({id.id, at(e), box});
+  for (const auto [e, id, built] : registry.view<Id, Structure>(entt::exclude<Pieces>).each()) out.structures.push_back({id.id, at(e), built});
   for (const auto [e, id, l] : registry.view<Id, Loose>().each()) {
     Saved::LooseThing is{l.isShip ? std::vector<Vec3>{} : l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow};
     const Ship* ship = registry.try_get<Ship>(e);
@@ -274,10 +297,25 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   for (const auto [e, id, spring] : registry.view<Id, Spring>().each()) out.springs.push_back({id.id, at(e), spring});
   for (const entt::entity e : machines) {
     const Machine& m = registry.get<Machine>(e);
-    if (const Turbine* t = registry.try_get<Turbine>(e)) out.turbines.push_back({id(e), at(e), {t->spec, m.state.on, m.part}});
-    else if (const Pole* p = registry.try_get<Pole>(e)) out.poles.push_back({id(e), at(e), {p->spec, m.part}});
-    else if (const Transformer* f = registry.try_get<Transformer>(e)) out.transformers.push_back({id(e), at(e), {f->spec, m.part}});
-    else out.lamps.push_back({id(e), at(e), {registry.get<Lamp>(e).spec, m.state.on, m.part}});
+    if (m.part.construct) continue;  // it comes with that
+    if (const Turbine* t = registry.try_get<Turbine>(e)) out.turbines.push_back({id(e), at(e), {t->spec, m.state.on}});
+    else if (const Pole* p = registry.try_get<Pole>(e)) out.poles.push_back({id(e), at(e), {p->spec}});
+    else if (const Transformer* f = registry.try_get<Transformer>(e)) out.transformers.push_back({id(e), at(e), {f->spec}});
+    else out.lamps.push_back({id(e), at(e), {registry.get<Lamp>(e).spec, m.state.on}});
+  }
+  if (parts) out.parts = from(folder, parts->file);
+  out.lastConstruct = lastConstruct;
+  for (const auto& [number, c] : constructs) {
+    Saved::Town& to = out.constructs.emplace_back(Saved::Town{number, c.next, c.name, c.on, c.grid.pose, c.grid.cell, {}, {}});
+    for (const auto& [n, part] : c.parts) {
+      Saved::Town::One& one = to.parts.emplace_back(Saved::Town::One{part.piece, {}});
+      if (part.machine == entt::null) continue;
+      const MachineState& s = registry.get<Machine>(part.machine).state;
+      one.machine = id(part.machine), one.running = s.on, one.open = s.open, one.set = s.set;
+      if (const Plumbing* p = registry.try_get<Plumbing>(part.machine)) one.head = p->spec.head, one.oneWay = p->spec.oneWay;
+    }
+    for (const auto& [at, chunk] : c.chunks)
+      if (chunk.pieces != entt::null) to.chunks.push_back({at, id(chunk.pieces)});
   }
   for (const entt::entity e : cables) {
     const Cable& c = registry.get<Cable>(e);
@@ -361,14 +399,30 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   for (auto& s : in.meshes) good &= bool(solid(*lands[s.on], std::move(s.is), s.id));
   for (const auto& s : in.boxes) good &= bool(box(*lands[s.on], s.is, s.id));
   for (auto& s : in.structures) good &= bool(structure(*lands[s.on], std::move(s.is), s.id));
-  const auto name = [&](EntityId made, PartRef part) {
-    if (Machine* m = find<Machine>(made)) m->part = part;
-    good &= bool(made);
-  };
-  for (const auto& s : in.turbines) name(turbine(*lands[s.on], s.is.spec, s.is.on, s.id), s.is.part);
-  for (const auto& s : in.lamps) name(lamp(*lands[s.on], s.is.spec, s.is.on, s.id), s.is.part);
-  for (const auto& s : in.poles) name(pole(*lands[s.on], s.is.spec, s.id), s.is.part);
-  for (const auto& s : in.transformers) name(transformer(*lands[s.on], s.is.spec, s.id), s.is.part);
+  for (const auto& s : in.turbines) good &= bool(turbine(*lands[s.on], s.is.spec, s.is.on, s.id));
+  for (const auto& s : in.lamps) good &= bool(lamp(*lands[s.on], s.is.spec, s.is.on, s.id));
+  for (const auto& s : in.poles) good &= bool(pole(*lands[s.on], s.is.spec, s.id));
+  for (const auto& s : in.transformers) good &= bool(transformer(*lands[s.on], s.is.spec, s.id));
+  if (!in.parts.empty() && !(parts = readParts(to(folder, in.parts), error))) return error;
+  std::map<std::pair<uint32_t, Cell>, EntityId> chunks;
+  for (const Saved::Town& c : in.constructs) {
+    Construct* made = parts && c.on < lands.size() && c.cell > 0 ? construct(c.id, c.on, Grid{c.pose, c.cell}, c.name) : nullptr;
+    if (!made) return "world.json: a construct cannot be";
+    for (const auto& one : c.parts) {
+      const PartDef* def = parts->find(one.is.kind);
+      if (!def) return "world.json: there is no part \"" + one.is.kind + "\" any more in " + parts->file.string();
+      if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
+          !room(*made, *def, one.is) || made->parts.contains(one.is.part))
+        return "world.json: a part cannot stand where it does";
+      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay});
+      const entt::entity machine = made->parts.at(one.is.part).machine;
+      good &= (machine != entt::null) == bool(one.machine);
+    }
+    made->next = std::max(made->next, c.next);
+    for (const auto& chunk : c.chunks) chunks[{c.id, chunk.at}] = chunk.id;
+  }
+  lastConstruct = std::max(lastConstruct, in.lastConstruct);
+  putUp(&chunks);
   for (const auto& s : in.cables) {
     const std::pair ends{s.is.from, s.is.to};
     good &= bool(cable(s.is.a, s.is.b, s.is.metres, s.is.aSide, s.is.bSide, &ends, s.id));

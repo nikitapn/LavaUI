@@ -58,6 +58,7 @@ Host::Host(Simulation& world, Options options, std::vector<Person> known) : worl
       if (!ground->recipe.empty()) files_[i].recipe = contentOf(ground->recipe);
       if (!ground->planet.empty()) files_[i].planet = contentOf(ground->planet);
     }
+  if (world.parts()) parts_ = contentOf(world.parts()->file);
   for (const EntityId id : world.everything()) put(id);
 }
 
@@ -222,7 +223,7 @@ void Host::enter(Observer& o) {
 }
 
 Added::One Host::described(EntityId id) const {
-  Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), looseOf(id), playerOf(id), world_.machine(id), world_.ship(id)};
+  Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), looseOf(id), playerOf(id), world_.machine(id), world_.ship(id), world_.partOf(id)};
   return one;
 }
 
@@ -244,7 +245,7 @@ void Host::greet(Observer& o, const Hello& hello) {
   o.name = hello.name.substr(0, 64);
   o.greeted = true;
 
-  Welcome w{.tick = world_.tick(), .sky = world_.sky(), .worlds = {}};
+  Welcome w{.tick = world_.tick(), .sky = world_.sky(), .worlds = {}, .parts = parts_};
   Bytes parts;
   for (size_t i = 0; i < files_.size(); ++i) {
     const WorldId on = WorldId(i);
@@ -489,7 +490,7 @@ void Host::after(const Changes& changes) {
     nearby_.look(o, placeOf(o));
     meet(o);
     for (const Result& r : changes.results)
-      if (r.player == o.player && r.request > o.askedBefore) say(o, written(ToClient(Answer{r.request - o.askedBefore, r.outcome, r.tick})));
+      if (r.player == o.player && r.request > o.askedBefore) say(o, written(ToClient(Answer{r.request - o.askedBefore, r.outcome, r.tick, r.part})));
     if (water || changes.tick % 15 == 0) tellWater(o);
     tell(o);
   }

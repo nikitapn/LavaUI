@@ -54,6 +54,16 @@ Reach reachOf(const Thing& thing, std::optional<DVec3> at) {
     for (const auto& b : t->blocks) over(DVec3(b.middle - b.half)), over(DVec3(b.middle + b.half));
     return t->blocks.empty() ? Reach{t->pose.at, 0} : round(lo, hi, t->pose);
   }
+  if (const auto* t = std::get_if<PiecesSpec>(&thing)) {
+    // As far as the largest part reaches from where it begins.
+    constexpr double kPart = 5;
+    for (const Piece& p : t->pieces) over(DVec3(t->grid.middle(p.cell)));
+    if (t->pieces.empty()) return {t->grid.pose.at, 0};
+    const DVec3 slack{kPart, kPart, kPart};
+    return round(lo - slack, hi + slack, t->grid.pose);
+  }
+  if (const auto* t = std::get_if<GateSpec>(&thing)) return {t->pose.at, kTold};
+  if (const auto* t = std::get_if<PlumbingSpec>(&thing)) return {t->at, kTold};
   if (const auto* t = std::get_if<TurbineSpec>(&thing)) return {t->pose.at, kTold};
   if (const auto* t = std::get_if<LampSpec>(&thing)) return {t->at, kTold};
   if (const auto* t = std::get_if<PoleSpec>(&thing)) return {t->at, kTold};

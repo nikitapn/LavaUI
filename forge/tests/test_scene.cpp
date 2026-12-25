@@ -52,8 +52,7 @@ TEST_F(Scene, PartsStandWhereTheEditorHasThem) {
         {"id": 3, "partId": "pipe.tank.small", "cell": [40, 0, 0], "rot": 0},
         {"id": 4, "partId": "no.such", "cell": [60, 0, 0], "rot": 0}]}]})"))
       << error;
-  EXPECT_EQ(skipped, (std::vector<std::string>{"meshes that are no boxes", "pipes, pumps and tanks: they stand there, and run dry",
-                                               "unknown parts \"no.such\""}));
+  EXPECT_EQ(skipped, (std::vector<std::string>{"meshes that are no boxes", "unknown parts \"no.such\""}));
   // On the wall, two metres high, from x = 10 to 12.
   const EntityId on = sim->join({11, 2.5, 0.5}), beside = sim->join({9, 0.5, 0.5});
   run(120);

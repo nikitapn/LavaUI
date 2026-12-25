@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <numbers>
+#include <map>
 #include <glaze/glaze.hpp>
 #include <span>
 #include <stdexcept>
@@ -26,6 +27,11 @@ struct AgentAsk {
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
+  std::optional<std::vector<int>> cell;
+  std::optional<uint32_t> construct, rot, material;
+  std::optional<std::string> part, to;
+  std::optional<int> side, to_side;
+  std::optional<float> open;
   std::optional<double> day_minutes, tilt_degrees, speed, hour;
 };
 
@@ -41,6 +47,11 @@ struct AgentPlayer {
   bool helm = false;
   std::optional<double> water_over_feet;
 };
+struct AgentPiece {
+  std::string part, kind;
+  std::array<int, 3> cell{};
+  int rot = 0;
+};
 struct AgentThing {
   std::string id, kind;
   uint32_t world = 0;
@@ -51,6 +62,10 @@ struct AgentThing {
   std::optional<float> flow, head, level, watts;
   /// Of a ship; what is in one that flies says in which.
   std::optional<bool> engines, landing;
+  /// Of a gate or a valve: how far it is open.
+  std::optional<float> open;
+  /// Of a piece of a construct: what is in it.
+  std::optional<std::vector<AgentPiece>> pieces;
   std::optional<float> height, speed;
   std::optional<std::string> pilot, aboard;
 };
@@ -88,7 +103,8 @@ struct AgentSky {
 };
 struct AgentReply {
   bool ok = true;
-  std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64;
+  std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64, part;
+  std::optional<std::vector<std::string>> kinds;
   std::optional<uint64_t> tick;
   std::optional<bool> paused, opening, settled;
   std::optional<std::vector<std::string>> skipped;
@@ -114,6 +130,12 @@ EntityId idOf(const std::string& text) {
   EntityId id;
   if (std::sscanf(text.c_str(), "%u:%u", &id.index, &id.generation) != 2 || !id) throw std::runtime_error("\"" + text + "\" is no id");
   return id;
+}
+std::string name(PartRef part) { return part.construct ? std::to_string(part.construct) + ":" + std::to_string(part.part) : ""; }
+PartRef partOf(const std::string& text) {
+  PartRef part;
+  if (std::sscanf(text.c_str(), "%u:%u", &part.construct, &part.part) != 2) throw std::runtime_error("\"" + text + "\" is no part");
+  return part;
 }
 Point point(DVec3 v) { return {v.x, v.y, v.z}; }
 DVec3 place(std::span<const double> p) {
@@ -142,6 +164,10 @@ const char* said(Outcome o) {
     case Outcome::HandsEmpty: return "hands empty";
     case Outcome::Aloft: return "not in a ship that flies";
     case Outcome::NotAtHelm: return "not at the helm";
+    case Outcome::NoRoom: return "something is built there";
+    case Outcome::InTheWay: return "somebody stands there";
+    case Outcome::WrongVolts: return "that needs a transformer between";
+    case Outcome::CableTooLong: return "too long for a cable";
   }
   return "";
 }
@@ -212,10 +238,19 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
     is("blocks", b->pose.at);
   } else if (const auto* c = std::get_if<CableSpec>(&*thing)) {
     is("cable", (c->from + c->to) * 0.5);
+  } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
+    is("gate", g->pose.at);
+  } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
+    is(p->is == PlumbingSpec::Is::Pump ? "pump" : p->is == PlumbingSpec::Is::Valve ? "valve" : "tank", p->at);
+  } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
+    is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));
+    out.pieces.emplace();
+    for (const Piece& one : p->pieces) out.pieces->push_back({name(PartRef{p->construct, one.part}), one.kind, one.cell, one.rot});
   } else {
     return std::nullopt;
   }
-  if (const auto m = world.machine(id)) out.on = m->on, out.flow = m->flow, out.head = m->head, out.level = m->level, out.watts = m->watts;
+  if (const auto m = world.machine(id)) out.on = m->on, out.flow = m->flow, out.head = m->head, out.level = m->level, out.watts = m->watts, out.open = m->open;
+  if (const PartRef part = world.partOf(id); part.construct) out.part = name(part);
   return out;
 }
 
@@ -251,6 +286,33 @@ void Agent::handle(const std::string& line, Answer answer) {
     const uint32_t which = ask.world.value_or(engine_.camera().on);
     if (which >= shown().worlds()) throw std::runtime_error("there is no world " + std::to_string(which));
     return WorldId(which);
+  };
+  // On the grid of a construct, or the first of one at a place, up from the ground.
+  const auto building = [&]() -> Build {
+    Build b{.construct = ask.construct.value_or(0), .kind = need(ask.kind, "kind"), .rot = uint8_t(ask.rot.value_or(0)), .material = uint8_t(ask.material.value_or(0))};
+    if (ask.rot.value_or(0) >= uint32_t(Turned::kWays)) throw std::runtime_error("there are 24 ways to turn a part");
+    if (ask.cell) {
+      if (ask.cell->size() != 3) throw std::runtime_error("a cell has three numbers");
+      std::ranges::copy(*ask.cell, b.cell.begin());
+    }
+    if (!b.construct) {
+      b.pose.at = place(need(ask.at, "at"));
+      const WorldId in = on();
+      const Vec3 up = shown().settings(in).planetRadius > 0 ? Vec3(normalized(b.pose.at)) : Vec3{0, 1, 0};
+      const Vec3 way = ask.heading ? Vec3(place(*ask.heading)) : std::abs(up.y) < 0.99f ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
+      const Vec3 side = cross(up, way);
+      if (!(length(side) > 1e-3f)) throw std::runtime_error("a heading goes along the ground");
+      b.pose.turn = fromAxes(normalized(side), up, cross(normalized(side), up));
+    }
+    return b;
+  };
+  const auto tying = [&]() -> Tie {
+    const auto machine = [&](const std::optional<std::string>& part, const char* what) {
+      const EntityId id = shown().part(partOf(need(part, what)));
+      if (!id) throw std::runtime_error("\"" + *part + "\" is no machine");
+      return id;
+    };
+    return {machine(ask.part, "part"), machine(ask.to, "to"), ask.side.value_or(0), ask.to_side.value_or(0), ask.on.value_or(true)};
   };
   const auto later = [answer](const std::string& error) {
     AgentReply out;
@@ -368,15 +430,36 @@ void Agent::handle(const std::string& line, Answer answer) {
                             : what == "helm"   ? Action(Helm{thing()})
                             : what == "leave_helm" ? Action(LeaveHelm{})
                             : what == "land"   ? Action(SetDown{ask.on.value_or(true)})
-                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm or land");
+                            : what == "set"    ? Action(Set{thing(), need(ask.open, "open")})
+                            : what == "build"  ? Action(building())
+                            : what == "unbuild" ? Action(Unbuild{partOf(need(ask.part, "part"))})
+                            : what == "tie"    ? Action(tying())
+                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild or tie");
       engine_.ask(idOf(need(ask.player, "player")), action, [answer](const Result& r) {
         AgentReply out;
         out.ok = r.outcome == Outcome::Done, out.outcome = said(r.outcome), out.tick = r.tick;
         if (!out.ok) out.error = said(r.outcome);
+        if (r.part.construct) out.part = name(r.part);
         answer(text(out));
       });
       if (engine_.paused()) engine_.tick(1);
       return;
+
+    } else if (cmd == "build" || cmd == "unbuild" || cmd == "tie" || cmd == "set") {
+      // By nobody in particular, from wherever: for who owns the world.
+      Simulation& w = world();
+      Simulation::Made made;
+      if (cmd == "build") made = w.build(building(), on());
+      else if (cmd == "unbuild") made.outcome = w.unbuild(partOf(need(ask.part, "part")));
+      else if (cmd == "tie") made.outcome = w.tie(tying());
+      else made.outcome = w.set({idOf(need(ask.thing, "thing")), need(ask.open, "open")});
+      if (made.outcome != Outcome::Done) throw std::runtime_error(said(made.outcome));
+      if (made.part.construct) reply.part = name(made.part);
+      if (const EntityId machine = w.part(made.part)) reply.thing = name(machine);
+    } else if (cmd == "parts") {
+      reply.kinds.emplace();
+      if (const auto& all = shown().parts())
+        for (const auto& [id, def] : all->all) reply.kinds->push_back(id);
 
     } else if (cmd == "dig" || cmd == "fill" || cmd == "pour") {
       const DVec3 at = place(need(ask.at, "at"));

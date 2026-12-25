@@ -37,6 +37,19 @@ uint32_t makeCube(LFRenderer* renderer, std::string& error) {
   return mesh;
 }
 
+/// Until parts have their models.
+Vec3 colorOf(const Piece& piece, const Parts& parts) {
+  const PartDef* def = parts.find(piece.kind);
+  if (!def) return kConcrete;
+  if (std::holds_alternative<PartDef::Tank>(def->plumbing)) return {0.35f, 0.5f, 0.62f};
+  if (std::holds_alternative<PartDef::Pump>(def->plumbing)) return {0.2f, 0.42f, 0.68f};
+  if (std::holds_alternative<PartDef::Valve>(def->plumbing)) return {0.75f, 0.22f, 0.16f};
+  if (def->plumbing.index()) return {0.55f, 0.6f, 0.64f};
+  if (!def->stopsWater) return kSteel;
+  constexpr std::array<Vec3, 4> kMaterials{kConcrete, Vec3{0.68f, 0.25f, 0.19f}, Vec3{0.36f, 0.37f, 0.39f}, Vec3{0.44f, 0.48f, 0.53f}};
+  return piece.material < kMaterials.size() ? kMaterials[piece.material] : kConcrete;
+}
+
 void put(float (&to)[3], DVec3 v) { to[0] = float(v.x), to[1] = float(v.y), to[2] = float(v.z); }
 DVec3 between(DVec3 a, DVec3 b, float t) { return a + (b - a) * double(t); }
 Quat between(Quat a, Quat b, float t) {
@@ -140,11 +153,17 @@ void View::meet(EntityId id) {
   const auto thing = world_->thing(id);
   if (!thing) return;
   const WorldId on = world_->on(id);
-  const auto stand = [&](const Pose& pose, const std::vector<BlocksSpec::Block>& blocks, Vec3 color) {
-    std::vector<LFInstance> all;
+  const auto lay = [&](const Pose& pose, std::span<const BlocksSpec::Block> blocks, Vec3 color, std::vector<LFInstance>& all) {
     for (const auto& b : blocks) box({pose.at + DVec3(pose.turn.turn(b.middle)), pose.turn}, b.half * 2.0f, color, 0, pose.at, all);
+  };
+  const auto put = [&](const Pose& pose, const std::vector<LFInstance>& all) {
     const double origin[3] = {pose.at.x + kApart * on, pose.at.y, pose.at.z};
     if (!all.empty()) sides_[on].standing[id] = lf_renderer_add_group(renderer_, origin, all.data(), uint32_t(all.size()));
+  };
+  const auto stand = [&](const Pose& pose, const std::vector<BlocksSpec::Block>& blocks, Vec3 color) {
+    std::vector<LFInstance> all;
+    lay(pose, blocks, color, all);
+    put(pose, all);
   };
   if (std::get_if<PersonSpec>(&*thing)) {
     const PlayerState now = world_->player(id).value_or(PlayerState{});
@@ -163,6 +182,12 @@ void View::meet(EntityId id) {
     loose_[id] = {{}, {}, now, now, 0, true};
   } else if (const auto* built = std::get_if<BlocksSpec>(&*thing)) {
     stand(built->pose, built->blocks, kConcrete);
+  } else if (const auto* pieces = std::get_if<PiecesSpec>(&*thing); pieces && world_->parts()) {
+    std::vector<LFInstance> all;
+    for (const Piece& p : pieces->pieces) lay(pieces->grid.pose, blocksOf({0, pieces->grid, {p}}, *world_->parts()), colorOf(p, *world_->parts()), all);
+    put(pieces->grid.pose, all);
+  } else if (const auto* gate = std::get_if<GateSpec>(&*thing)) {
+    gates_[id] = {*gate, on, world_->machine(id).value_or(MachineState{}).open};
   } else if (const auto* t = std::get_if<TurbineSpec>(&*thing)) {
     // Its wall, open where the water goes through.
     const float half = t->bore / 2, wide = t->size.x / 2, deep = t->size.z / 2, low = -1, high = t->size.y - 1;
@@ -185,7 +210,7 @@ void View::forget(EntityId id) {
       lf_renderer_remove_group(renderer_, it->second);
       s.standing.erase(it);
     }
-  loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id);
+  loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id);
 }
 
 void View::apply(const Changes& changes) {
@@ -199,8 +224,10 @@ void View::apply(const Changes& changes) {
   };
   move(loose_, changes.loose);
   move(people_, changes.players);
-  for (const auto& [id, state] : changes.machines)
+  for (const auto& [id, state] : changes.machines) {
+    if (const auto gate = gates_.find(id); gate != gates_.end()) gate->second.open = state.open;
     if (const auto it = lamps_.find(id); it != lamps_.end()) it->second.level = state.level, it->second.lit = state.on;
+  }
   for (const Cut& cut : changes.cuts)
     if (sides_[cut.on].ground) sides_[cut.on].ground->cut(cut);
 }
@@ -499,6 +526,8 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     if (id != shot.self && who.now.on == on) person(who, shot.between, eye, instances);
 
   std::vector<std::pair<double, const LampLook*>> lit;
+  for (const auto& [id, gate] : gates_)
+    if (gate.on == on) box(panelAt(gate.spec, gate.open), gate.spec.half * 2.0f, {0.62f, 0.3f, 0.13f}, 0, eye, instances);
   for (const auto& [id, lamp] : lamps_) {
     if (!lamp.glows || lamp.on != on) continue;
     const float glow = lamp.lit ? std::clamp(lamp.level, 0.0f, 1.0f) : 0;

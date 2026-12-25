@@ -6,7 +6,6 @@
 #include <glaze/glaze.hpp>
 #include <sstream>
 
-#include "parts.hpp"
 #include "world.hpp"
 
 namespace forge {
@@ -52,7 +51,9 @@ struct Node {
 };
 struct PartState {
   std::optional<bool> enabled;
-  std::optional<float> openFraction;
+  std::optional<float> openFraction, headMeters;
+  std::optional<bool> checkValve;
+  std::optional<uint8_t> material;
   std::optional<std::string> program;
   std::optional<glz::raw_json> hmiLayout;
 };
@@ -118,29 +119,6 @@ Place placeOf(const scenefile::Node& node, const std::map<int32_t, const scenefi
   return {{up.pose.at + DVec3(up.pose.turn.turn({at.x * up.scale.x, at.y * up.scale.y, at.z * up.scale.z})), up.pose.turn * own.pose.turn},
           {up.scale.x * own.scale.x, up.scale.y * own.scale.y, up.scale.z * own.scale.z}};
 }
-
-/// A construct's grid, in the world.
-struct Grid {
-  Pose pose;
-  float cell;
-
-  Vec3 middle(const Cell& c) const { return Vec3{float(c[0]) + 0.5f, float(c[1]) + 0.5f, float(c[2]) + 0.5f} * cell; }
-  /// `p` in metres from where the part's model has its origin.
-  DVec3 point(const scenefile::Placed& part, const PartDef& def, Vec3 p) const {
-    const Vec3 own = Turned::at(part.rot).turn().turn(def.origin() * cell + p);
-    return pose.at + DVec3(pose.turn.turn(middle(part.cell) + own));
-  }
-  /// Boxes stay along the grid's axes, however a part is turned.
-  Structure::Block block(const scenefile::Placed& part, const CellBox& box, bool stopsWater, float up = 0) const {
-    const Turned& turned = Turned::at(part.rot);
-    const Cell a = turned(box.lo), b = turned(box.hi);
-    Cell lo, hi;
-    for (size_t i = 0; i < 3; ++i) lo[i] = part.cell[i] + std::min(a[i], b[i]), hi[i] = part.cell[i] + std::max(a[i], b[i]);
-    const Vec3 half = (middle(hi) - middle(lo)) * 0.5f + Vec3{cell, cell, cell} * 0.5f;
-    const Vec3 rise{float(turned.axes[1][0]), float(turned.axes[1][1]), float(turned.axes[1][2])};
-    return {(middle(lo) + middle(hi)) * 0.5f + rise * (up * cell), half, stopsWater};
-  }
-};
 
 }  // namespace
 
@@ -258,22 +236,16 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       box.pose.turn = at.pose.turn;
       if (!loose(in(host), box)) left("loose things of no size");
     } else {
-      Structure one{at.pose, {{{}, at.scale * (side / 2), false}}, 0};
+      Structure one{at.pose, {{{}, at.scale * (side / 2), false}}};
       if (!structure(in(host), std::move(one))) left("boxes of no size");
     }
   }
 
   // MARK: Parts
-  Parts parts;
-  if (!scene.constructs.empty()) {
+  if (!spec.parts.empty() || !scene.constructs.empty()) {
     parts = readParts(spec.parts, error);
-    if (!error.empty()) return error;
+    if (!parts) return error;
   }
-  struct Tie {
-    EntityId machine;
-    std::vector<DVec3> sides;
-  };
-  std::map<PartRef, Tie> ties;
   for (const auto& c : scene.constructs) {
     Pose pose{{c.origin[0], c.origin[1], c.origin[2]},
               normalized(Quat{c.orientation[0], c.orientation[1], c.orientation[2], c.orientation[3]})};
@@ -285,68 +257,35 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       continue;
     }
     if (!host) host = landOf(nullptr, pose.at), pose = within(host, pose);
-    Land& land = in(host);
-    const Grid grid{pose, c.cellSize};
     if (!(c.cellSize > 0)) return "the construct \"" + c.name + "\" has cells of no size";
-    Structure walls{grid.pose, {}, c.id};
+    Construct* made = construct(c.id, in(host).id, Grid{pose, c.cellSize}, c.name);
+    if (!made) return "the construct \"" + c.name + "\" has a number that is no good, " + std::to_string(c.id);
     for (const auto& p : c.parts) {
-      const auto known = parts.find(p.partId);
-      if (known == parts.end() || p.rot < 0 || p.rot >= 24) {
+      const PartDef* def = parts->find(p.partId);
+      if (!def || p.rot < 0 || p.rot >= Turned::kWays || std::ranges::any_of(p.cell, [](int v) { return std::abs(v) > kGridEnd; })) {
         left("unknown parts \"" + p.partId + "\"");
         continue;
       }
-      const PartDef& def = known->second;
+      if (p.id == 0 || p.id > 0xffff || made->parts.contains(p.id)) return "the construct \"" + c.name + "\" has two parts of one number";
       const scenefile::PartState state = p.state.value_or(scenefile::PartState{});
-      if (def.plumbed) left("pipes, pumps and tanks: they stand there, and run dry");
       if (state.program) left("programs of controllers");
       if (state.hmiLayout) left("touchscreens");
-
-      const PartRef ref{c.id, p.id};
-      const Quat turn = grid.pose.turn * Turned::at(p.rot).turn();
-      const bool on = state.enabled.value_or(true);
-      EntityId machine;
-      size_t first = 0;
-      if (def.turbine) {
-        const CellBox& wall = def.solids[0];
-        TurbineSpec t;
-        t.pose = {grid.point(p, def, {}), turn};
-        t.size = Vec3{float(wall.hi[0] - wall.lo[0] + 1), float(wall.hi[1] - wall.lo[1] + 1), float(wall.hi[2] - wall.lo[2] + 1)} * grid.cell;
-        t.bore = def.turbine->bore, t.height = def.turbine->height, t.volts = def.turbine->volts;
-        t.maxWatts = def.turbine->maxWatts, t.efficiency = def.turbine->efficiency;
-        machine = turbine(land, t, on);
-        first = 1;  // that one is its own
-      } else if (def.load) {
-        machine = lamp(land, {grid.point(p, def, {}), def.load->volts, def.load->watts}, on);
-      } else if (def.transformer) {
-        const auto& t = *def.transformer;
-        machine = transformer(land, {grid.point(p, def, {}), t.low, t.high, t.ohms, t.ironWatts});
-      } else if (def.pole) {
-        machine = pole(land, {grid.point(p, def, {})});
-      }
-      if (machine) {
-        find<Machine>(machine)->part = ref;
-        Tie& tie = ties[ref] = {machine, {}};
-        for (const auto& wires : def.terminals)
-          tie.sides.push_back(wires.empty() ? find<Machine>(machine)->at : grid.point(p, def, wires[wires.size() / 2]));
-      }
-      for (size_t i = first; i < def.solids.size(); ++i) walls.blocks.push_back(grid.block(p, def.solids[i], def.stopsWater));
-      if (def.panel) {
-        const float open = std::clamp(state.openFraction.value_or(0), 0.0f, 1.0f);
-        walls.blocks.push_back(grid.block(p, def.panel->cells, def.stopsWater, open * float(def.panel->travel)));
-        left("gates: they stay as they are");
-      }
+      stand(*made, {p.id, p.partId, p.cell, uint8_t(p.rot), state.material.value_or(0)}, *def,
+            {{}, state.enabled.value_or(true), state.openFraction, state.openFraction, state.headMeters, state.checkValve});
     }
-    if (!walls.blocks.empty() && !structure(land, std::move(walls))) return "the construct \"" + c.name + "\" could not be made solid";
+    // One emptied by the editor is still there in the file.
+    if (made->parts.empty()) constructs.erase(c.id);
   }
+  putUp();
   for (const auto& c : scene.cables) {
-    const auto a = ties.find(c.a), b = ties.find(c.b);
-    if (a == ties.end() || b == ties.end() || c.aSide < 0 || c.bSide < 0 || size_t(c.aSide) >= a->second.sides.size() ||
-        size_t(c.bSide) >= b->second.sides.size()) {
-      left("cables that end nowhere");
-      continue;
-    }
-    const std::pair ends{a->second.sides[size_t(c.aSide)], b->second.sides[size_t(c.bSide)]};
-    if (!cable(a->second.machine, b->second.machine, float(std::max(length(ends.first - ends.second), 0.01)), c.aSide, c.bSide, &ends))
+    const auto end = [this](PartRef ref, int side) -> const DVec3* {
+      const Construct::Part* part = find(ref);
+      const Machine* m = part && part->machine != entt::null ? &registry.get<Machine>(part->machine) : nullptr;
+      return m && side >= 0 && size_t(side) < m->ends.size() ? &m->ends[size_t(side)] : nullptr;
+    };
+    const DVec3 *a = end(c.a, c.aSide), *b = end(c.b, c.bSide);
+    const std::pair ends{a ? *a : DVec3{}, b ? *b : DVec3{}};
+    if (!a || !b || !cable(id(find(c.a)->machine), id(find(c.b)->machine), float(std::max(length(ends.first - ends.second), 0.01)), c.aSide, c.bSide, &ends))
       left("cables that end nowhere");
   }
 

@@ -1,0 +1,315 @@
+// What is built and taken down while the world goes on, and what it does.
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <set>
+
+#include "forge/simulation.hpp"
+
+namespace forge {
+namespace {
+
+const std::filesystem::path kExamples = FORGE_EXAMPLES, kParts = FORGE_PARTS;
+
+struct Site : testing::Test {
+  std::unique_ptr<Simulation> sim = std::make_unique<Simulation>();
+  std::filesystem::path folder = std::filesystem::temp_directory_path() / ("forge-built-" + std::to_string(getpid()));
+  std::string error;
+  uint32_t asked = 0;
+
+  void SetUp() override {
+    ASSERT_TRUE(sim->setParts(kParts, error)) << error;
+    ASSERT_TRUE(sim->setGround({.recipe = kExamples / "ForgeWater/Flat.procedural", .planet = {}}, error)) << error;
+  }
+  void TearDown() override { std::filesystem::remove_all(folder); }
+  void run(int ticks) {
+    for (int i = 0; i < ticks; ++i) sim->step();
+  }
+  Simulation::Made put(const std::string& kind, Cell cell, uint32_t construct = 0, uint8_t rot = 0) {
+    return sim->build({.construct = construct, .kind = kind, .cell = cell, .rot = rot});
+  }
+  EntityId machine(PartRef part) { return sim->part(part); }
+  Result ask(EntityId who, const Action& action) {
+    const Request r{who, ++asked, action};
+    return sim->step({&r, 1}).results.at(0);
+  }
+  /// Everything that stands there, in the order of its numbers.
+  std::vector<Piece> built() const {
+    std::vector<Piece> all;
+    for (const EntityId id : sim->everything())
+      if (const auto thing = sim->thing(id))
+        if (const auto* p = std::get_if<PiecesSpec>(&*thing)) all.insert(all.end(), p->pieces.begin(), p->pieces.end());
+    std::ranges::sort(all, {}, &Piece::part);
+    return all;
+  }
+  void again() {
+    sim->save(folder / "world");
+    std::string answer = "none";
+    for (int i = 0; i < 100 && answer == "none"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    ASSERT_EQ(answer, "");
+    sim = Simulation::load(folder / "world", nullptr, error);
+    ASSERT_TRUE(sim) << error;
+  }
+};
+
+TEST_F(Site, TwoPartsAreNeverInOnePlace) {
+  const auto wall = put("struct.cement.1", {0, 0, 0});
+  ASSERT_EQ(wall.outcome, Outcome::Done);
+  const uint32_t c = wall.part.construct;
+  EXPECT_EQ(put("struct.cement.1", {3, 0, 0}, c).outcome, Outcome::NoRoom);
+  EXPECT_EQ(put("struct.cement.1", {4, 0, 0}, c).outcome, Outcome::Done);
+  EXPECT_EQ(put("struct.cement.1", {-4, 0, 0}, c).outcome, Outcome::Done);
+  // Across the seam between two pieces of the grid, and from the other side of it.
+  EXPECT_EQ(put("struct.cement.4", {30, 0, 0}, c).outcome, Outcome::Done);
+  EXPECT_EQ(put("struct.cement.1", {44, 4, 0}, c).outcome, Outcome::NoRoom);
+  EXPECT_EQ(put("struct.cement.1", {46, 4, 0}, c).outcome, Outcome::Done);
+  // A pylon narrows, and one can build in between its legs.
+  EXPECT_EQ(put("power.pylon", {100, 0, 0}, c).outcome, Outcome::Done);
+  EXPECT_EQ(put("struct.cement.1", {103, 0, 3}, c).outcome, Outcome::Done);
+  EXPECT_EQ(put("struct.cement.1", {98, 0, 3}, c).outcome, Outcome::NoRoom);
+  EXPECT_EQ(put("no.such", {200, 0, 0}, c).outcome, Outcome::NoSuchThing);
+  EXPECT_EQ(put("struct.cement.1", {200, 0, 0}, 99).outcome, Outcome::NoSuchThing);
+  EXPECT_EQ(put("struct.cement.1", {2000000000, 0, 0}, c).outcome, Outcome::TooFar);
+  run(1);
+  EXPECT_EQ(built().size(), 7u);
+
+  // Taken away there is room again, and it is another part.
+  EXPECT_EQ(sim->unbuild(wall.part), Outcome::Done);
+  EXPECT_EQ(sim->unbuild(wall.part), Outcome::NoSuchThing);
+  const auto next = put("struct.cement.1", {0, 0, 0}, c);
+  EXPECT_EQ(next.outcome, Outcome::Done);
+  EXPECT_NE(next.part, wall.part);
+}
+
+TEST_F(Site, OneWallMakesNoTownAgain) {
+  uint32_t c = 0;
+  for (int x = 0; x < 30; ++x)
+    for (int z = 0; z < 30; ++z) c = put("struct.cement.1", {8 * x, 0, 8 * z}, c).part.construct;
+  sim->step();
+  EXPECT_EQ(built().size(), 900u);
+  EXPECT_GT(sim->work().piecesMade, 50u);
+  const size_t things = sim->everything().size();
+  const auto one = put("struct.cement.1", {8, 4, 8}, c);
+  const Changes& changes = sim->step();
+  EXPECT_EQ(sim->work().piecesMade, 1u);
+  EXPECT_EQ(changes.added.size(), 1u);
+  EXPECT_EQ(changes.removed.size(), 1u);
+  EXPECT_EQ(sim->everything().size(), things);
+  sim->step();
+  EXPECT_EQ(sim->work().piecesMade, 0u);
+  sim->unbuild(one.part), sim->step();
+  EXPECT_EQ(sim->work().piecesMade, 1u);
+}
+
+TEST_F(Site, WhatLiesOnAWallFallsWithIt) {
+  const auto wall = put("struct.cement.1", {0, 0, 0});
+  const EntityId crate = sim->addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, {0.5, 1.31, 0.5}));
+  run(200);
+  ASSERT_TRUE(sim->loose(crate)->asleep);
+  EXPECT_NEAR(sim->loose(crate)->pose.at.y, 1.3, 0.02);
+  sim->unbuild(wall.part);
+  run(120);
+  EXPECT_NEAR(sim->loose(crate)->pose.at.y, 0.3, 0.02);
+}
+
+TEST_F(Site, SomebodyBuildsWithTheirOwnHands) {
+  const EntityId me = sim->join({0, 0.1, 0}, {0, 0, 1});
+  run(30);
+  const Build first{.construct = 0, .pose = {{0, 0, 2}, {}}, .kind = "struct.cement.1"};
+  const Result made = ask(me, first);
+  ASSERT_EQ(made.outcome, Outcome::Done);
+  ASSERT_TRUE(made.part.construct);
+  // Asked again it is answered again, and not built twice.
+  const Request same{me, asked, first};
+  EXPECT_EQ(sim->step({&same, 1}).results.at(0), made);
+  EXPECT_EQ(built().size(), 1u);
+  const auto at = [&](Cell cell) { return Build{.construct = made.part.construct, .kind = "struct.cement.1", .cell = cell}; };
+  EXPECT_EQ(ask(me, at({0, 0, 80})).outcome, Outcome::TooFar);
+  EXPECT_EQ(ask(me, at({0, 0, -8})).outcome, Outcome::InTheWay) << "nobody is walled in";
+  EXPECT_EQ(ask(me, at({0, 8, -8})).outcome, Outcome::Done) << "over the head there is room";
+  EXPECT_EQ(ask(me, at({0, 0, 0})).outcome, Outcome::NoRoom);
+  // Now it is in the way.
+  sim->input(me, {.sequence = 1, .keys = kForward, .heading = {0, 0, 1}});
+  run(180);
+  EXPECT_NEAR(sim->player(me)->at.z, 1.7, 0.05);
+  EXPECT_EQ(ask(me, Unbuild{made.part}).outcome, Outcome::Done);
+  run(120);
+  EXPECT_GT(sim->player(me)->at.z, 3);
+  EXPECT_EQ(ask(me, Unbuild{made.part}).outcome, Outcome::NoSuchThing);
+}
+
+TEST_F(Site, AGateTakesItsTimeAndHoldsWhoIsInFront) {
+  // Its panel is two metres high and goes up so far.
+  const auto gate = put("struct.gate.sluice", {0, -4, 0});
+  ASSERT_EQ(gate.outcome, Outcome::Done);
+  const EntityId id = machine(gate.part), me = sim->join({1.5, 0.1, -1.5}, {0, 0, 1});
+  ASSERT_TRUE(id);
+  EXPECT_EQ(sim->machine(id)->open, 0);
+  sim->input(me, {.sequence = 1, .keys = kForward, .heading = {0, 0, 1}});
+  run(120);
+  EXPECT_LT(sim->player(me)->at.z, 0.3);
+  EXPECT_EQ(sim->work().gates, 0u) << "a gate that stands costs nothing";
+  EXPECT_EQ(ask(me, Set{id, 1}).outcome, Outcome::Done);
+  run(59);
+  const auto spec = std::get<GateSpec>(*sim->thing(id));
+  EXPECT_NEAR(sim->machine(id)->open * length(spec.rise), 0.5, 0.02) << "half a metre a second";
+
+  // Saved on its way it goes on.
+  again();
+  EXPECT_NEAR(sim->machine(id)->open * length(spec.rise), 0.52, 0.04);
+  EXPECT_EQ(sim->machine(id)->set, 1);
+  sim->input(me, {.sequence = 1000, .keys = kForward, .heading = {0, 0, 1}});
+  run(500);
+  EXPECT_EQ(sim->machine(id)->open, 1);
+  EXPECT_EQ(sim->work().gates, 0u);
+  EXPECT_GT(sim->player(me)->at.z, 2) << "and lets them by";
+  EXPECT_EQ(ask(me, Set{id, 0}).outcome, Outcome::TooFar);
+  EXPECT_EQ(sim->set({me, 1}), Outcome::NoSuchThing);
+}
+
+TEST_F(Site, CablesAreForWhatFitsThem) {
+  const auto lamp = put("power.lamp", {0, 0, 0});
+  const uint32_t c = lamp.part.construct;
+  const auto trafo = put("power.transformer", {20, 0, 0}, c), pole = put("power.pole", {40, 0, 0}, c), far = put("power.lamp", {180, 0, 0}, c);
+  const auto pylon = put("power.pylon", {60, 0, 0}, c), wall = put("struct.cement.1", {90, 0, 0}, c);
+  EXPECT_FALSE(machine(wall.part));
+  const auto tie = [&](PartRef a, int side, PartRef b, bool on = true) { return sim->tie({machine(a), machine(b), side, 0, on}); };
+  EXPECT_EQ(tie(trafo.part, 1, pole.part), Outcome::Done);
+  EXPECT_EQ(tie(pole.part, 0, lamp.part), Outcome::WrongVolts) << "10 kV by now";
+  EXPECT_EQ(tie(trafo.part, 0, lamp.part), Outcome::Done);
+  EXPECT_EQ(tie(lamp.part, 0, far.part), Outcome::CableTooLong);
+  EXPECT_EQ(tie(pylon.part, 0, pole.part), Outcome::Done);
+  EXPECT_EQ(tie(pylon.part, 1, pole.part), Outcome::NoSuchThing);
+  EXPECT_EQ(tie(lamp.part, 0, lamp.part), Outcome::NoSuchThing);
+  const auto cables = [&] { return std::ranges::count_if(sim->everything(), [&](EntityId id) { return std::holds_alternative<CableSpec>(*sim->thing(id)); }); };
+  EXPECT_EQ(cables(), 3);
+  EXPECT_EQ(tie(trafo.part, 0, lamp.part), Outcome::Done) << "it is there";
+  EXPECT_EQ(cables(), 3);
+  EXPECT_EQ(tie(trafo.part, 1, pole.part, false), Outcome::Done);
+  EXPECT_EQ(tie(pole.part, 0, lamp.part), Outcome::Done) << "a pole takes any";
+  // With a part go its cables.
+  EXPECT_EQ(sim->unbuild(lamp.part), Outcome::Done);
+  EXPECT_EQ(cables(), 1);
+  run(12);
+}
+
+/// A pool, and a pump that fills a tank from it.
+struct Pumped : Site {
+  PartRef pump, valve, tank;
+  void build() {
+    ASSERT_TRUE(sim->startWater(nullptr, {}, error)) << error;
+    sim->dig({0, 0, 0}, 3);
+    run(6);
+    for (int i = 0; i < 20; ++i) sim->pour({0, -1, 0}, 1), run(6);
+    uint32_t c = 0;
+    // Up from the middle of it, over the edge, and into a tank beside it.
+    const auto rotOf = [](Way from, Way to) {
+      for (int r = 0; r < Turned::kWays; ++r)
+        if (Turned::at(r)(from) == to) return uint8_t(r);
+      return uint8_t(0);
+    };
+    const uint8_t up = rotOf(4, 2);
+    const auto mouth = put("pipe.intake", {0, -6, 0}, c, up);
+    ASSERT_EQ(mouth.outcome, Outcome::Done);
+    c = mouth.part.construct;
+    int y = -4;
+    for (; y < 4; y += 4) ASSERT_EQ(put("pipe.straight.4", {0, y, 0}, c, up).outcome, Outcome::Done);
+    // Its first port looks down and its second towards -Z.
+    uint8_t bend = 0;
+    for (int r = 0; r < Turned::kWays; ++r)
+      if (Turned::at(r)(Way(5)) == 3 && Turned::at(r)(Way(0)) == 5) bend = uint8_t(r);
+    ASSERT_EQ(put("pipe.elbow90", {0, y, 0}, c, bend).outcome, Outcome::Done);
+    const uint8_t back = rotOf(4, 5);
+    const auto p = put("pipe.pump", {0, y, -1}, c, back);
+    ASSERT_EQ(p.outcome, Outcome::Done);
+    pump = p.part;
+    const auto v = put("pipe.valve", {0, y, -4}, c, back);
+    ASSERT_EQ(v.outcome, Outcome::Done);
+    valve = v.part;
+    ASSERT_EQ(put("pipe.straight.4", {0, y, -5}, c, back).outcome, Outcome::Done);
+    ASSERT_EQ(put("pipe.straight.4", {0, y, -9}, c, back).outcome, Outcome::Done);
+    const auto t = put("pipe.tank.small", {-1, y, -16}, c);
+    ASSERT_EQ(t.outcome, Outcome::Done);
+    tank = t.part;
+  }
+  float full() { return sim->machine(machine(tank))->level; }
+};
+
+TEST_F(Pumped, APumpFillsATank) {
+  build();
+  const double had = sim->water().stored;
+  ASSERT_GT(had, 20);
+  sim->set({machine(valve), 0});
+  run(120);
+  EXPECT_EQ(full(), 0) << "the valve is shut";
+  sim->set({machine(valve), 1});
+  run(90);
+  const float some = full(), flow = sim->machine(machine(pump))->flow;
+  std::printf("[pipes] %.2f of the tank after 1.5 s, %.3f m3/s\n", some, flow);
+  EXPECT_GT(some, 0.02);
+  EXPECT_LT(some, 0.95);
+  EXPECT_GT(flow, 0.01);
+  EXPECT_NEAR(sim->machine(machine(valve))->flow, flow, 0.02);
+  EXPECT_NEAR(sim->water().error, 0, 1e-6);
+
+  // The pump is switched off, and nothing runs back through it.
+  const EntityId me = sim->join({3.5, 0.2, -1});
+  run(30);
+  EXPECT_EQ(ask(me, Switch{machine(pump), false}).outcome, Outcome::Done);
+  run(12);
+  const float now = full();
+  run(60);
+  EXPECT_NEAR(full(), now, 1e-3);
+  EXPECT_NEAR(sim->machine(machine(pump))->flow, 0, 1e-3);
+
+  // It is all there after a restart.
+  const double all = sim->water().stored;
+  again();
+  EXPECT_NEAR(full(), now, 1e-3);
+  EXPECT_FALSE(sim->machine(machine(pump))->on);
+  run(60);
+  EXPECT_NEAR(sim->water().stored, all, 0.05);
+  EXPECT_NEAR(full(), now, 1e-3);
+
+  // A tank that goes leaves its water where it stood.
+  EXPECT_EQ(sim->unbuild(tank), Outcome::Done);
+  run(60);
+  std::printf("[pipes] %.2f m3 before, %.2f after the tank went; off by %.4f\n", all, sim->water().stored, sim->water().error);
+  EXPECT_NEAR(sim->water().stored, all, 0.6);
+}
+
+TEST_F(Site, WhatIsBuiltIsTheSameAfterASave) {
+  const auto wall = put("struct.cement.2", {0, 0, 0});
+  const uint32_t c = wall.part.construct;
+  const auto lamp = put("power.lamp", {20, 0, 0}, c), pole = put("power.pole", {-40, 0, 0}, c), gone = put("struct.cement.1", {60, 0, 0}, c);
+  const auto valve = put("pipe.valve", {30, 0, 0}, c, 7);
+  sim->tie({machine(lamp.part), machine(pole.part)});
+  sim->unbuild(gone.part);
+  sim->set({machine(valve.part), 0.25f});
+  // Later ones, on this side of the first.
+  run(2);
+  put("struct.cement.1", {-200, 0, 0}, c), run(2), put("struct.cement.1", {-100, 0, 0}, c), run(2);
+  // One that is empty is no more, and its number is not given out again.
+  const auto other = sim->build({.construct = 0, .pose = {{50, 0, 0}, {}}, .kind = "struct.cement.1"});
+  sim->unbuild(other.part);
+  run(3);
+  const auto before = built();
+  const auto things = sim->everything();
+  const EntityId was = machine(lamp.part);
+  again();
+  EXPECT_EQ(built(), before);
+  EXPECT_EQ(sim->everything(), things);
+  EXPECT_EQ(machine(lamp.part), was);
+  EXPECT_EQ(sim->partOf(was), lamp.part);
+  EXPECT_FLOAT_EQ(sim->machine(machine(valve.part))->open, 0.25f);
+  EXPECT_EQ(put("struct.cement.1", {60, 0, 0}, c).part.part, 8u) << "not the number of the one that is gone";
+  EXPECT_EQ(sim->build({.construct = 0, .pose = {{90, 0, 0}, {}}, .kind = "struct.cement.1"}).part.construct, other.part.construct + 1);
+  for (const EntityId id : sim->everything())
+    if (std::holds_alternative<PiecesSpec>(*sim->thing(id))) EXPECT_FALSE(sim->remove(id)) << "a piece of the grid is not a thing to take";
+}
+
+}  // namespace
+}  // namespace forge

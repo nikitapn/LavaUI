@@ -38,7 +38,7 @@ struct Client {
 
   explicit Client(Host& host, Wire::Weather weather = {}, uint32_t seed = 1, Bytes key = {}) : wire(weather, seed) {
     host.welcome(wire.end(0));
-    world = std::make_unique<Remote>(wire.end(1), "somebody", std::vector{kExamples / "ForgeWater", files().path}, nullptr, std::move(key));
+    world = std::make_unique<Remote>(wire.end(1), "somebody", std::vector{kExamples / "ForgeWater", files().path, std::filesystem::path(FORGE_PARTS).parent_path()}, nullptr, std::move(key));
     world->lateWater = LateWater::Wait;
   }
   void step() {
@@ -283,6 +283,90 @@ TEST_F(Net, SomebodyComesLater) {
   run(120);
   agree(*a.world);
   agree(*b.world);
+}
+
+/// What one builds the others see, and walk into.
+TEST_F(Net, TheyBuildTogether) {
+  std::string error;
+  ASSERT_TRUE(sim.setParts(FORGE_PARTS, error)) << error;
+  floor();
+  // Something of a town is there already, some of it far off.
+  uint32_t town = 0;
+  for (int i = 0; i < 40; ++i) town = sim.build({.construct = town, .pose = {{0, 0, 30}, {}}, .kind = "struct.cement.1", .cell = {i * 6, 0, 0}}).part.construct;
+  open();
+  Client &a = come(kRough, 3), &b = come({}, 4);
+  ASSERT_TRUE(all());
+  run(90);
+  agree(*a.world);
+  const auto ask = [&](Client& c, const Action& action) {
+    const size_t had = c.answers.size();
+    c.world->ask(action);
+    EXPECT_TRUE(until([&] { return c.answers.size() > had; }, 120));
+    return c.answers.back();
+  };
+  const DVec3 here = sim.player(a.me())->at;
+  const Result gate = ask(a, Build{.construct = 0, .pose = {here + DVec3{-1.5, 0, 1.5}, {}}, .kind = "struct.gate.sluice", .cell = {0, -4, 0}});
+  ASSERT_EQ(gate.outcome, Outcome::Done);
+  ASSERT_TRUE(gate.part.construct);
+  const Result beside = ask(b, Build{.construct = gate.part.construct, .kind = "struct.cement.4", .cell = {12, -4, 0}, .material = 1});
+  ASSERT_EQ(beside.outcome, Outcome::Done);
+  EXPECT_EQ(ask(b, Build{.construct = gate.part.construct, .kind = "struct.cement.4", .cell = {20, -4, 0}}).outcome, Outcome::NoRoom);
+  run(60);
+  const auto pieces = [](const Shown& w) {
+    std::vector<Piece> all;
+    for (const EntityId id : w.everything())
+      if (const auto thing = w.thing(id))
+        if (const auto* p = std::get_if<PiecesSpec>(&*thing)) all.insert(all.end(), p->pieces.begin(), p->pieces.end());
+    return all;
+  };
+  EXPECT_EQ(pieces(sim).size(), 42u);
+  for (Client* c : {&a, &b}) {
+    EXPECT_EQ(pieces(*c->world), pieces(sim));
+    const EntityId id = c->world->part(gate.part);
+    EXPECT_EQ(id, sim.part(gate.part));
+    EXPECT_EQ(c->world->partOf(id), gate.part);
+    agree(*c->world);
+  }
+
+  // It is shut, and guessed so: nobody is put back from behind it.
+  const uint32_t corrections = a.world->report().corrections;
+  a.input.keys = kForward;
+  run(120);
+  EXPECT_LT(a.world->player(a.me())->at.z, here.z + 1.8);
+  EXPECT_LT(a.world->report().corrections - corrections, 4u) << a.world->report().worst;
+  EXPECT_EQ(ask(b, Set{sim.part(gate.part), 1}).outcome, Outcome::Done);
+  run(60);
+  EXPECT_GT(b.world->machine(sim.part(gate.part))->open, 0.2f);
+  EXPECT_TRUE(until([&] { return sim.machine(sim.part(gate.part))->open == 1; }));
+  run(120);
+  EXPECT_GT(a.world->player(a.me())->at.z, here.z + 3) << "by under it";
+  EXPECT_LT(a.world->report().worst, 0.3) << "and not stopped by where it was";
+  a.input.keys = 0;
+  run(60);
+  agree(*a.world), agree(*b.world);
+
+  // Taken away it is gone for all of them, and for who comes now.
+  EXPECT_EQ(ask(b, Unbuild{beside.part}).outcome, Outcome::Done);
+  Client& late = come(kRough, 9);
+  ASSERT_TRUE(all());
+  run(60);
+  for (Client* c : {&a, &b, &late}) EXPECT_EQ(pieces(*c->world), pieces(sim)), agree(*c->world);
+  EXPECT_EQ(pieces(sim).size(), 41u);
+}
+
+/// With another list of parts they would see other walls.
+TEST_F(Net, AnotherListOfPartsIsNoGood) {
+  std::string error;
+  const auto folder = std::filesystem::temp_directory_path() / ("forge-parts-" + std::to_string(getpid()));
+  std::filesystem::create_directories(folder);
+  std::filesystem::copy_file(FORGE_PARTS, folder / "parts.json", std::filesystem::copy_options::overwrite_existing);
+  std::ofstream(folder / "parts.json", std::ios::app) << " ";
+  ASSERT_TRUE(sim.setParts(folder / "parts.json", error)) << error;
+  open();
+  Client& c = come();
+  EXPECT_TRUE(until([&] { return c.world->stage() == Remote::Stage::Over; }, 300));
+  EXPECT_NE(c.world->failure().find("parts.json"), std::string::npos) << c.world->failure();
+  std::filesystem::remove_all(folder);
 }
 
 TEST_F(Net, OnlyMovingCratesNeedInterpolation) {
@@ -1018,7 +1102,9 @@ TEST_F(Net, NonsenseHurtsNobody) {
   Steps far = steps;
   far.newest = 0x7ffffff0, far.got = ~uint64_t(0);
   const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me", {}})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
-                                  written(steps), written(far)};
+                                  written(steps), written(far),
+                                  written(ToServer(Ask{2, Build{0, {}, "struct.cement.1", {1, 2, 3}, 4, 1}})), written(ToServer(Ask{3, Unbuild{{1, 1}}})),
+                                  written(ToServer(Ask{4, Tie{{1, 1}, {2, 1}, 0, 1, true}})), written(ToServer(Ask{5, Set{{1, 1}, 0.5f}}))};
   Welcome w;
   w.worlds.push_back({{}, true, Content{"../../etc/passwd", 10, 1}, {}, 0, 0, {}, {}, {}, 100, 0});
   Welcome two;
@@ -1028,7 +1114,10 @@ TEST_F(Net, NonsenseHurtsNobody) {
   elsewhere.on = 1;
   const std::vector<Bytes> downs = {written(ToClient(two)), written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
                                     written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{{}, 1, false, 1}}})), written(ToClient(Removed{1, {{5, 1}}})),
-                                    written(Fresh{1, 5, 0, 0, Gait{}}), written(Fresh{2, 6, 0, 0, elsewhere}), written(ToClient(Levels{1, Bytes(9)})), written(ToClient(Rivers{1, Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)}))};
+                                    written(Fresh{1, 5, 0, 0, Gait{}}), written(Fresh{2, 6, 0, 0, elsewhere}), written(ToClient(Levels{1, Bytes(9)})), written(ToClient(Rivers{1, Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)})),
+                                    written(ToClient(Added{1, {{{7, 1}, 0, PiecesSpec{1, {}, {{1, "struct.cement.1", {0, 0, 0}, 0, 0}, {2, "no.such", {9, 0, 0}, 23, 9}}}, {}, {}, {}},
+                                                               {{8, 1}, 0, GateSpec{{}, {1, 1, 1}, {0, 2, 0}}, {}, {}, MachineState{}},
+                                                               {{9, 1}, 0, PlumbingSpec{}, {}, {}, MachineState{}, {}, {1, 2}}}}))};
   // Numbers that no world has are none, before anything is made of them.
   for (LooseSpec bad : {LooseSpec::box({1e38f, 1, 1}, 1, {}), LooseSpec::box({1, 1, 1}, -1, {}), LooseSpec::box({1, 1, 1}, 1, {1e300, 0, 0})})
     EXPECT_FALSE(net::read<LooseSpec>(written(bad)));

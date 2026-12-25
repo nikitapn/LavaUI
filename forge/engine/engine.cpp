@@ -224,6 +224,7 @@ void Engine::connect(const std::filesystem::path& invitation, const std::string&
   if (!road_) throw std::runtime_error("This engine cannot go anywhere.");
   if (opening()) throw std::runtime_error("Another world is being opened.");
   there_ = invitation.stem().string(), as_ = name, content_ = std::move(content);
+  content_.push_back(parts_.parent_path());
   opened_ = std::move(done);
   coming_ = std::async(std::launch::async, road_, invitation);
 }

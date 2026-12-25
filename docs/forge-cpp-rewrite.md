@@ -25,7 +25,7 @@ its `Changes`, and [engine](../forge/engine) is the program around it, with
 the [agent](../forge/engine/agent.cpp) and the peers of `forge.npidl`. The
 Swift app runs on it when `LAVA_FORGE_ENGINE` names it: walking, the camera,
 pause, reset and the numbers over the picture work, and what comes with a
-later stage says so. Parts are plain boxes until stage 6. The
+later stage says so. Parts are plain boxes so far. The
 [sky](../forge/include/forge/sky.hpp) is the first part of stage 5: its time
 follows from the tick, so guests are told of it once. A scene can have
 [several worlds](../forge/tests/test_worlds.cpp). Each has its own ground,
@@ -38,7 +38,16 @@ In flight those have no bodies: they keep their place in the cabin. A ship
 nobody flies lands by itself, and a pilot who was cut off comes back into it.
 Who flies [guesses ahead](../forge/simulation/flying.hpp) as somebody on foot
 does. Nobody can walk about in one that flies, nor board it by a jump. What is
-left of stage 5 are physical orbits, as a mode of their own. [Tests](../forge/tests/test_engine.py) drive the running
+left of stage 5 are physical orbits, as a mode of their own.
+
+Stage 6 has begun with [building](../forge/simulation/building.cpp): parts go
+up and come down while the world runs, by its owner or by a player's hands, and
+nothing is built twice in one place or through somebody. A construct's grid is
+cut into pieces of 8 m, each a thing of the world, so one wall does not make a
+town again nor tell all of it to everybody. Gates take their time and move what
+is solid with them. Pumps, valves and tanks work, and a tank that is taken down
+leaves its water behind. Server and guests need the same parts.json. Still to
+come are laying pipes with a brush, touchscreens, and how parts look. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
 Several can be in it (stage 4): [net](../forge/net) and

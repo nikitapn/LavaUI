@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "forge/math.hpp"
+#include "forge/parts.hpp"
 
 namespace forge {
 
@@ -89,7 +90,31 @@ struct LeaveHelm {};
 struct SetDown {
   bool on = true;
 };
-using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown>;
+/// How far a gate or a valve is to be open, 0 to 1.
+struct Set {
+  EntityId machine;
+  float open = 0;
+};
+/// Puts a part on the grid of a construct, or begins one at `pose`.
+struct Build {
+  uint32_t construct = 0;
+  Pose pose{};
+  std::string kind{};
+  Cell cell{};
+  uint8_t rot = 0;
+  uint8_t material = 0;
+};
+/// Takes it away again, with the cables on it.
+struct Unbuild {
+  PartRef part;
+};
+/// Ties a cable between two machines, or takes it away.
+struct Tie {
+  EntityId a, b;
+  int aSide = 0, bSide = 0;
+  bool on = true;
+};
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Unbuild, Tie>;
 
 struct Request {
   EntityId player;
@@ -114,8 +139,15 @@ enum class Outcome : uint8_t {
   /// Not in a ship that flies.
   Aloft,
   NotAtHelm,
+  /// Something is built there.
+  NoRoom,
+  /// Somebody stands there.
+  InTheWay,
+  /// Only a transformer goes between two voltages.
+  WrongVolts,
+  CableTooLong,
 };
-constexpr Outcome kLastOutcome = Outcome::NotAtHelm;
+constexpr Outcome kLastOutcome = Outcome::CableTooLong;
 
 struct Result {
   EntityId player;
@@ -123,6 +155,8 @@ struct Result {
   Outcome outcome = Outcome::Done;
   /// When it was looked into, for one sent again the first time.
   Tick tick = 0;
+  /// What was built.
+  PartRef part{};
   friend constexpr bool operator==(const Result&, const Result&) = default;
 };
 
@@ -171,11 +205,16 @@ struct ShipState {
 
 struct MachineState {
   bool on = true;
-  /// A turbine's water: m3/s through it, and how far it falls, m.
+  /// How far a gate or a valve is open, and is to be: 0 to 1. Gates take their
+  /// time.
+  float open = 0, set = 0;
+  /// A turbine's water: m3/s through it, and how far it falls, m. A pump and
+  /// a valve have it as well.
   float flow = 0;
   float head = 0;
   /// Its volts over what it is made for, a pylon's as they are, and what it
-  /// makes or draws, W. A transformer's are those of its low side.
+  /// makes or draws, W. A transformer's are those of its low side. How full a
+  /// tank is, 0 to 1.
   float level = 0;
   float watts = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;

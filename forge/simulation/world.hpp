@@ -99,6 +99,23 @@ struct Machine {
   DVec3 at;
   MachineState state, told;
   PartRef part{};
+  /// Where a cable ends, by side; none for where it stands. And how long one is
+  /// at most, m.
+  std::vector<DVec3> ends{};
+  float reach = 40;
+};
+/// What of a construct is in one piece of its grid. What is solid of it, if
+/// anything is, are its Structure and its Solid.
+struct Pieces {
+  uint32_t construct;
+  Cell chunk;
+};
+/// Its SolidBox is where the water takes the panel to be: that follows in steps.
+struct Gate {
+  GateSpec spec;
+};
+struct Plumbing {
+  PlumbingSpec spec;
 };
 struct Turbine {
   TurbineSpec spec;
@@ -143,6 +160,8 @@ struct Land {
   std::vector<DVec3> sharedRound;
   std::vector<Cut> cuts;
   std::vector<std::pair<DVec3, float>> pours;
+  /// Tanks that were taken away, as the water knows them.
+  std::vector<uint32_t> emptied;
   /// Dug or built, and the lakes have not looked at it yet.
   bool unfollowed = false;
   bool springsChanged = false, pipesChanged = false, boxesChanged = false;
@@ -155,6 +174,39 @@ struct Land {
   std::vector<DVec3> eyes;
 };
 
+/// How many cells a piece of a construct is wide.
+constexpr int kChunk = 32;
+
+struct Construct {
+  uint32_t id = 0;
+  std::string name;
+  WorldId on = 0;
+  Grid grid;
+  uint32_t next = 1;
+  struct Part {
+    Piece piece;
+    const PartDef* def;
+    CellBox bounds;
+    entt::entity machine = entt::null;
+  };
+  std::map<uint32_t, Part> parts;
+  struct Chunk {
+    /// Those that begin in it, and those that reach into it.
+    std::set<uint32_t> own, near;
+    entt::entity pieces = entt::null;
+    bool stale = false;
+  };
+  std::map<Cell, Chunk> chunks;
+};
+
+/// The machine a part is has the id and the state it had in a save.
+struct Was {
+  EntityId id;
+  bool on = true;
+  std::optional<float> open{}, set{}, head{};
+  std::optional<bool> oneWay{};
+};
+
 struct Simulation::World {
   /// One at least.
   std::vector<std::unique_ptr<Land>> lands;
@@ -163,6 +215,13 @@ struct Simulation::World {
   Directory directory;
   /// In the order they are stepped in, that of their ids.
   std::vector<entt::entity> players, machines, cables;
+  std::shared_ptr<const Parts> parts;
+  std::map<uint32_t, Construct> constructs;
+  /// Of the last one there was: a new one gets the next, not that of one gone.
+  uint32_t lastConstruct = 0;
+  /// Constructs with a piece to make again, and gates on their way.
+  std::set<uint32_t> stale;
+  std::vector<entt::entity> moving;
   Tick tick = 0;
   Work work;
   /// The last tick's, and what has gathered for the next.
@@ -206,7 +265,14 @@ struct Simulation::World {
   EntityId box(Land& in, const SolidBox& box, EntityId as = {});
   bool wall(entt::entity e, const SolidBox& box);
   template <class T>
-  EntityId machine(Land& in, const T& of, DVec3 at, bool on, EntityId as);
+  EntityId machine(Land& in, const T& of, DVec3 at, bool on, EntityId as) {
+    const entt::entity e = create(in);
+    registry.emplace<T>(e, of);
+    registry.emplace<Machine>(e, at).state.on = on;
+    const EntityId id = enrol(e, as);
+    line(machines, e);
+    return id;
+  }
   EntityId loose(Land& in, const LooseSpec& spec, EntityId as = {}, const LooseState* state = nullptr, bool isShip = false);
   EntityId ship(Land& in, const ShipSpec& spec, EntityId as = {}, const LooseState* state = nullptr);
   EntityId player(Land& in, DVec3 at, Vec3 heading, EntityId as = {});
@@ -220,6 +286,22 @@ struct Simulation::World {
                  const std::pair<DVec3, DVec3>* ends = nullptr, EntityId as = {});
   bool remove(EntityId id);
 
+  // building.cpp
+  /// Null when there is one of that id.
+  Construct* construct(uint32_t id, WorldId on, const Grid& grid, std::string name = {});
+  bool room(const Construct& in, const PartDef& def, const Piece& piece) const;
+  void stand(Construct& in, Piece piece, const PartDef& def, const Was& was = {});
+  Made build(const Build& how, WorldId on);
+  Outcome unbuild(PartRef part);
+  void putUp(const std::map<std::pair<uint32_t, Cell>, EntityId>* ids = nullptr);
+  PiecesSpec pieces(const Pieces& of) const;
+  std::optional<float> lineVolts(entt::entity machine, int side) const;
+  std::optional<float> volts(entt::entity machine, int side) const;
+  Outcome tie(const Tie& how);
+  Outcome set(EntityId machine, float open);
+  void moveGates();
+  const Construct::Part* find(PartRef part) const;
+
   // players.cpp
   void take(entt::entity player, entt::entity thing);
   void letGo(entt::entity player, bool throwing);
@@ -229,6 +311,11 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Helm& helm);
   Outcome act(entt::entity player, const LeaveHelm&);
   Outcome act(entt::entity player, const SetDown& how);
+  Outcome act(entt::entity player, const Set& how);
+  Outcome act(entt::entity player, const Build& how, PartRef& made);
+  Outcome act(entt::entity player, const Unbuild& how);
+  Outcome act(entt::entity player, const Tie& how);
+  bool within(entt::entity player, DVec3 at, double far) const;
   void answer(const Request& request);
   void walk(entt::entity player);
   void strain(entt::entity player);
@@ -261,6 +348,7 @@ struct Simulation::World {
   void takeWater(Land& in);
   void giveWater(Land& in);
   Pipes pipes(const Land& in) const;
+  void plumb(const Construct& in, const Land& land, Pipes& out) const;
   std::vector<LFCmsSolid> solids(const Land& in) const;
   void electrify();
   /// Over the middle of a loose thing, no less than its reach under it.
@@ -292,6 +380,14 @@ inline entt::entity untag(uint64_t tag) { return entt::entity(uint32_t(tag - 1))
 inline void put(float (&to)[3], Vec3 v) { to[0] = v.x, to[1] = v.y, to[2] = v.z; }
 inline void put(double (&to)[3], DVec3 v) { to[0] = v.x, to[1] = v.y, to[2] = v.z; }
 inline void put(float (&to)[4], Quat q) { to[0] = q.x, to[1] = q.y, to[2] = q.z, to[3] = q.w; }
+/// So many constructs can have pipes, by how the water knows them.
+constexpr uint32_t kMostConstructs = 1 << 13;
+/// As the water knows a part that has pipes: the same as in the files of the
+/// editor, which name the tanks so.
+inline uint32_t pipeOf(PartRef part) { return (part.construct << 16) ^ part.part; }
+/// Round a box that is turned, along the world's axes.
+Ground::Box round(const Pose& pose, Vec3 middle, Vec3 half);
+
 inline Vec3 vec(const float (&v)[3]) { return {v[0], v[1], v[2]}; }
 inline DVec3 vec(const double (&v)[3]) { return {v[0], v[1], v[2]}; }
 

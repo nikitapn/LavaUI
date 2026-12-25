@@ -178,15 +178,42 @@ struct BlocksSpec {
   };
   Pose pose;
   std::vector<Block> blocks;
-  /// The construct of a scene it was, or 0.
+};
+
+/// What stands in one piece of a construct's grid, a few metres wide. When a
+/// part comes or goes it is taken away, and another one is there in its place.
+struct PiecesSpec {
   uint32_t construct = 0;
+  Grid grid;
+  std::vector<Piece> pieces;
+};
+/// What of them stays put, along the axes of their grid.
+std::vector<BlocksSpec::Block> blocksOf(const PiecesSpec& pieces, const Parts& parts);
+
+/// The panel of a gate, shut, and the way it goes to be open.
+struct GateSpec {
+  Pose pose;
+  Vec3 half, rise;
+};
+/// Its pose when it is so far open, 0 to 1.
+inline Pose panelAt(const GateSpec& gate, float open) { return {gate.pose.at + DVec3(gate.rise * open), gate.pose.turn}; }
+
+/// Part of the pipes, that can be worked or read.
+struct PlumbingSpec {
+  enum class Is : uint8_t { Pump, Valve, Tank };
+  Is is = Is::Pump;
+  DVec3 at;
+  /// How high a pump lifts, m, and whether a valve lets water through one way
+  /// only.
+  float head = 0;
+  bool oneWay = false;
 };
 struct PersonSpec {};
 
 /// What something is, for whoever shows it or keeps a copy. How it is just
 /// now comes with the changes, and when asked for.
 using Thing = std::variant<PersonSpec, LooseSpec, MeshSpec, BlocksSpec, TurbineSpec, LampSpec, PoleSpec, TransformerSpec, CableSpec,
-                           SpringSpec, ShipSpec>;
+                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec>;
 
 /// A scene.json of the editor, and the list of what can be built
 /// (Sources/LavaForgeCore/Resources/parts.json).
@@ -209,6 +236,9 @@ struct Work {
   uint32_t awake = 0;
   /// Ships whose flight was worked out.
   uint32_t flown = 0;
+  /// Pieces of constructs that were made again, and gates that moved.
+  uint32_t piecesMade = 0;
+  uint32_t gates = 0;
 };
 
 /// The water as of its last step that counts, in m3 where it is an amount.
@@ -297,6 +327,11 @@ class Shown {
   virtual std::vector<EntityId> machines() const = 0;
   virtual std::vector<EntityId> ships() const = 0;
   virtual std::optional<Thing> thing(EntityId id) const = 0;
+  /// What can be built there.
+  virtual const std::shared_ptr<const Parts>& parts() const = 0;
+  /// Which part a machine is, if any, and the machine that a part is.
+  virtual PartRef partOf(EntityId machine) const = 0;
+  virtual EntityId part(PartRef part) const = 0;
   virtual std::optional<LooseState> loose(EntityId id) const = 0;
   virtual std::optional<PlayerState> player(EntityId id) const = 0;
   virtual std::optional<MachineState> machine(EntityId id) const = 0;
@@ -355,6 +390,17 @@ class Simulation : public Shown {
   EntityId addTransformer(const TransformerSpec& spec, WorldId on = 0);
   /// Between two machines of one world, `metres` long, by the sides it is tied to.
   EntityId addCable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0);
+  /// What can be built, once and before anything is.
+  bool setParts(const std::filesystem::path& file, std::string& error);
+  /// As a player asks for it, from wherever.
+  struct Made {
+    Outcome outcome = Outcome::Done;
+    PartRef part{};
+  };
+  Made build(const Build& how, WorldId on = 0);
+  Outcome unbuild(PartRef part);
+  Outcome tie(const Tie& how);
+  Outcome set(const Set& how);
   EntityId join(DVec3 at, Vec3 heading = {0, 0, 1}, WorldId on = 0);
   /// False for an id of something that is gone. A player lets go of everything.
   bool remove(EntityId id);
@@ -385,8 +431,9 @@ class Simulation : public Shown {
                                           std::string& error, std::vector<Pose>* placed = nullptr);
 
   Tick tick() const override;
-  /// A machine by the name the scene had for it.
-  EntityId part(PartRef part) const;
+  EntityId part(PartRef part) const override;
+  PartRef partOf(EntityId machine) const override;
+  const std::shared_ptr<const Parts>& parts() const override;
   std::optional<LooseState> loose(EntityId id) const override;
   std::optional<PlayerState> player(EntityId id) const override;
   std::optional<Gait> gait(EntityId player) const;

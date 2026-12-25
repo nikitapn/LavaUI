@@ -62,6 +62,10 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
   `loose` and `player` still say where it is in its world, but the network has
   its place in the ship: `ship::aboard` and `ship::ashore` turn one into the
   other. How it flies is in `flying.cpp` alone, which a pilot's client runs too.
+- What is built is in `World::constructs`; the entities are made from it. `stand`
+  and `unbuild` change it, and `putUp` makes the pieces of its grid (`Pieces`)
+  again that are stale, under new ids. A part that does something is a `Machine`
+  too, by its `PartRef`. Rules about what fits where belong in `building.cpp`.
 - What is read from the network is checked in `wire.hpp` (`needs`): Box3D stops
   the program for numbers no world has.
 - A guest's lakes have levels and no volumes: only the server works them out.

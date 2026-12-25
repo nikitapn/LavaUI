@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 4;
+constexpr uint32_t kVersion = 5;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -59,6 +59,8 @@ struct Welcome {
   std::optional<Sky> sky;
   /// Their Parts come one world after the other.
   std::vector<Place> worlds;
+  /// What can be built there.
+  std::optional<Content> parts{};
 };
 struct Part {
   Bytes bytes;
@@ -73,6 +75,8 @@ struct Added {
     std::optional<PlayerState> player;
     std::optional<MachineState> machine;
     std::optional<ShipState> ship{};
+    /// Which part a machine is.
+    PartRef part{};
   };
   std::vector<One> things;
 };
@@ -107,6 +111,7 @@ struct Answer {
   uint32_t id = 0;
   Outcome outcome = Outcome::Done;
   Tick tick = 0;
+  PartRef part{};
 };
 
 using ToServer = std::variant<Hello, Ready, Ask>;
@@ -142,11 +147,11 @@ void io(A& a, Place& m) {
   io(a, m.sea), io(a, m.spacing), io(a, m.cuts), io(a, m.levels);
 }
 template <class A>
-void io(A& a, Welcome& m) { io(a, m.tick), io(a, m.sky), io(a, m.worlds); }
+void io(A& a, Welcome& m) { io(a, m.tick), io(a, m.sky), io(a, m.worlds), io(a, m.parts); }
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
 template <class A>
-void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship); }
+void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship), io(a, m.part); }
 template <class A>
 void io(A& a, Added& m) { io(a, m.tick), io(a, m.things); }
 template <class A>
@@ -164,7 +169,7 @@ void io(A& a, Heavens& m) { io(a, m.sky); }
 template <class A>
 void io(A& a, You& m) { io(a, m.player); }
 template <class A>
-void io(A& a, Answer& m) { io(a, m.id), io(a, m.outcome), io(a, m.tick); }
+void io(A& a, Answer& m) { io(a, m.id), io(a, m.outcome), io(a, m.tick), io(a, m.part); }
 
 template <class M>
 Bytes written(M message) {

@@ -13,7 +13,10 @@ namespace {
 /// wakes what sleeps in it.
 constexpr float kLap = 0.04f, kShove = 0.2f;
 
-uint32_t edgeOf(EntityId turbine, int lane) { return turbine.index * 2 + 1 + uint32_t(lane); }
+uint32_t edgeOf(PartRef part, EntityId turbine, int lane) {
+  if (part.construct) return pipeOf(part) | (lane ? 0x4000'0000 : 0);
+  return 0x2000'0000 | (turbine.index * 2 + uint32_t(lane));
+}
 }  // namespace
 
 std::pair<float, Vec3> Simulation::World::sea(const Land& in, const Loose& loose) const {
@@ -97,6 +100,7 @@ void Simulation::World::giveWater(Land& in) {
       if (on.on == in.id) springs.push_back({float(s.at.x), float(s.at.y), float(s.at.z), s.flow});
     in.water->setSprings(springs);
   }
+  for (const uint32_t tank : std::exchange(in.emptied, {})) in.water->empty(tank);
   if (std::exchange(in.pipesChanged, false)) in.water->setPipes(pipes(in));
   for (const auto& [at, radius] : in.pours) in.water->pour(at, radius);
   in.pours.clear();
@@ -141,11 +145,14 @@ std::vector<LFCmsSolid> Simulation::World::solids(const Land& in) const {
 
 Pipes Simulation::World::pipes(const Land& in) const {
   Pipes out;
+  for (const auto& [number, construct] : constructs)
+    if (construct.on == in.id) plumb(construct, in, out);
   for (const entt::entity e : machines) {
     const Turbine* turbine = registry.try_get<Turbine>(e);
     if (!turbine || registry.get<On>(e).on != in.id) continue;
     const TurbineSpec& t = turbine->spec;
     const EntityId id = this->id(e);
+    const PartRef part = registry.get<Machine>(e).part;
     // From two columns of in.water, half the bore each, and far enough out that
     // both are clear of the wall's.
     const float far = t.size.z / 2 + 0.75f;
@@ -154,7 +161,7 @@ Pipes Simulation::World::pipes(const Land& in) const {
       for (const bool outlet : {false, true}) {
         LFCmsPipeNode& n = out.nodes.emplace_back();
         n = {};
-        n.id = edgeOf(id, lane);
+        n.id = edgeOf(part, id, lane);
         n.kind = outlet ? 3 : 2;
         put(n.pos, Vec3(t.pose.at + DVec3(t.pose.turn.turn({lane ? 0.5f : -0.5f, t.height, outlet ? far : -far}))));
         put(n.nozzle_dir, t.pose.turn.turn({0, 0, 1}));
@@ -163,7 +170,7 @@ Pipes Simulation::World::pipes(const Land& in) const {
       }
       LFCmsPipeEdge& edge = out.edges.emplace_back();
       edge = {};
-      edge.id = edgeOf(id, lane);
+      edge.id = edgeOf(part, id, lane);
       edge.u = first, edge.v = first + 1;
       edge.kind = 3;
       edge.length = t.size.z;
@@ -184,12 +191,13 @@ void Simulation::World::electrify() {
   std::map<entt::entity, int> source;
   for (const entt::entity e : machines) {
     MachineState& s = registry.get<Machine>(e).state;
+    if (registry.any_of<Gate, Plumbing>(e)) continue;
     const int n = node[e] = grid.addNode();
     if (const Turbine* turbine = registry.try_get<Turbine>(e)) {
       const TurbineSpec& t = turbine->spec;
       double flow = 0, falls = 0;
       for (int lane = 0; on(e).water && lane < 2; ++lane) {
-        const Water::Through through = on(e).water->turbine(edgeOf(id(e), lane));
+        const Water::Through through = on(e).water->turbine(edgeOf(registry.get<Machine>(e).part, id(e), lane));
         flow += through.flow, falls += double(through.flow) * through.head;
       }
       s.flow = float(flow);
@@ -212,6 +220,15 @@ void Simulation::World::electrify() {
   const PowerGrid::Solution solved = grid.solve();
   for (const entt::entity e : machines) {
     Machine& m = registry.get<Machine>(e);
+    if (const Plumbing* p = registry.try_get<Plumbing>(e)) {
+      const Water* water = on(e).water.get();
+      if (p->spec.is == PlumbingSpec::Is::Tank) m.state.level = water ? water->tank(pipeOf(m.part)) : 0;
+      else m.state.flow = water ? water->turbine(pipeOf(m.part)).flow : 0;
+    }
+    if (registry.any_of<Gate, Plumbing>(e)) {
+      if (m.state != m.told) next.machines.push_back({id(e), m.told = m.state});
+      continue;
+    }
     const double volts = solved.volts[size_t(node.at(e))];
     if (const auto s = source.find(e); s != source.end()) {
       m.state.level = float(volts / registry.get<Turbine>(e).spec.volts);

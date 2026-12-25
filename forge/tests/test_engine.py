@@ -452,6 +452,52 @@ class AShip(unittest.TestCase):
                 self.assertEqual(engine.stop(), 0)
 
 
+class ABuilding(unittest.TestCase):
+    """Put up through the agent, by the owner and by somebody in it."""
+
+    def test_a_gate_in_a_wall(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "scene.json"
+            scene.write_text(json.dumps({"version": 1, "nodes": [{
+                "id": 1, "parent": -1, "name": "Ground", "position": [0, 0, 0], "voxel": {
+                    "seed": 9, "extent": 16384, "brickDepth": 13, "procedural": str(ROOT / "Examples/ForgeWater/Flat.procedural")}}]}))
+            engine = Engine()
+            try:
+                engine("load_scene", path=str(scene))
+                engine("set_paused", paused=True)
+                self.assertIn("struct.gate.sluice", engine("parts")["kinds"])
+                gate = engine("build", kind="struct.gate.sluice", at=[0, 0, 0], heading=[0, 0, 1], cell=[0, -4, 0])
+                town = int(gate["part"].split(":")[0])
+                engine("build", kind="struct.cement.4", construct=town, cell=[12, -4, 0], material=1)
+                engine("build", kind="struct.cement.4", construct=town, cell=[-16, -4, 0])
+                self.assertEqual(engine.lines({"cmd": "build", "kind": "struct.cement.1", "construct": town, "cell": [0, 0, 0]})[0]["error"],
+                                 "something is built there")
+                engine("tick", ticks=2)
+                engine("set_orbit_camera", look_from=[1.5, 3, 10], target=[1.5, 1.5, 0])
+                shut = engine.picture()
+                rust = lambda p: p[0] > p[2] + 40 and p[0] > p[1] + 25
+                self.assertGreater(count(shut, rust), 1000, "a brick wall and the panel")
+
+                me = engine("join", at=[1.5, 0.1, -2], heading=[0, 0, 1])["player"]
+                engine("tick", ticks=30)
+                engine("act", player=me, action="set", thing=gate["thing"], open=1)
+                engine("tick", ticks=300)
+                state = engine("things", kind="gate")["things"][0]
+                self.assertEqual((state["open"], state["part"]), (1, gate["part"]))
+                opened = engine.picture()
+                self.assertNotEqual(shut[2], opened[2])
+                made = engine("act", player=me, action="build", kind="power.lamp", construct=town, cell=[5, -1, -12])
+                engine("tick", ticks=2)
+                self.assertEqual([t["part"] for t in engine("things", kind="lamp")["things"]], [made["part"]])
+                pieces = [p["kind"] for t in engine("things", kind="pieces")["things"] for p in t["pieces"]]
+                self.assertEqual(sorted(pieces), ["power.lamp", "struct.cement.4", "struct.cement.4", "struct.gate.sluice"])
+                engine("act", player=me, action="unbuild", part=made["part"])
+                engine("tick", ticks=2)
+                self.assertEqual(engine("things", kind="lamp")["things"], [])
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+
 class InOneWorld(unittest.TestCase):
     """Two engines and a server, as three machines would have it."""
 

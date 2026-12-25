@@ -139,6 +139,12 @@ class View {
   std::map<EntityId, LooseLook> loose_;
   std::map<EntityId, PersonLook> people_;
   std::map<EntityId, LampLook> lamps_;
+  struct GateLook {
+    GateSpec spec;
+    WorldId on = 0;
+    float open = 0;
+  };
+  std::map<EntityId, GateLook> gates_;
   std::map<EntityId, Wire> wires_;
 };
 

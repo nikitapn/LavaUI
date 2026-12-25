@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace cms {
@@ -104,6 +105,13 @@ public:
   // Update a single edge's runtime valve/pump state without rebuilding topology.
   bool setValveState(u32 edgeId, double openFraction, bool checkValve);
   bool setPumpState(u32 edgeId, bool enabled, double maxHeadMeters);
+
+  // Takes all water out of a tank, and says how much that was, in quanta.
+  u64 emptyTank(u32 nodeId) {
+    for (auto& n : nodes_)
+      if (n.kind == NodeKind::Tank && n.id == nodeId) return std::exchange(n.storedQ, 0);
+    return 0;
+  }
 
   void setGravity(double g) { gravity_ = g; } // m/s^2
 

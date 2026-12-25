@@ -86,6 +86,22 @@ def world_tool(description: str, required: list[str] | None = None, **properties
 
 
 # What only the C++ engine has: its commands take these arguments as they are.
+OPEN = {"type": "number", "minimum": 0, "maximum": 1}
+BUILDING = {
+    "kind": {"type": "string", "description": "As parts lists them, e.g. struct.cement.4"},
+    "construct": {"type": "integer", "description": "Whose grid; without one a new construct begins at `at`"},
+    "at": PLACE,
+    "heading": PLACE,
+    "cell": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
+    "rot": {"type": "integer", "minimum": 0, "maximum": 23},
+    "material": {"type": "integer", "description": "Of blocks: 0 concrete, 1 brick, 2 dark stone, 3 steel"},
+    "part": {"type": "string", "description": "construct:part, e.g. 1:4"},
+}
+TYING = {
+    "to": {"type": "string", "description": "The part at the other end"},
+    "side": {"type": "integer", "description": "0, or 1 for the high side of a transformer"},
+    "to_side": {"type": "integer"},
+}
 WORLD_TOOLS: dict[str, dict] = {
     "tick": world_tool(
         "Pause the world with set_paused, then make this many ticks (60 a second) at once and wait for them.",
@@ -117,9 +133,10 @@ WORLD_TOOLS: dict[str, dict] = {
         "Have a player do something, and learn how it went: done, taken, too far...",
         ["player", "action"],
         player=PLAYER,
-        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land"]},
-        thing={"type": "string", "description": "What to lift or switch, or the ship whose helm to take, standing in it"},
+        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie"]},
+        thing={"type": "string", "description": "What to lift or switch, or the ship whose helm to take, standing in it, or the gate or valve to set"},
         on={"type": "boolean"},
+        **BUILDING, **TYING, open=OPEN,
     ),
     "crate": world_tool(
         "Put a loose crate somewhere.",
@@ -134,6 +151,16 @@ WORLD_TOOLS: dict[str, dict] = {
         ["at"],
         at=PLACE, world=WORLD, heading=PLACE,
     ),
+    "parts": world_tool("The kinds of parts that can be built."),
+    "build": world_tool(
+        "Put a part on the 0.25 m grid of a construct, or begin one at a place; says which part it is, as construct:part. "
+        "What stands there already is in things of kind pieces.",
+        ["kind"], world=WORLD, **{k: v for k, v in BUILDING.items() if k != "part"},
+    ),
+    "unbuild": world_tool("Take a part away, with its cables.", ["part"], part=BUILDING["part"]),
+    "tie": world_tool("Tie a cable between two parts, or take it away with on false.", ["part", "to"],
+                      part=BUILDING["part"], on={"type": "boolean", "default": True}, **TYING),
+    "set": world_tool("Open a gate or a valve so far.", ["thing", "open"], thing={"type": "string"}, open=OPEN),
     "dig": world_tool("Dig a ball out of the ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
     "fill": world_tool("Fill a ball with ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
     "pour": world_tool("Pour a ball of water.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),

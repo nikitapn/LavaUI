@@ -1309,6 +1309,7 @@ struct LFCmsFlood {
     float radius;
   };
   std::vector<Pour> pours;
+  std::vector<std::pair<vec3, u64>> spills; // from tanks that are gone
   std::vector<cms::HybridWater::Spring> springs; // copied into each job
   // The live stretches of the planet's rivers (lf_cms_rivers_run): their
   // springs go after the scene's, the orders to the next step, and its
@@ -1987,7 +1988,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
     std::lock_guard<std::mutex> lock(flood->pipesMutex);
     hasPipes = flood->pipes && !flood->pipes->edges().empty();
   }
-  if (!flood->wet && flood->pours.empty() && flood->activations.empty() && flood->springs.empty() && !flood->riverOrders &&
+  if (!flood->wet && flood->pours.empty() && flood->spills.empty() && flood->activations.empty() && flood->springs.empty() && !flood->riverOrders &&
       flood->riverSprings.empty() && !hasPipes && flood->puts.empty())
     return 0;
 
@@ -2007,6 +2008,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->edits = vol->editLog.size();
   flood->wet = true;
   auto pours = std::exchange(flood->pours, {});
+  auto spills = std::exchange(flood->spills, {});
   auto activations = std::exchange(flood->activations, {});
   auto puts = std::exchange(flood->puts, {});
   const bool touched = flood->copied && (!puts.empty() || flood->showing || !regions.empty());
@@ -2019,7 +2021,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
 
   const vec3 focus(focus_x, focus_y, focus_z);
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
-                                               pours = std::move(pours), ticks, focus, aging = flood->aging,
+                                               pours = std::move(pours), spills = std::move(spills), ticks, focus, aging = flood->aging,
                                                filmSeconds = flood->filmSeconds, gravity = flood->gravity,
                                                debugTiles = flood->debugTiles, solids = vol->solids, springs = std::move(springs),
                                                rivers = std::move(rivers), sceneSprings = flood->springs.size(),
@@ -2104,6 +2106,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           }
         }
         for (const auto& pour : pours) hw.pourSphere(pour.centre, pour.radius);
+        for (const auto& [at, quanta] : spills) hw.swe().depositFromMpm3D(at, vec3(0.0f), quanta);
         if (rivers) {
           ZoneScopedN("CMS hybrid rivers");
           hw.drainAt(rivers->empty);
@@ -3726,6 +3729,41 @@ uint32_t lf_cms_flood_turbines(const LFCmsFlood *flood, LFCmsTurbine *out, uint3
   for (const auto& e : flood->pipes->edges()) {
     if (e.kind != cms::PipeNetwork::EdgeKind::Turbine) continue;
     if (out && n < max) out[n] = {e.id, float(e.flowM3s), float(e.headM)};
+    ++n;
+  }
+  return n;
+}
+
+uint32_t lf_cms_flood_pipe_flows(const LFCmsFlood *flood, LFCmsTurbine *out, uint32_t max) {
+  if (!flood) return 0;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return 0;
+  uint32_t n = 0;
+  for (const auto& e : flood->pipes->edges()) {
+    if (out && n < max) out[n] = {e.id, float(e.flowM3s), float(e.headM)};
+    ++n;
+  }
+  return n;
+}
+
+void lf_cms_flood_empty_tank(LFCmsFlood *flood, uint32_t node) {
+  if (!flood) return;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return;
+  for (const auto& n : flood->pipes->nodes())
+    if (n.kind == cms::PipeNetwork::NodeKind::Tank && n.id == node && n.storedQ)
+      flood->spills.push_back({n.pos, flood->pipes->emptyTank(node)});
+}
+
+uint32_t lf_cms_flood_tanks(const LFCmsFlood *flood, LFCmsTank *out, uint32_t max) {
+  if (!flood) return 0;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return 0;
+  uint32_t n = 0;
+  for (const auto& node : flood->pipes->nodes()) {
+    if (node.kind != cms::PipeNetwork::NodeKind::Tank) continue;
+    if (out && n < max)
+      out[n] = {node.id, double(node.storedQ) * cms::PipeNetwork::kQuantum, double(node.capQ) * cms::PipeNetwork::kQuantum};
     ++n;
   }
   return n;

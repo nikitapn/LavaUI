@@ -75,6 +75,9 @@ class Remote : public Shown {
   std::vector<EntityId> machines() const override;
   std::vector<EntityId> ships() const override;
   std::optional<Thing> thing(EntityId id) const override;
+  const std::shared_ptr<const Parts>& parts() const override { return known_; }
+  PartRef partOf(EntityId machine) const override;
+  EntityId part(PartRef part) const override;
   std::optional<LooseState> loose(EntityId id) const override;
   std::optional<PlayerState> player(EntityId id) const override;
   std::optional<MachineState> machine(EntityId id) const override;
@@ -126,6 +129,7 @@ class Remote : public Shown {
   void steer(const Input& input);
   void place(EntityId id, const LooseState& state);
   void embody(EntityId id);
+  void moveGate(EntityId id);
   void show();
   void showLoose(EntityId id, double then);
   void showPlayer(EntityId id, double then);
@@ -158,8 +162,12 @@ class Remote : public Shown {
     Thing thing;
     /// Where it came to be. What moves says where it is itself.
     WorldId on;
+    PartRef part;
   };
   std::map<EntityId, Known> things_;
+  std::map<PartRef, EntityId> named_;
+  std::optional<Content> list_;
+  std::shared_ptr<const Parts> known_;
   std::map<EntityId, Track<LooseState>> loose_;
   /// A track leaves after its last pose is shown, unless carried locally.
   std::set<EntityId> moving_;

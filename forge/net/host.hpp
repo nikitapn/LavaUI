@@ -175,6 +175,7 @@ class Host {
     std::optional<Content> recipe, planet;
   };
   std::vector<Files> files_;
+  std::optional<Content> parts_;
   Nearby nearby_;
   std::vector<std::unique_ptr<Observer>> observers_;
   /// The world counts all inputs in one line; theirs are only theirs.

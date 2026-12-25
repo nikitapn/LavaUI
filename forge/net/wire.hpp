@@ -261,7 +261,7 @@ void io(A& a, ShipState& s) {
   within(a, s.push, 1), within(a, s.lift, 1), io(a, s.height);
 }
 template <class A>
-void io(A& a, MachineState& s) { io(a, s.on), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts); }
+void io(A& a, MachineState& s) { io(a, s.on), io(a, s.open), io(a, s.set), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts); }
 
 /// As it is, to the last bit: whoever guesses ahead goes on from it.
 template <class A>
@@ -309,7 +309,41 @@ void io(A& a, MeshSpec& s) { io(a, s.vertices), io(a, s.indices), io(a, s.pose);
 template <class A>
 void io(A& a, BlocksSpec::Block& b) { io(a, b.middle), io(a, b.half), io(a, b.stopsWater); }
 template <class A>
-void io(A& a, BlocksSpec& s) { io(a, s.pose), io(a, s.blocks), io(a, s.construct); }
+void io(A& a, BlocksSpec& s) { io(a, s.pose), io(a, s.blocks); }
+template <class A>
+void io(A& a, PartRef& p) { io(a, p.construct), io(a, p.part); }
+template <class A>
+void io(A& a, Cell& c) {
+  for (int& v : c) io(a, v), needs(a, v >= -kGridEnd && v <= kGridEnd);
+}
+template <class A>
+void io(A& a, Grid& g) { io(a, g.pose), io(a, g.cell), needs(a, g.cell >= 0.01f && g.cell <= 100); }
+/// Few kinds, many pieces: each kind is named once.
+template <class A>
+void io(A& a, PiecesSpec& s) {
+  io(a, s.construct), io(a, s.grid);
+  std::vector<std::string> kinds;
+  if constexpr (!A::kReads)
+    for (const Piece& p : s.pieces)
+      if (std::ranges::find(kinds, p.kind) == kinds.end()) kinds.push_back(p.kind);
+  io(a, kinds);
+  const size_t n = count(a, s.pieces.size());
+  if constexpr (A::kReads) s.pieces.clear();
+  for (size_t i = 0; i < n; ++i) {
+    if constexpr (A::kReads) {
+      if (!a.good) return;
+      s.pieces.emplace_back();
+    }
+    Piece& p = s.pieces[i];
+    uint32_t kind = uint32_t(std::ranges::find(kinds, p.kind) - kinds.begin());
+    io(a, p.part), io(a, kind), io(a, p.cell), io(a, p.rot), io(a, p.material), needs(a, p.rot < Turned::kWays);
+    if constexpr (A::kReads) kind < kinds.size() ? void(p.kind = kinds[kind]) : a.fail();
+  }
+}
+template <class A>
+void io(A& a, GateSpec& s) { io(a, s.pose), io(a, s.half), io(a, s.rise); }
+template <class A>
+void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::Tank); }
 template <class A>
 void io(A& a, TurbineSpec& s) { io(a, s.pose), io(a, s.size), io(a, s.bore), io(a, s.height), io(a, s.volts), io(a, s.maxWatts), io(a, s.efficiency); }
 template <class A>
@@ -338,5 +372,16 @@ template <class A>
 void io(A& a, LetGo& l) { io(a, l.throwing); }
 template <class A>
 void io(A& a, Switch& s) { io(a, s.machine), io(a, s.on); }
+template <class A>
+void io(A& a, Set& s) { io(a, s.machine), io(a, s.open); }
+template <class A>
+void io(A& a, Build& b) {
+  io(a, b.construct), io(a, b.pose), io(a, b.kind), io(a, b.cell), io(a, b.rot), io(a, b.material);
+  needs(a, b.kind.size() <= 64 && b.rot < Turned::kWays);
+}
+template <class A>
+void io(A& a, Unbuild& u) { io(a, u.part); }
+template <class A>
+void io(A& a, Tie& t) { io(a, t.a), io(a, t.b), io(a, t.aSide), io(a, t.bSide), io(a, t.on); }
 
 }  // namespace forge::net

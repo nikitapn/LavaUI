@@ -53,16 +53,64 @@ Outcome Simulation::World::act(entt::entity player, const LetGo& how) {
 
 Outcome Simulation::World::act(entt::entity player, const Switch& how) {
   Machine* machine = find<Machine>(how.machine);
-  if (!machine || !registry.any_of<Turbine, Lamp>(directory.find(how.machine))) return Outcome::NoSuchThing;
-  Land& in = on(directory.find(how.machine));
-  if (in.id != registry.get<On>(player).on) return Outcome::TooFar;
+  const entt::entity e = directory.find(how.machine);
+  const Plumbing* plumbing = machine ? registry.try_get<Plumbing>(e) : nullptr;
+  if (!machine || !(registry.any_of<Turbine, Lamp>(e) || (plumbing && plumbing->spec.is == PlumbingSpec::Is::Pump))) return Outcome::NoSuchThing;
+  Land& in = on(e);
   // It is a machine's middle that is known, and it is some metres large.
-  if (length(machine->at - registry.get<Player>(player).walk.head()) > kArmsReach + 2) return Outcome::TooFar;
+  if (in.id != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
   if (machine->state.on != how.on) {
     machine->state.on = how.on;
     in.pipesChanged = true;
   }
   return Outcome::Done;
+}
+
+bool Simulation::World::within(entt::entity player, DVec3 at, double far) const {
+  return length(at - registry.get<Player>(player).walk.head()) <= far;
+}
+
+Outcome Simulation::World::act(entt::entity player, const Set& how) {
+  const Machine* machine = find<Machine>(how.machine);
+  if (!machine) return Outcome::NoSuchThing;
+  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
+  return set(how.machine, how.open);
+}
+
+/// How far off something can be put up, taken down or tied, m.
+constexpr double kBuildReach = 12;
+
+Outcome Simulation::World::act(entt::entity player, const Build& how, PartRef& made) {
+  const WorldId on = registry.get<On>(player).on;
+  const PartDef* def = parts ? parts->find(how.kind) : nullptr;
+  if (!def || how.rot >= Turned::kWays) return Outcome::NoSuchThing;
+  const auto known = constructs.find(how.construct);
+  if (how.construct && known == constructs.end()) return Outcome::NoSuchThing;
+  if (how.construct && known->second.on != on) return Outcome::TooFar;
+  const Grid grid = how.construct ? known->second.grid : Grid{how.pose};
+  const auto [middle, half] = metres(grid, Piece{0, how.kind, how.cell, how.rot}.on(def->bounds));
+  if (!within(player, grid.out(middle), kBuildReach + length(half))) return Outcome::TooFar;
+  const Made is = build(how, on);
+  made = is.part;
+  return is.outcome;
+}
+
+Outcome Simulation::World::act(entt::entity player, const Unbuild& how) {
+  const Construct::Part* part = find(how.part);
+  if (!part) return Outcome::NoSuchThing;
+  const Construct& in = constructs.at(how.part.construct);
+  const auto [middle, half] = metres(in.grid, part->bounds);
+  if (in.on != registry.get<On>(player).on || !within(player, in.grid.out(middle), kBuildReach + length(half))) return Outcome::TooFar;
+  return unbuild(how.part);
+}
+
+Outcome Simulation::World::act(entt::entity player, const Tie& how) {
+  const Machine *a = find<Machine>(how.a), *b = find<Machine>(how.b);
+  if (!a || !b) return Outcome::NoSuchThing;
+  // One end is in the hand, and the other is as far off as a cable is long.
+  if (registry.get<On>(directory.find(how.b)).on != registry.get<On>(player).on) return Outcome::TooFar;
+  if (!within(player, a->at, kBuildReach) && !within(player, b->at, kBuildReach)) return Outcome::TooFar;
+  return tie(how);
 }
 
 void Simulation::World::answer(const Request& request) {
@@ -78,8 +126,12 @@ void Simulation::World::answer(const Request& request) {
     return;
   }
   if (known.request != request.id) {
-    const Outcome outcome = std::visit([&](const auto& action) { return act(e, action); }, request.action);
-    known = {request.player, request.id, outcome, tick};
+    PartRef made;
+    const Outcome outcome = std::visit([&](const auto& action) {
+      if constexpr (requires { act(e, action, made); }) return act(e, action, made);
+      else return act(e, action);
+    }, request.action);
+    known = {request.player, request.id, outcome, tick, made};
   }
   next.results.push_back(known);
 }

@@ -190,7 +190,7 @@ void Remote::begin(const Welcome& w) {
     Copy& copy = *copies_.emplace_back(std::make_unique<Copy>());
     copy.id = WorldId(copies_.size() - 1), copy.settings = &p.settings;
   }
-  sky_ = w.sky;
+  sky_ = w.sky, list_ = w.parts;
   seat();
   now_ = double(w.tick);
   stage_ = Stage::Loading;
@@ -207,7 +207,7 @@ Remote::Copy* Remote::there(WorldId on) const { return stage_ == Stage::Playing 
 
 void Remote::load() {
   const bool any = std::ranges::any_of(places_, &Place::ground);
-  loading_ = std::async(any ? std::launch::async : std::launch::deferred, [this, places = places_, parts = std::move(parts_)]() -> std::string {
+  loading_ = std::async(any || list_ ? std::launch::async : std::launch::deferred, [this, places = places_, parts = std::move(parts_)]() -> std::string {
     // Whatever path it is called by over there, only its name counts here.
     const auto find = [&](const Content& c) -> std::filesystem::path {
       const auto name = std::filesystem::path(c.name).filename();
@@ -219,6 +219,12 @@ void Remote::load() {
       }
       return {};
     };
+    if (list_) {
+      const auto file = find(*list_);
+      if (file.empty()) return "What can be built there is in another " + list_->name + " than the one here.";
+      std::string error;
+      if (!(known_ = readParts(file, error))) return error;
+    }
     std::span<const uint8_t> left = parts;
     const auto cut = [&left](uint64_t n) {
       const auto first = left.first(size_t(n));
@@ -284,9 +290,30 @@ void Remote::embody(EntityId id) {
     copy.wallsChanged = true;
     const BlocksSpec::Block wall{{0, t->size.y / 2 - 1, 0}, t->size * 0.5f, true};
     fix(meshOf({&wall, 1}), t->pose);
+  } else if (const auto* pieces = std::get_if<PiecesSpec>(&thing)) {
+    if (known_) copy.wallsChanged = true, fix(meshOf(blocksOf(*pieces, *known_)), pieces->grid.pose);
+  } else if (const auto* gate = std::get_if<GateSpec>(&thing)) {
+    copy.wallsChanged = true;
+    const BlocksSpec::Block panel{{}, gate->half, true};
+    fix(meshOf({&panel, 1}), panelAt(*gate, machine(id).value_or(MachineState{}).open));
   } else if (std::holds_alternative<LooseSpec>(thing) || std::holds_alternative<ShipSpec>(thing)) {
     if (const auto now = heard(id)) place(id, *now);
   }
+}
+
+void Remote::moveGate(EntityId id) {
+  const auto found = things_.find(id);
+  const auto* gate = stage_ == Stage::Playing && found != things_.end() ? std::get_if<GateSpec>(&found->second.thing) : nullptr;
+  if (!gate) return;
+  Copy& copy = in(found->second.on);
+  const auto solid = copy.solids.find(id);
+  if (solid == copy.solids.end()) return;
+  const Pose now = panelAt(*gate, machines_.at(id).second.open);
+  double at[3];
+  float turn[4];
+  put(at, now.at), put(turn, now.turn);
+  lf_physics_move(copy.physics, solid->second.body, at, turn);
+  copy.wallsChanged = true;
 }
 
 /// A loose thing stands where it was last heard of, for one to walk into.
@@ -333,8 +360,9 @@ void Remote::add(const Added& added) {
   for (const auto& one : added.things) {
     if (one.on >= copies_.size() || (one.loose && one.loose->on >= copies_.size()) || (one.player && one.player->on >= copies_.size()))
       return fail(kNowhere);
-    if (!things_.emplace(one.id, Known{one.thing, one.on}).second) continue;
+    if (!things_.emplace(one.id, Known{one.thing, one.on, one.part}).second) continue;
     next_.added.push_back(one.id);
+    if (one.part.construct) named_[one.part] = one.id;
     if (one.loose) {
       loose_[one.id].hear(added.tick, *one.loose);
       moving_.insert(one.id);
@@ -347,7 +375,10 @@ void Remote::add(const Added& added) {
 }
 
 void Remote::take(EntityId id) {
-  if (!things_.erase(id)) return;
+  const auto known = things_.find(id);
+  if (known == things_.end()) return;
+  if (const auto it = named_.find(known->second.part); it != named_.end() && it->second == id) named_.erase(it);
+  things_.erase(known);
   moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id), ships_.erase(id);
   for (auto& copy : copies_) {
     if (const auto it = copy->solids.find(id); it != copy->solids.end()) {
@@ -405,7 +436,7 @@ void Remote::sure(const Bytes& bytes) {
     you_ = m->player;
     me_ = std::make_unique<Me>();
   } else if (const auto* m = std::get_if<Answer>(&*message)) {
-    next_.results.push_back({you_, m->id, m->outcome, m->tick});
+    next_.results.push_back({you_, m->id, m->outcome, m->tick, m->part});
   }
 }
 
@@ -455,6 +486,7 @@ void Remote::fresh(const Bytes& bytes) {
       if (!r.good || it == machines_.end() || it->second.first >= head.tick) continue;
       it->second = {head.tick, s};
       next_.machines.push_back({id, s});
+      moveGate(id);
     } else if (kind == Kind::Ship) {
       ShipState s;
       io(r, s);
@@ -673,6 +705,11 @@ void Remote::flow(Copy& in) {
       if (const auto* built = std::get_if<BlocksSpec>(&thing)) {
         for (const auto& b : built->blocks)
           if (b.stopsWater) add(built->pose, b);
+      } else if (const auto* pieces = std::get_if<PiecesSpec>(&thing); pieces && known_) {
+        for (const auto& b : blocksOf(*pieces, *known_))
+          if (b.stopsWater) add(pieces->grid.pose, b);
+      } else if (const auto* gate = std::get_if<GateSpec>(&thing)) {
+        add(panelAt(*gate, machine(id).value_or(MachineState{}).open), {{}, gate->half, true});
       } else if (const auto* t = std::get_if<TurbineSpec>(&thing)) {
         add(t->pose, {{0, t->size.y / 2 - 1, 0}, t->size * 0.5f, true});
       }
@@ -803,6 +840,14 @@ std::vector<EntityId> Remote::ships() const {
 std::optional<Thing> Remote::thing(EntityId id) const {
   const auto it = things_.find(id);
   return it == things_.end() ? std::nullopt : std::optional(it->second.thing);
+}
+PartRef Remote::partOf(EntityId id) const {
+  const auto it = things_.find(id);
+  return it == things_.end() ? PartRef{} : it->second.part;
+}
+EntityId Remote::part(PartRef part) const {
+  const auto it = named_.find(part);
+  return it == named_.end() ? EntityId{} : it->second;
 }
 WorldId Remote::on(EntityId id) const {
   if (const auto it = loose_.find(id); it != loose_.end()) return loose(id).value_or(LooseState{}).on;

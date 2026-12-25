@@ -878,6 +878,21 @@ void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt);
 /// Writes up to `max` of the flood's turbine edges and returns how many it has.
 uint32_t lf_cms_flood_turbines(const LFCmsFlood *flood, LFCmsTurbine *out, uint32_t max);
 
+/// The same for every edge there is, pumps and valves too; the head only of
+/// turbines.
+uint32_t lf_cms_flood_pipe_flows(const LFCmsFlood *flood, LFCmsTurbine *out, uint32_t max);
+
+typedef struct LFCmsTank {
+  uint32_t node;
+  double   stored;    ///< m^3
+  double   capacity;
+} LFCmsTank;
+/// What is in a tank runs out where it stands, with the next step. To be asked
+/// before the pipes are set without it, or its water is gone with it.
+void lf_cms_flood_empty_tank(LFCmsFlood *flood, uint32_t node);
+/// Writes up to `max` of the pipes' tanks and returns how many there are.
+uint32_t lf_cms_flood_tanks(const LFCmsFlood *flood, LFCmsTank *out, uint32_t max);
+
 /// Reads live hydraulic telemetry from the flood's pipe network.
 void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats);
 
