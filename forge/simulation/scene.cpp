@@ -52,7 +52,7 @@ struct LooseBody {
   float density = 250;
 };
 struct Script {
-  std::string name;
+  std::string name, parameters;
 };
 struct Volume {
   struct Fluid {
@@ -259,7 +259,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
 
   // MARK: Nodes
   for (const auto& n : scene.nodes) {
-    if (n.script) left("the script " + n.script->name);
+    if (n.script && (n.voxel || n.terrain)) left("the script " + n.script->name);
     const std::string kind = n.mesh && n.mesh->primitive ? n.mesh->primitive->_0 : "";
     static const std::map<std::string, std::pair<Item::Is, float>> known{{"cube", {Item::Is::Box, 1}}, {"crate", {Item::Is::Crate, 0.6f}},
         {"sphere", {Item::Is::Ball, 1}}, {"plane", {Item::Is::Sheet, 1}}, {"ship", {Item::Is::Ship, 1}}};
@@ -285,6 +285,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       item.sides = at.scale * is->second.second;
     }
     if (group) item.sides = at.scale;
+    if (n.script) item.script = {n.script->name, n.script->parameters};
     if (item.is == Item::Is::Wax) {
       const scenefile::Volume& v = *n.volume;
       Wax& w = item.wax;

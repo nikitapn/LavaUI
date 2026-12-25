@@ -217,6 +217,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
         idl::ForgeNode node;
         node.id = n.id, node.parent = n.parent, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : n.item->is == Item::Is::Camera ? 3 : n.item->is == Item::Is::Wax ? 2 : n.item->is == Item::Is::Group ? 0 : 1;
+        if (n.item) node.script = n.item->script.name;
         s.nodes.push_back(node);
       }
       Arranger& things = engine.arranger();
@@ -227,7 +228,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         s.selectedTransform = transform(*is);
         const Surface& f = is->surface;
         const Light& l = is->light;
-        s.selectedDensity = is->density;
+        s.selectedDensity = is->density, s.selectedScriptParameters = is->script.parameters;
         if (is->is == Item::Is::Wax) {
           const Wax::Drive& d = is->wax.drive;
           s.selectedModel = is->wax.lamp ? 2 : 1, s.selectedClips = is->wax.clips, s.selectedBulbIntensity = is->wax.bulb;
@@ -236,6 +237,10 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         s.selectedCamera = {is->lens.fov, is->lens.near, is->lens.far, is->lens.width, is->lens.height, is->lens.clear};
         s.selectedMaterial = {f.color.x, f.color.y, f.color.z, f.opacity, f.emissive, f.metallic, f.roughness};
         s.selectedLight = {uint32_t(l.kind), l.color.x, l.color.y, l.color.z, l.intensity, l.range, l.radius, l.inner, l.outer};
+      }
+      for (const auto& [node, why] : engine.scripts().problems()) {
+        s.scriptProblems.push_back(why);
+        if (node == s.selected) s.selectedScriptProblem = why;
       }
       const WorldId on = things.world();
       s.voxelGravity = engine.shown()->settings(on).gravity;
@@ -459,8 +464,22 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetPreviewCamera(int32_t node) override {
     tried([&] { engine.preview(node); });
   }
-  idl::ForgeScripts LoadScripts(nprpc::flat::Span<char>) override { later("Running scripts"); }
-  void SetScript(int32_t, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { later("Running scripts"); }
+  idl::ForgeScripts LoadScripts(nprpc::flat::Span<char> path) override {
+    return tried([&] {
+      ScriptHost& scripts = engine.scripts();
+      scripts.load(str(path));
+      idl::ForgeScripts out;
+      out.version = scripts.version(), out.names = scripts.names(), out.fields = scripts.fields();
+      for (const auto& [node, why] : scripts.problems()) out.problems.push_back(why);
+      return out;
+    });
+  }
+  void SetScript(int32_t node, nprpc::flat::Span<char> name, nprpc::flat::Span<char> parameters) override {
+    auto is = engine.arranger().item(node);
+    if (!is) return unable("A script on a world");
+    is->script = {str(name), str(name).empty() ? "" : str(parameters)};
+    engine.arranger().change(node, *is, "Script of");
+  }
   idl::ForgeImport ImportModel(nprpc::flat::Span<char> path) override {
     return tried([&] {
       idl::ForgeImport out;

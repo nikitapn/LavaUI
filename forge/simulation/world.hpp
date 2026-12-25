@@ -450,6 +450,7 @@ struct Simulation::World {
   std::map<EntityId, Guise> guises;
   /// What things hang on (Item::under).
   std::map<EntityId, EntityId> hung;
+  std::map<EntityId, Script> scripts;
   /// By file, those that things here are made from.
   mutable std::map<std::string, std::shared_ptr<const Glb>> models;
   std::shared_ptr<const Glb> model(const std::string& file, std::string& error) const;

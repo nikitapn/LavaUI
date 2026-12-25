@@ -47,6 +47,8 @@ struct AgentAsk {
   std::optional<std::string> part, to, source;
   std::optional<int> side, to_side;
   std::optional<float> open;
+  std::optional<int> node;
+  std::optional<std::string> parameters;
   std::optional<double> day_minutes, tilt_degrees, speed, hour;
 };
 
@@ -146,7 +148,10 @@ struct AgentReply {
   std::optional<float> density;
   std::optional<uint64_t> tick;
   std::optional<bool> paused, opening, settled;
-  std::optional<std::vector<std::string>> skipped;
+  std::optional<std::vector<std::string>> skipped, scripts, problems;
+  std::optional<std::string> parameters;
+  /// Where its script has it.
+  std::optional<Point> seen;
   std::optional<std::vector<AgentPlayer>> players;
   std::optional<std::vector<AgentThing>> things;
   std::optional<uint32_t> count, width, height, frames, ground_chunks, camera_world, world_pictures;
@@ -694,6 +699,7 @@ void Agent::handle(const std::string& line, Answer answer) {
         things.set(known.at(*ask.mode));
       }
       if (ask.thing) things.choose(things.nodeOf(idOf(*ask.thing)));
+      if (ask.node) things.choose(*ask.node);
       if (what == "add") {
         static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}, {"camera", Item::Is::Camera}, {"lava", Item::Is::Wax}, {"group", Item::Is::Group}};
         if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light, a camera, a lava lamp, a group or a ship");
@@ -732,6 +738,27 @@ void Agent::handle(const std::string& line, Answer answer) {
       }
       reply.selected = things.chosen(), reply.undoes = things.undone(), reply.redoes = things.redone();
       if (is) reply.name = is->name, reply.target = point(is->pose.at), reply.sides = point(DVec3(is->sides)), reply.density = is->density;
+    } else if (cmd == "load_scripts" || cmd == "set_script") {
+      ScriptHost& scripts = engine_.scripts();
+      Arranger& things = engine_.arranger();
+      if (cmd == "load_scripts") {
+        scripts.load(need(ask.path, "path"));
+      } else {
+        const int node = ask.node ? *ask.node : ask.thing ? things.nodeOf(idOf(*ask.thing)) : things.chosen();
+        auto is = things.item(node);
+        if (!is) throw std::runtime_error("there is no such thing here");
+        if (ask.name) {
+          is->script = {*ask.name, ask.name->empty() ? "" : ask.parameters.value_or("")};
+          if (!things.change(node, *is, "Script of")) throw std::runtime_error("that cannot be so");
+        }
+        reply.name = is->script.name, reply.parameters = is->script.parameters;
+        // What is wrong with it shows with the next frame.
+        reply.seen = point(is->pose.at);
+        if (const View* view = engine_.view())
+          if (const auto by = view->played().find(things.thing(node)); by != view->played().end()) reply.seen = point(by->second.pose.at);
+      }
+      reply.scripts = scripts.names(), reply.problems.emplace();
+      for (const auto& [node, why] : scripts.problems()) reply.problems->push_back(why);
     } else if (cmd == "brush_undo") {
       engine_.brush().undo();
     } else if (cmd == "undo") {

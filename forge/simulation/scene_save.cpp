@@ -121,6 +121,8 @@ void wear(Json& n, const Item& is) {
     const double now = was && !was->holds<std::nullptr_t>() ? was->as<double>() : usual;
     if (std::abs(now - v) > 1e-6 * (1 + std::abs(v))) in[key] = number(v);
   };
+  if (is.script.name.empty()) drop(n, "script");
+  else n["script"]["name"] = is.script.name, n["script"]["parameters"] = is.script.parameters;
   if (is.is == Item::Is::Light) {
     const Light& l = is.light;
     Json& to = n["light"];

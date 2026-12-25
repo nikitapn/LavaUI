@@ -39,6 +39,7 @@ class Arranger {
     int parent = -1;
   };
   std::vector<Node> nodes();
+  bool scripted() const;
   int chosen() const { return chosen_; }
   void choose(int node);
   /// The world that is chosen, or that the chosen one is in.

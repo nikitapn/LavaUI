@@ -75,6 +75,19 @@ class View {
   /// The picture round everything, where no sky is: an .hdr, a folder of six
   /// pictures, or nothing. False with the reason, and then it is as before.
   bool surround(const std::string& file, std::string& error);
+  /// What scripts do to things, for the pictures to come: where they are seen
+  /// instead, and how. Who is not named is as it is. A loose thing is where it
+  /// lies, whatever a script says.
+  struct Played {
+    Pose pose;
+    Vec3 sides{1, 1, 1};
+    std::array<float, 4> color{1, 1, 1, 1};
+    /// Colour, bumps, metal and rough, glow: of the renderer, -1 for its own.
+    std::array<int32_t, 4> textures{-1, -1, -1, -1};
+    friend bool operator==(const Played&, const Played&) = default;
+  };
+  void play(std::map<EntityId, Played> all);
+  const std::map<EntityId, Played>& played() const { return played_; }
   /// Of a lava lamp: one of its clips, to look at (LavaLamp::show).
   void show(EntityId lamp, LavaLamp::Show how, const std::string& clip, float time);
   /// None while nobody looks at one.
@@ -179,7 +192,7 @@ class View {
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;
   const ModelLook* model(const Guise& guise);
-  uint32_t materialOf(const Guise& guise);
+  uint32_t materialOf(const Guise& guise, const std::array<int32_t, 4>& instead = {-1, -1, -1, -1});
   uint32_t shapeOf(const MeshSpec& from);
   void dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into, uint32_t material = 0) const;
   void drop(WaxLook& wax);
@@ -209,6 +222,7 @@ class View {
   Vec3 sun_{0, 1, 0};
   std::map<EntityId, LooseLook> loose_;
   std::map<EntityId, Pane> panes_;
+  std::map<EntityId, Played> played_;
   std::map<EntityId, WaxLook> waxes_;
   /// Taken away in this tick: who comes in its place goes on as it was.
   std::vector<WaxLook> gone_;

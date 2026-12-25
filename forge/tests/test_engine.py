@@ -945,6 +945,72 @@ class Arranging(unittest.TestCase):
                 for _ in range(5):
                     engine("undo")
 
+                # Scripts of a project move and paint what is seen, and nothing else.
+                library = pathlib.Path(folder) / "libScripts.so"
+                subprocess.run(["cc", "-shared", "-fPIC", "-Wall", "-Werror", "-I", str(ROOT / "ForgeSDK/Sources/CLavaForgeScriptABI/include"),
+                                str(ROOT / "forge/tests/test_scripts.c"), "-o", str(library), "-lm"], check=True)
+                with self.assertRaisesRegex(RuntimeError, "no script library"):
+                    engine("load_scripts", path=folder + "/none.so")
+                broken = pathlib.Path(folder) / "broken.so"
+                broken.write_text("nothing")
+                with self.assertRaises(RuntimeError):
+                    engine("load_scripts", path=str(broken))
+                self.assertEqual(engine("load_scripts", path=str(library))["scripts"], ["Slide", "Ring", "Paint", "Chase", "Wrong"])
+                engine("set_orbit_camera", look_from=[0, 7, -30], target=[0, 0.5, -40])
+                added = lambda kind, at, called, **how: (engine("arrange", action="add", kind=kind, at=at, name=called, **how),
+                                                         engine("arrange", action="")["selected"])[1]
+                script = lambda node, *to: engine("set_script", node=node, **dict(zip(("name", "parameters"), to)))
+                on = lambda ticks: [(engine("tick", ticks=10), engine.picture()) for _ in range(ticks // 10)]
+                slides = added("cube", [-3, 0.5, -40], "Goal", color=[1, 0, 0])
+                script(slides, "Slide", "speed = 2")
+                engine.picture()
+                near(script(slides)["seen"], [-3, 0.5, -40])
+                on(60)
+                near(script(slides)["seen"], [-1, 0.5, -40])
+                near(engine("arrange")["target"], [-3, 0.5, -40])
+                chases = added("sphere", [5, 3, -40], "Chaser")
+                script(chases, "Chase")
+                on(30)
+                near(script(chases)["seen"], [0, 3, -40])
+                # Another speed: it starts over from where it is, and undone it does as before.
+                script(slides, "Slide", "speed = 0"), on(30)
+                near(script(slides)["seen"], [0, 0.5, -40])
+                self.assertEqual(engine("undo") and script(slides)["parameters"], "speed = 2")
+                script(slides, "Slide", "bad"), engine.picture()
+                self.assertEqual(script(slides)["problems"], ['Goal: Slide refused "bad": bad is no number'])
+                script(slides, "None"), engine.picture()
+                self.assertEqual(script(slides)["problems"], ["Goal: there is no script None"])
+                script(slides, "Wrong"), on(10)
+                self.assertEqual(script(slides)["problems"], [])
+                green = lambda p: count(p, lambda rgb: rgb[1] > 40 and rgb[1] > 2 * max(rgb[0], rgb[2]))
+                usual = green(engine.picture())
+                script(slides, "Paint"), on(10)
+                self.assertGreater(green(engine.picture()), usual + 300)
+                # While no time goes by, no script goes on; and one taken off leaves nothing behind.
+                script(slides, "Slide", "speed = 1"), on(10)
+                rests = script(slides)["seen"]
+                engine.picture(), engine.picture()
+                near(script(slides)["seen"], rests)
+                script(slides, ""), engine.picture()
+                near(script(slides)["seen"], [-3, 0.5, -40])
+                self.assertLess(abs(green(engine.picture()) - usual), 30)
+                group = added("group", [2, 0, -40], "Round")
+                hangs = added("cube", [4, 0.5, -40], "On it")
+                script(group, "Ring"), on(10)
+                # Up by one, and a quarter round with what it hangs on.
+                near(script(hangs)["seen"], [2, 1.5, -42])
+                # Another library, and the same scripts go on.
+                os.utime(library, (1, 1))
+                engine("load_scripts", path=str(library)), on(10)
+                near(script(hangs)["seen"], [2, 1.5, -42])
+                # Taken off, what it moved is back too, and what others move stays.
+                script(slides, "Slide", "speed = 2"), on(30)
+                script(group, ""), engine.picture()
+                near(script(hangs)["seen"], [4, 0.5, -40])
+                near(script(slides)["seen"], [-2, 0.5, -40])
+                for node in (slides, chases, group):
+                    engine("arrange", node=node, action="delete")
+
                 # The wax of a lava lamp goes on by itself, and through a change to the lamp.
                 engine("arrange", action="add", kind="lava", at=[0, 0, -30])
                 engine("set_orbit_camera", look_from=[0, 1.2, -25.5], target=[0, 1.1, -30])

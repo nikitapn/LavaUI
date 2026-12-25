@@ -104,6 +104,7 @@ std::optional<Item> Simulation::World::item(EntityId id) const {
   out.on = registry.get<On>(e).on, out.density = 0;
   if (const auto it = names.find(id); it != names.end()) out.name = it->second;
   if (const auto it = hung.find(id); it != hung.end()) out.under = it->second;
+  if (const auto it = scripts.find(id); it != scripts.end()) out.script = it->second;
   if (const LightSpec* light = registry.try_get<LightSpec>(e)) return out.is = Item::Is::Light, out.pose = light->pose, out.light = light->light, out;
   if (const CameraSpec* camera = registry.try_get<CameraSpec>(e)) return out.is = Item::Is::Camera, out.pose = camera->pose, out.lens = camera->lens, out;
   if (const GroupSpec* group = registry.try_get<GroupSpec>(e)) return out.is = Item::Is::Group, out.pose = group->pose, out.sides = group->sides, out;
@@ -157,6 +158,8 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   const auto hang = [&](EntityId id) {
     if (as.under) hung[id] = as.under;
     else hung.erase(id);
+    if (as.script.name.empty()) scripts.erase(id);
+    else scripts[id] = as.script;
   };
   std::shared_ptr<const Glb> glb;
   if (as.is == Item::Is::Model) {
@@ -191,7 +194,7 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   if (const auto old = instead ? this->item(instead) : std::nullopt) {
     const entt::entity e = directory.find(instead);
     Item same = *old;
-    same.pose = as.pose, same.name = as.name, same.under = as.under;
+    same.pose = as.pose, same.name = as.name, same.under = as.under, same.script = as.script;
     if (as.is == Item::Is::Ship) same.sides = as.sides, same.surface = as.surface;
     if (as.is != Item::Is::Light) same.light = as.light;
     if (as.is != Item::Is::Camera) same.lens = as.lens;
@@ -261,6 +264,7 @@ std::shared_ptr<const Glb> Simulation::World::model(const std::string& file, std
 }
 
 std::shared_ptr<const Glb> Simulation::model(const std::string& file, std::string& error) const { return world_->model(file, error); }
+bool Simulation::scripted() const { return !world_->scripts.empty(); }
 std::optional<Item> Simulation::item(EntityId id) const { return world_->item(id); }
 EntityId Simulation::arrange(const Item& item, EntityId instead) { return world_->arrange(item, instead); }
 

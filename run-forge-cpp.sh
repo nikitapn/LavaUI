@@ -1,6 +1,7 @@
 #!/bin/bash
 # LavaForge on the C++ engine (docs/forge-cpp-rewrite.md), optimised, from a
-# build folder of its own. Arguments go to the app: a scene to open.
+# build folder of its own. Arguments go to the app: a project folder to open,
+# such as Examples/ForgeDemo.
 set -euo pipefail
 cd "$(dirname "$0")"
 [ -d build-forge ] || meson setup build-forge --buildtype=release

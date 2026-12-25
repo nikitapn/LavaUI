@@ -176,6 +176,8 @@ std::vector<Arranger::Node> Arranger::nodes() {
   return all;
 }
 
+bool Arranger::scripted() const { return engine_.world() && engine_.world()->scripted(); }
+
 std::vector<int> Arranger::family(int node) {
   std::vector<int> out;
   std::set<int> in{node};

@@ -166,6 +166,11 @@ struct Saved {
     EntityId id, under;
   };
   std::vector<Hung> hung;
+  struct Bound {
+    EntityId id;
+    Script is;
+  };
+  std::vector<Bound> scripts;
   std::vector<Of<SolidMesh>> meshes;
   std::vector<Of<SolidBox>> boxes;
   std::vector<Of<Structure>> structures;
@@ -313,6 +318,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   for (const auto [e, id, wax] : registry.view<Id, WaxSpec>().each()) out.waxes.push_back({id.id, at(e), wax});
   for (const auto [e, id, group] : registry.view<Id, GroupSpec>().each()) out.groups.push_back({id.id, at(e), group});
   for (const auto& [id, on] : hung) out.hung.push_back({id, on});
+  for (const auto& [id, is] : scripts) out.scripts.push_back({id, is});
   for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine, Gate>).each()) out.boxes.push_back({id.id, at(e), box});
   for (const auto [e, id, built] : registry.view<Id, Structure>(entt::exclude<Pieces>).each()) out.structures.push_back({id.id, at(e), built});
   for (const auto [e, id, l] : registry.view<Id, Loose>().each()) {
@@ -443,6 +449,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   for (const auto& s : in.waxes) good &= bool(lava(*lands[s.on], s.is, s.id));
   for (const auto& s : in.groups) good &= bool(group(*lands[s.on], s.is, s.id));
   for (const auto& h : in.hung) hung[h.id] = h.under;
+  for (const auto& s : in.scripts) scripts[s.id] = s.is;
   for (const auto& s : in.boxes) good &= bool(box(*lands[s.on], s.is, s.id));
   for (auto& s : in.structures) good &= bool(structure(*lands[s.on], std::move(s.is), s.id));
   for (const auto& s : in.turbines) good &= bool(turbine(*lands[s.on], s.is.spec, s.is.on, s.id));

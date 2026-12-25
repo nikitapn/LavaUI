@@ -12,6 +12,7 @@
 #include "builder.hpp"
 #include "forge/client/view.hpp"
 #include "forge/net/remote.hpp"
+#include "scripts.hpp"
 
 namespace forge {
 
@@ -132,6 +133,7 @@ class Engine {
   Builder& builder() { return builder_; }
   Brush& brush() { return brush_; }
   Arranger& arranger() { return arranger_; }
+  ScriptHost& scripts() { return scripts_; }
   /// Light to see by over flat ground.
   bool studio() const { return studio_; }
   void setStudio(bool on) { studio_ = on, changed(); }
@@ -284,6 +286,7 @@ class Engine {
   Builder builder_{*this};
   Brush brush_{*this};
   Arranger arranger_{*this};
+  ScriptHost scripts_;
   bool studio_ = true;
   /// What the app has in its list is out of date, and when it was told last.
   bool listStale_ = false;

@@ -232,6 +232,13 @@ struct Guise {
   uint32_t mesh = 0;
   friend bool operator==(const Guise&, const Guise&) = default;
 };
+/// Something of the project that moves and paints it, for whoever looks
+/// (engine/scripts.hpp). `name = value; …`
+struct Script {
+  std::string name, parameters;
+  friend bool operator==(const Script&, const Script&) = default;
+};
+
 /// Shines along its own -Z, as the camera of a scene looks.
 struct Light {
   enum class Kind : uint8_t { Sun, Bulb, Spot };
@@ -307,6 +314,7 @@ struct Item {
   /// What it hangs on, in the same world. All places are in the world's space
   /// all the same: who moves one moves what hangs on it.
   EntityId under{};
+  Script script{};
   /// As of a Guise.
   std::string model{};
   uint32_t mesh = 0;
@@ -518,6 +526,8 @@ class Simulation : public Shown {
   EntityId addShip(const ShipSpec& spec, WorldId on = 0);
   /// Nothing for what is neither, and for shapes that are no boxes.
   std::optional<Item> item(EntityId id) const;
+  /// Any that has a script.
+  bool scripted() const;
   /// One that something here is made from, or could be.
   std::shared_ptr<const Glb> model(const std::string& file, std::string& error) const;
   /// `instead`: of that one, which keeps its id if only its place is another.

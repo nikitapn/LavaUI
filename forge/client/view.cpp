@@ -141,7 +141,7 @@ void View::clear() {
     for (const int32_t t : file.textures) lf_renderer_destroy_texture(renderer_, t);
   }
   for (auto& [id, wax] : waxes_) drop(wax);
-  waxes_.clear();
+  waxes_.clear(), played_.clear();
   panes_.clear(), shining_.clear(), files_.clear();
   loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
   world_ = nullptr;
@@ -239,16 +239,20 @@ const View::ModelLook* View::model(const Guise& guise) {
 }
 
 /// 0 for what needs none.
-uint32_t View::materialOf(const Guise& guise) {
+uint32_t View::materialOf(const Guise& guise, const std::array<int32_t, 4>& instead) {
+  static const ModelLook nothing;
   const ModelLook* m = model(guise);
-  if (!m || m->plain()) return 0;
+  const bool painted = std::ranges::any_of(instead, [](int32_t t) { return t >= 0; });
+  if (!painted && (!m || m->plain())) return 0;
+  if (!m) m = &nothing;
   const Surface& s = guise.surface;
   LFMaterial is{};
   is.color[0] = s.color.x, is.color[1] = s.color.y, is.color[2] = s.color.z, is.color[3] = s.opacity;
   is.metallic = s.metallic, is.roughness = std::max(s.roughness, 0.04f), is.emissive = s.emissive, is.normal_strength = m->bumpiness, is.checker = s.checker;
   is.shading_model = s.bends > 0 ? LF_SHADING_GLASS : m->unlit ? LF_SHADING_UNLIT : LF_SHADING_PBR;
   is.ior = s.bends, is.thickness = s.thickness;
-  is.albedo_tex = m->albedo, is.normal_tex = m->bumps, is.mr_tex = m->metal, is.emissive_tex = m->glow;
+  const auto of = [&](size_t slot, int32_t own) { return instead[slot] >= 0 ? instead[slot] : own; };
+  is.albedo_tex = of(0, m->albedo), is.normal_tex = of(1, m->bumps), is.mr_tex = of(2, m->metal), is.emissive_tex = of(3, m->glow);
   char why[256]{};
   return lf_renderer_create_material(renderer_, &is, why, sizeof why);
 }
@@ -306,6 +310,41 @@ bool View::surround(const std::string& file, std::string& error) {
   }
   surrounding_ = file;
   return true;
+}
+
+void View::play(std::map<EntityId, Played> all) {
+  if (!world_) return void(played_.clear());
+  // Back as they are.
+  const std::map<EntityId, Played> before = played_;
+  for (const auto& [id, was] : before)
+    if (!all.contains(id)) {
+      if (!panes_.contains(id) && !shining_.contains(id) && !waxes_.contains(id)) continue;
+      forget(id), meet(id);
+      for (WaxLook& wax : gone_) drop(wax);
+      gone_.clear();
+    }
+  for (const auto& [id, to] : all) {
+    if (const auto light = shining_.find(id); light != shining_.end()) {
+      light->second.is.pose = to.pose;
+    } else if (const auto wax = waxes_.find(id); wax != waxes_.end()) {
+      WaxSpec& is = wax->second.is;
+      is.pose = to.pose, is.sides = to.sides, is.surface.color = {to.color[0], to.color[1], to.color[2]}, is.surface.opacity = to.color[3];
+    } else if (const auto guise = world_->guise(id); guise && !loose_.contains(id)) {
+      const auto was = played_.find(id);
+      const bool known = was != played_.end() && panes_.contains(id);
+      if (known && was->second == to) continue;
+      // The renderer has it among what stands still.
+      if (!panes_.contains(id)) forget(id);
+      Pane& pane = panes_[id];
+      const Guise had = std::exchange(pane.guise, *guise);
+      pane.pose = to.pose, pane.on = world_->on(id), pane.guise.sides = to.sides;
+      pane.guise.surface.color = {to.color[0], to.color[1], to.color[2]}, pane.guise.surface.opacity = to.color[3];
+      if (known && had.surface == pane.guise.surface && was->second.textures == to.textures) continue;
+      lf_renderer_destroy_material(renderer_, pane.material);
+      pane.material = materialOf(pane.guise, to.textures);
+    }
+  }
+  played_ = std::move(all);
 }
 
 void View::drop(WaxLook& wax) {
@@ -487,6 +526,7 @@ void View::meet(EntityId id) {
 }
 
 void View::forget(EntityId id) {
+  played_.erase(id);
   for (Side& s : sides_)
     if (const auto it = s.standing.find(id); it != s.standing.end()) {
       lf_renderer_remove_group(renderer_, it->second);

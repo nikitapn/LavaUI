@@ -86,6 +86,7 @@ void settle(Camera& camera, const Simulation& world, const std::vector<Pose>& pl
 Engine::~Engine() {
   if (opening_.valid()) opening_.wait();
   if (coming_.valid()) coming_.wait();
+  scripts_.reset();
   if (view_) {
     std::string ignored;
     view_->show(nullptr, {}, ignored);
@@ -199,7 +200,7 @@ void Engine::close() {
   camera_.on = 0;
   if (view_) view_->show(nullptr, camera_, ignored);
   world_.reset(), remote_.reset();
-  builder_.reset(), brush_.reset(), arranger_.reset(), toldOf_.reset();
+  builder_.reset(), brush_.reset(), arranger_.reset(), toldOf_.reset(), scripts_.reset();
   if (previewed_ >= 0) preview(-1);
   clipOf_ = -1;
   name_.clear(), path_.clear(), skipped_.clear();
@@ -621,6 +622,7 @@ void Engine::frame(double delta) {
   if (touch_.down && (pressed_ -= delta) <= 0) touch_.down = false;
   moveCamera(float(delta));
   builder_.frame(), brush_.frame(), arranger_.frame();
+  if (world_ && scripts_.frame(arranger_, view_.get(), double(world_->tick()) * kTick + (paused_ ? 0 : owed_))) changed();
   sinceList_ += delta;
   if (display_ && listStale_ && sinceList_ >= 0.25) listStale_ = false, sinceList_ = 0, display_->sceneChanged();
   if (const auto is = display_ ? arranger_.item(arranger_.chosen()) : std::nullopt; is != toldOf_) {
@@ -1078,7 +1080,9 @@ void Engine::drawPreview() {
   if (to.width != is->lens.width || to.height != is->lens.height) preview(previewed_);
   const auto slot = to.next();
   if (!slot) return;
-  View::Shot shot{.camera = {.target = is->pose.at, .on = is->on, .turn = is->pose.turn, .distance = 0, .fovY = is->lens.fov * std::numbers::pi_v<float> / 180},
+  const auto by = view_->played().find(arranger_.thing(previewed_));
+  const Pose pose = by == view_->played().end() ? is->pose : by->second.pose;
+  View::Shot shot{.camera = {.target = pose.at, .on = is->on, .turn = pose.turn, .distance = 0, .fovY = is->lens.fov * std::numbers::pi_v<float> / 180},
                   .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = to.width, .height = to.height, .studio = studio_, .aside = true, .lens = is->lens};
   const int fence = view_->draw(1, *slot, shot);
   if (fence == -2) return;

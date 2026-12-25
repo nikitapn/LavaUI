@@ -143,8 +143,9 @@ if libdrm_dep.found() and nprpc_peers
     cpp_args: ['-w'], dependencies: nprpc_dep,
   )
   forge_engine_lib = static_library(
-    'forge_engine', 'engine/agent.cpp', 'engine/arranger.cpp', 'engine/brush.cpp', 'engine/builder.cpp', 'engine/desk.cpp', 'engine/editor.cpp', 'engine/engine.cpp',
+    'forge_engine', 'engine/agent.cpp', 'engine/arranger.cpp', 'engine/brush.cpp', 'engine/builder.cpp', 'engine/desk.cpp', 'engine/editor.cpp', 'engine/engine.cpp', 'engine/scripts.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include'],
+    include_directories: include_directories('../ForgeSDK/Sources/CLavaForgeScriptABI/include'),
     link_with: forge_peers_lib,
     dependencies: [forge_client_dep, forge_net_dep, nprpc_dep],
     override_options: ['warning_level=3'],
@@ -160,6 +161,7 @@ if libdrm_dep.found() and nprpc_peers
   forge_engine_exe = executable(
     'LavaForgeEngine', 'engine/main.cpp',
     cpp_args: forge_parts_args + ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'],
+    include_directories: include_directories('../ForgeSDK/Sources/CLavaForgeScriptABI/include'),
     link_with: forge_engine_lib,
     dependencies: [forge_client_dep, forge_quic_dep, nprpc_dep, libdrm_dep],
     override_options: ['warning_level=3'],

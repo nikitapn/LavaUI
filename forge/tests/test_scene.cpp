@@ -490,8 +490,10 @@ TEST_F(Scene, WhatHangsOnWhatStays) {
   EXPECT_FALSE(sim->arrange(wrong));
   // Changed, it is another thing, and what hung on it does still.
   Item post = at("Post");
-  post.surface.color = {0, 1, 0};
+  post.surface.color = {0, 1, 0}, post.script = {"Bob", "speed = 3"};
+  EXPECT_FALSE(sim->scripted());
   ASSERT_TRUE(sim->arrange(post, id("Post")));
+  EXPECT_TRUE(sim->scripted());
   EXPECT_EQ(at("Knob").under, id("Post"));
   // The place of what is moved is its own: who moves the rest is an editor.
   Item set = at("Set");
@@ -513,6 +515,7 @@ TEST_F(Scene, WhatHangsOnWhatStays) {
       EXPECT_LT(length(is.pose.at - was.pose.at), 1e-5) << name;
       EXPECT_GT(std::abs((is.pose.turn.inverse() * was.pose.turn).w), 1 - 1e-6f) << name;
       EXPECT_LT(length(is.sides - was.sides), 1e-5f) << name;
+      EXPECT_EQ(is.script, was.script) << name;
     }
     EXPECT_EQ(at("Fresh").under, id("Holds"));
     EXPECT_EQ(at("Holds").under, id("Post"));
