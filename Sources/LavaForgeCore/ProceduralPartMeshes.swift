@@ -38,6 +38,8 @@ public enum ProceduralPartMeshes {
         case "logic.hmi":       return makeHMIHousing(cs: cs)
         case "logic.hmi.screen": return makeHMIScreenQuad(cs: cs)
         case "drill.core":      return makeCoreDrill(cs: cs)
+        case "well.head":       return makeWellhead(cs: cs)
+        case "well.preventer":  return makePreventer(cs: cs)
         case "logic.float":     return makeFloat(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
@@ -523,21 +525,78 @@ public enum ProceduralPartMeshes {
         return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
     }
 
-    /// Four legs, a mast between them, and the motor that turns the rod.
+    /// For the catalogue: a mast on four legs, and what stands and hangs in it.
     private static func makeCoreDrill(cs: Float) -> MeshData {
+        var b = Builder()
+        let middle: Float = 9.5, top: Float = 57
+        func tube(_ from: Vec3, _ to: Vec3, _ a: Float, _ c: Float? = nil, _ sides: Int = 8) {
+            b.addCylinder(from: from * cs, to: to * cs, radiusA: a * cs, radiusB: (c ?? a) * cs, sides: sides)
+        }
+        func box(_ lo: Vec3, _ hi: Vec3) { b.addBox(min: lo * cs, max: hi * cs) }
+        func leg(_ corner: Int, _ y: Float) -> Vec3 {
+            let wide = 9.0 - 7.2 * y / top
+            return Vec3(middle + (corner == 0 || corner == 3 ? -wide : wide), y, middle + (corner < 2 ? -wide : wide))
+        }
+        for c in 0..<4 {
+            let next = (c + 1) % 4
+            tube(leg(c, 3), leg(c, top), 0.42, 0.3)
+            for k in 0..<6 {
+                let low = 12 + 7.5 * Float(k), high = low + 7.5
+                tube(leg(c, low), leg(next, low), 0.2, nil, 6)
+                tube(leg(c, low), leg(next, high), 0.14, nil, 6)
+                tube(leg(next, low), leg(c, high), 0.14, nil, 6)
+            }
+        }
+        box(Vec3(middle - 2.3, top - 0.4, middle - 2.3), Vec3(middle + 2.3, top + 0.4, middle + 2.3))
+        tube(Vec3(middle, 3, middle), Vec3(middle, 7, middle), 2.4, nil, 20)
+        tube(Vec3(middle, 7, middle), Vec3(middle, top, middle), 0.36)
+        tube(Vec3(middle, 38, middle), Vec3(middle, 42, middle), 1.5, nil, 16)
+        box(Vec3(2.5, 3, 1.5), Vec3(16.5, 9, 5.5))
+        box(Vec3(2.5, 3, 14), Vec3(16.5, 7, 17.5))
+        return b.finish()
+    }
+
+    /// Valves one on the other over the hole, and an arm to each side.
+    private static func makeWellhead(cs: Float) -> MeshData {
+        var b = Builder()
+        let m: Float = 4.5
+        func tube(_ from: Vec3, _ to: Vec3, _ a: Float, _ sides: Int = 20) {
+            b.addCylinder(from: from * cs, to: to * cs, radiusA: a * cs, sides: sides)
+        }
+        for (lo, hi, wide) in [(0, 2.5, 4.6), (2.5, 3, 2.9), (2.6, 5, 1.3), (5, 5.5, 1.9), (8, 8.5, 1.9), (8.5, 9.4, 1.1), (9.4, 12, 0.8), (12, 12.4, 1.3), (12.4, 13.4, 0.9)] as [(Float, Float, Float)] {
+            tube(Vec3(m, lo, m), Vec3(m, hi, m), wide)
+        }
+        b.addBox(min: Vec3(m - 1.7, 5.5, m - 1.5) * cs, max: Vec3(m + 1.7, 8, m + 1.5) * cs)
+        for way: Float in [-1, 1] {
+            tube(Vec3(m + way * 1.6, 6.8, m), Vec3(m + way * 4, 6.8, m), 0.75)
+            tube(Vec3(m + way * 3.9, 6.8, m), Vec3(m + way * 4.4, 6.8, m), 1.2)
+        }
+        for (height, out, wide) in [(6.8, 3, 1.7), (10.6, 2, 1.2)] as [(Float, Float, Float)] {
+            let middle = Vec3(m, height, m + out)
+            tube(Vec3(m, height, m), middle, 0.28, 10)
+            func at(_ i: Int) -> Vec3 { middle + Vec3(cos(Float(i) * .pi / 8), sin(Float(i) * .pi / 8), 0) * wide }
+            for i in 0..<16 { tube(at(i), at(i + 1), 0.16, 8) }
+            for i in 0..<4 { tube(middle, at(i * 4), 0.12, 6) }
+        }
+        return b.finish()
+    }
+
+    /// Bottles that hold the pressure to shut it with, and the lever.
+    private static func makePreventer(cs: Float) -> MeshData {
         var b = Builder()
         func tube(_ from: Vec3, _ to: Vec3, _ a: Float, _ c: Float? = nil, _ sides: Int = 18) {
             b.addCylinder(from: from * cs, to: to * cs, radiusA: a * cs, radiusB: (c ?? a) * cs, sides: sides)
         }
-        for x: Float in [-0.1, 3.1] {
-            for z: Float in [-0.1, 3.1] {
-                tube(Vec3(x, 0.5, z), Vec3(x, 0.75, z), 0.42, nil, 14)
-                tube(Vec3(x, 0.6, z), Vec3(1.5 + (x - 1.5) * 0.16, 11.2, 1.5 + (z - 1.5) * 0.16), 0.13, 0.09, 10)
-            }
+        b.addBox(min: Vec3(-0.4, 0, -0.4) * cs, max: Vec3(7.4, 1.2, 4.4) * cs)
+        b.addBox(min: Vec3(-0.3, 1.2, 3.6) * cs, max: Vec3(7.3, 6.2, 4.2) * cs)
+        for i in 0..<4 {
+            let x = 0.8 + 1.75 * Float(i)
+            tube(Vec3(x, 1.2, 1.6), Vec3(x, 6, 1.6), 0.78)
+            tube(Vec3(x, 6, 1.6), Vec3(x, 6.7, 1.6), 0.78, 0.25)
+            tube(Vec3(x, 6.7, 1.6), Vec3(x, 7.2, 1.6), 0.2, nil, 8)
         }
-        for (lo, hi, a, c) in [(11.1, 11.45, 0.5, 0.3), (0.5, 11.2, 0.1, 0.1), (5.2, 7.2, 0.62, 0.62), (7.2, 7.7, 0.62, 0.25), (4.7, 5.2, 0.25, 0.62), (0.45, 0.95, 0.55, 0.4)] as [(Float, Float, Float, Float)] {
-            tube(Vec3(1.5, lo, 1.5), Vec3(1.5, hi, 1.5), a, c)
-        }
+        tube(Vec3(0.8, 7, 1.6), Vec3(6.05, 7, 1.6), 0.16, nil, 8)
+        tube(Vec3(3.5, 4.5, 4.4), Vec3(3.5, 7.4, 5.2), 0.16, nil, 8)
         return b.finish()
     }
 

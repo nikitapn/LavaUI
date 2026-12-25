@@ -9,8 +9,8 @@
 
 namespace forge {
 
-enum class Rock : uint8_t { Soil, Clay, Sandstone, Shale, Limestone, Granite };
-constexpr size_t kRocks = 6;
+enum class Rock : uint8_t { Soil, Clay, Sandstone, Shale, Limestone, Granite, Oil };
+constexpr size_t kRocks = 7;
 const char* nameOf(Rock rock);
 
 /// What a drill brought up: such rock down to so many metres.
@@ -38,15 +38,20 @@ class Geology {
     DVec3 middle;  ///< at the height of the planet's radius
     double wide;   ///< m, to where it is 0.6 as high
     double high;   ///< m
+    double rich, push;  ///< how much is in it and how hard it presses, 0 to 1
   };
   std::vector<Trap> near(DVec3 place) const;
   /// Over the planet's radius, or over 0 where it is flat.
   double height(DVec3 place) const;
+  /// How far up everything lies there from where it would.
+  double bend(DVec3 place) const;
+  /// The rock under a trap that oil can be in: sandstone below shale, at a depth
+  /// that can be drilled to under ground that is so high there. Where that
+  /// begins, if nothing were bent; some traps have none.
+  std::optional<double> reservoir(const Trap& trap, double ground) const;
 
  private:
   double hills(DVec3 p, double wide, uint32_t which) const;
-  double bend(DVec3 place) const;
-
   struct Layer {
     double from;  ///< its lower side, m
     Rock is;

@@ -25,7 +25,7 @@ double dice(uint32_t seed, int64_t x, int64_t y, int64_t z) {
 }  // namespace
 
 const char* nameOf(Rock rock) {
-  constexpr std::array<const char*, kRocks> kNames{"soil", "clay", "sandstone", "shale", "limestone", "granite"};
+  constexpr std::array<const char*, kRocks> kNames{"soil", "clay", "sandstone", "shale", "limestone", "granite", "OIL"};
   return size_t(rock) < kNames.size() ? kNames[size_t(rock)] : "rock";
 }
 
@@ -79,12 +79,23 @@ std::vector<Geology::Trap> Geology::near(DVec3 place) const {
         // The areas are cubes, of which only a shell as thick as one counts.
         const DVec3 at = DVec3{double(x) + roll(1), double(y) + roll(2), double(z) + roll(3)} * kArea;
         if (roll(4) > 0.6 || std::abs(height(at)) > kArea / 2) continue;
-        out.push_back({level(at), 150 + 150 * roll(5), 35 + 30 * roll(6)});
+        out.push_back({level(at), 150 + 150 * roll(5), 35 + 30 * roll(6), roll(7), roll(8)});
       }
   return out;
 }
 
-/// How far up everything lies there from where it would.
+std::optional<double> Geology::reservoir(const Trap& trap, double ground) const {
+  constexpr double kLeast = 60, kBest = 95, kMost = 130;
+  std::optional<double> best;
+  double off = 1e9;
+  for (size_t i = 0; i + 1 < layers_.size(); ++i) {
+    if (layers_[i].is != Rock::Sandstone || layers_[i + 1].is != Rock::Shale) continue;
+    const double deep = ground - (layers_[i + 1].from + bend(trap.middle));
+    if (deep > kLeast && deep < kMost && std::abs(deep - kBest) < off) off = std::abs(deep - kBest), best = layers_[i + 1].from;
+  }
+  return best;
+}
+
 double Geology::bend(DVec3 place) const {
   const DVec3 here = radius_ > 0 ? normalized(place) * radius_ : DVec3{place.x, 0, place.z};
   double up = 12 * hills(here, 1500, 0x0b1du) + 2 * hills(here, 300, 0x5afeu);

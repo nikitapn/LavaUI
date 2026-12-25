@@ -78,6 +78,8 @@ class GroundView {
   /// Frames in which nothing came and nothing was missing.
   int quiet_ = 0;
   DVec3 quietAt_;
+  /// Whether the last cut is one that no undo takes back.
+  bool kept_ = false;
 };
 
 }  // namespace forge

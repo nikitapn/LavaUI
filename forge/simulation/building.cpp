@@ -124,7 +124,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
   } else if (def.transformer) {
     const auto& t = *def.transformer;
     made = transformer(land, {foot.at, t.low, t.high, t.ohms, t.ironWatts}, was.id);
-  } else if (def.pole) {
+  } else if (def.pole && def.oil == PartDef::Oil::No) {
     made = pole(land, {foot.at}, was.id);
   } else if (def.panel) {
     const auto [middle, half] = metres(grid, piece.on(def.panel->cells));
@@ -145,8 +145,9 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
     else if (def.floats) is = Is::Float;
     else if (def.drill) is = Is::Drill;
+    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : Is::Preventer;
     if (is) {
-      const DVec3 at = def.floats || def.drill ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
+      const DVec3 at = def.floats || def.drill || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
       if (Plumbing* p = find<Plumbing>(made)) {
         if (const auto* pump = std::get_if<PartDef::Pump>(&def.plumbing)) p->spec.head = was.head.value_or(pump->maxHeadMeters);
@@ -154,12 +155,17 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
       }
       if (made && def.drill) {
         Drill& drill = registry.emplace<Drill>(directory.find(made));
-        drill.depth = was.drilled;
-        geology(land).log(at, drill.depth, drill.beds);
+        drill.depth = was.drilled, drill.turn = foot.turn;
+        drill.oil = oilUnder(land, at);
+        logCore(land, at, drill);
         registry.get<Machine>(directory.find(made)).state.head = float(std::round(drill.depth * 10) / 10);
       }
+      // A cable may end on it, for a screen to know what to show.
+      if (made && def.pole) registry.emplace<Pole>(directory.find(made), PoleSpec{at});
       if (made && def.motor) registry.emplace<Motor>(directory.find(made), *def.motor, 0.0, was.saved && was.on);
       if (Machine* m = find<Machine>(made); m && *is == Is::Valve) m->state.open = m->state.set = std::clamp(was.set.value_or(1), 0.0f, 1.0f);
+      // Mud a little heavier than water, and a choke that is shut.
+      else if (m && (*is == Is::Rig || *is == Is::Wellhead)) m->state.open = m->state.set = std::clamp(was.set.value_or(*is == Is::Rig ? 0.1f : 0.0f), 0.0f, 1.0f);
     }
   }
   land.pipesChanged |= !std::holds_alternative<std::monostate>(def.plumbing);
@@ -422,12 +428,14 @@ Outcome Simulation::World::set(EntityId id, float open) {
   if (e == entt::null || !std::isfinite(open)) return Outcome::NoSuchThing;
   const Plumbing* plumbing = registry.try_get<Plumbing>(e);
   const bool valve = plumbing && plumbing->spec.is == PlumbingSpec::Is::Valve;
-  if (!valve && !registry.all_of<Gate>(e)) return Outcome::NoSuchThing;
+  const bool well = plumbing && (plumbing->spec.is == PlumbingSpec::Is::Rig || plumbing->spec.is == PlumbingSpec::Is::Wellhead);
+  if (!valve && !well && !registry.all_of<Gate>(e)) return Outcome::NoSuchThing;
   MachineState& s = registry.get<Machine>(e).state;
   open = std::clamp(open, 0.0f, 1.0f);
   if (s.set == open) return Outcome::Done;
   s.set = open;
-  if (valve) s.open = open, on(e).pipesChanged = true;
+  if (well) s.open = open;
+  else if (valve) s.open = open, on(e).pipesChanged = true;
   else if (std::ranges::find(moving, e) == moving.end()) moving.push_back(e);
   return Outcome::Done;
 }

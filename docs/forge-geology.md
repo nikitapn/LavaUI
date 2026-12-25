@@ -1,6 +1,6 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed. Steps 0 and 1 are built, the rest is not.** Numbers marked
+**Status: agreed. Steps 0 to 2 are built, the rest is not.** Numbers marked
 *guess* are to be tuned by playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
@@ -71,7 +71,8 @@ then a look at a few areas, not a search.
 ### The core drill
 
 A part (`drill.core`) that stands on the ground, needs power, and drills straight down at 0.5 m/s
-(*guess*), to 150 m at most. It leaves a core log: from where to where, and which
+(*guess*), to 150 m at most. The hole is real, a metre wide, and no undo of the
+brush fills it in. The drill has no mud, so it stops a metre into any oil. It leaves a core log: from where to where, and which
 rock. How deep it is is saved, and the log worked out from that. A touchscreen that is
 tied to a drill draws the cores of the six nearest ones side by side, by height:
 the strata graph.
@@ -110,6 +111,27 @@ What follows from them:
 Injected water arrives at the wells in time. The share of water in what comes up
 grows with how much of the field was swept, until it is not worth pumping. Two
 wells far apart sweep more than two next to each other.
+
+### What is built
+
+| Part | What it does |
+|---|---|
+| Oil Rig (`drill.oil`, 8 kW) | Drills to 5 m into the oil, or to 200 m. How far it is `open` is how heavy its mud is: 1 to 2 kg/l, 1.1 at first |
+| Blowout Preventer (`well.preventer`) | Its lever shuts the well within 15 m, without power |
+| Wellhead (`well.head`) | Goes on the hole when the rig is gone, exactly and by itself. Its choke lets out as much as is wanted |
+
+A touchscreen tied to a rig or a wellhead shows what belongs to it. The **well**
+is a thing of its own ([wells.cpp](../forge/simulation/wells.cpp)): it stays when
+the rig is taken down, and pours out oil if nothing holds it. The field and the
+hole are in [oil.cpp](../forge/simulation/oil.cpp), which knows nothing of the
+world and is tested alone.
+
+A trap has oil when there is sandstone under shale 60 to 130 m below the ground
+over its middle. A field holds 600 to 3000 m³ of pore space and presses 1.15 to
+1.45 times as hard as water of that depth. Rock cracks at 1.35 times that.
+
+Still open: spilled oil is counted but not painted on the ground, a kick is told
+by the flow alone, and programs cannot work wells yet.
 
 ### Drilling, kicks and blowouts
 
@@ -215,7 +237,7 @@ Each one can be played before the next is begun.
 |---|---|---|
 | 0, built | `SET_PUMP`, `TANK_LEVEL`, float sensor | A program keeps a tank full through a night |
 | 1, built | `rockAt`, traps, core drill, log on a screen | Two people find a dome with cores alone, in a world neither knows |
-| 2 | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
+| 2, built | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
 | 3 | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
 | 4 | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
 | 5 | Ore veins | One vein is followed 30 m into a hill |

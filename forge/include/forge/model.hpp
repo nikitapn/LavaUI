@@ -252,6 +252,11 @@ struct MachineState {
   /// Of the grid a turbine or a touchscreen is on: 50 when all is well, and 0
   /// without power.
   float hertz = 0;
+  /// At the top of a well, bar. What comes up there is the flow of its rig and
+  /// its wellhead. How far those are open is how heavy the mud is, from 1 to 2
+  /// kg/l, and the choke. What a wellhead has given so far, m3, is its head,
+  /// and a well pours out oil when it is on. A preventer is shut when it is off.
+  float pressure = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
 };
 
@@ -284,8 +289,10 @@ struct Cut {
   uint8_t material = 1;
   /// Only that, and nothing dug.
   bool paint = false;
-  /// Takes back the last one instead.
+  /// Takes back the last one instead that is not to be kept.
   bool undo = false;
+  /// A machine did it, and not a hand: no undo takes it back.
+  bool keep = false;
   Quat turn{};
   /// Not sent to others.
   std::shared_ptr<const Stamp> stamp{};

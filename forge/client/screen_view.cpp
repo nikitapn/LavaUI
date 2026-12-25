@@ -81,6 +81,7 @@ constexpr uint32_t colorOf(Rock rock) {
     case Rock::Shale: return rgb(74, 84, 100);
     case Rock::Limestone: return rgb(190, 200, 196);
     case Rock::Granite: return rgb(150, 108, 112);
+    case Rock::Oil: return rgb(6, 6, 8);
   }
   return kBad;
 }

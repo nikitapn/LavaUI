@@ -73,8 +73,13 @@ class Ground {
   std::shared_ptr<const LFCmsPlanet> planet_;
   // In order, so that a world made again gives its bodies the same ids.
   std::map<Key, Block> blocks_;
-  /// What each that can be taken back changed; nothing where one painted.
-  std::vector<std::optional<Box>> dug_;
+  /// What each that can be taken back changed; nothing where one painted. Those
+  /// to be kept are there as well, to be done again when one before them goes.
+  struct Dug {
+    std::optional<Box> box;
+    std::optional<Cut> keep;
+  };
+  std::vector<Dug> dug_;
 };
 
 /// Boxes as triangles, seen from outside.

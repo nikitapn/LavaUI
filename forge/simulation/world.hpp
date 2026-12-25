@@ -13,6 +13,7 @@
 #include "forge/ship.hpp"
 #include "forge/simulation.hpp"
 #include "ground.hpp"
+#include "oil.hpp"
 #include "walking.hpp"
 #include "water.hpp"
 
@@ -132,6 +133,19 @@ struct Turbine {
 struct Drill {
   double depth = 0;  ///< m
   std::vector<Bed> beds;
+  Quat turn{};
+  double oil = 0;  ///< how far down that is, m; 0 for none
+};
+/// A hole a rig made.
+struct Well {
+  Bore bore;
+  double given = 0, spilled = 0;  ///< of oil, m3
+  Quat turn{};
+};
+/// And where it is, as it is written down.
+struct Hole {
+  DVec3 at;
+  Well is;
 };
 /// What turns a pump, or a drill.
 struct Motor {
@@ -194,6 +208,8 @@ struct Land {
   std::unique_ptr<Water> water;
   /// Made when somebody asks first.
   std::optional<Geology> geology;
+  /// Of the traps somebody drilled near, those without oil as well.
+  std::vector<OilField> fields;
   bool waterStopped = false;
   std::vector<DVec3> sharedRound;
   std::vector<Cut> cuts;
@@ -263,6 +279,10 @@ struct Attic {
   };
   std::vector<End> cables;
 };
+
+/// Whether numbers from a file can be gone on with.
+bool sound(const OilField& field);
+bool sound(const Well& well);
 
 struct Simulation::World {
   /// One at least.
@@ -422,6 +442,7 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Press& how);
   Outcome act(entt::entity player, const Design& how);
   bool within(entt::entity player, DVec3 at, double far) const;
+  double wide(const Machine& m) const;
   void answer(const Request& request);
   void walk(entt::entity player);
   void strain(entt::entity player);
@@ -460,6 +481,14 @@ struct Simulation::World {
   std::vector<LFCmsSolid> solids(const Land& in) const;
   void electrify(double seconds);
   void drill(double seconds);
+  void bite(Land& in, DVec3 top, const Quat& turn, double from, double to);
+  void logCore(Land& in, DVec3 at, Drill& drill);
+  OilField* fieldAt(Land& in, DVec3 place);
+  double oilUnder(Land& in, DVec3 place);
+  entt::entity wellAt(WorldId on, DVec3 place, double within) const;
+  EntityId well(Land& in, DVec3 at, const Well& is, EntityId as = {});
+  void runWells(double seconds);
+  std::vector<OilSpot> prospect(WorldId on, DVec3 round);
   const Geology& geology(Land& in);
   /// Where ore and oil are goes by this. Guests are never told.
   uint32_t geologySeed = std::random_device{}();

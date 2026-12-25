@@ -194,24 +194,6 @@ Pipes Simulation::World::pipes(const Land& in) const {
   return out;
 }
 
-const Geology& Simulation::World::geology(Land& in) {
-  if (!in.geology) in.geology.emplace(geologySeed + in.id * 0x9e3779b9u, in.settings.planetRadius, in.settings.airless);
-  return *in.geology;
-}
-
-void Simulation::World::drill(double seconds) {
-  /// m/s, and how far down it can.
-  constexpr double kSpeed = 0.5, kDeepest = 150;
-  for (const auto [e, drill, plumbing, machine] : registry.view<Drill, Plumbing, Machine>().each()) {
-    const Motor* motor = registry.try_get<Motor>(e);
-    if (!machine.state.on || drill.depth >= kDeepest || (motor && motor->speed < 0.9)) continue;
-    drill.depth = std::min(drill.depth + kSpeed * seconds, kDeepest);
-    geology(on(e)).log(plumbing.spec.at, drill.depth, drill.beds);
-    machine.state.head = float(std::round(drill.depth * 10) / 10);
-    if (drill.depth >= kDeepest) machine.state.on = false;
-  }
-}
-
 /// What the water gives the turbines, and where the electricity goes. The grid
 /// is made anew each time from what is there, and goes on from what its
 /// machines and cables remember: so anything may be built meanwhile.
@@ -228,7 +210,7 @@ void Simulation::World::electrify(double seconds) {
   for (const entt::entity e : machines) {
     MachineState& s = registry.get<Machine>(e).state;
     Motor* const turns = registry.try_get<Motor>(e);
-    if (registry.any_of<Gate, Plumbing>(e) && !turns) continue;
+    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.all_of<Pole>(e)) continue;
     const int n = node[e] = place(volts(e, 0).value_or(0));
     if (Turbine* turbine = registry.try_get<Turbine>(e)) {
       const TurbineSpec& t = turbine->spec;
@@ -299,7 +281,7 @@ void Simulation::World::electrify(double seconds) {
         m.state.level = float(wet ? std::round(std::max(wet->over, 0.0) * 100) / 100 : 0);
       }
     }
-    if (registry.any_of<Gate, Plumbing>(e) && !turns) {
+    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.all_of<Pole>(e)) {
       if (m.state != m.told) next.machines.push_back({id(e), m.told = m.state});
       continue;
     }

@@ -935,7 +935,7 @@ struct Drilled : Touched {
 };
 
 TEST_F(Drilled, ACoreIsShownOnTheScreenThatIsTiedToTheDrill) {
-  const PartRef drill = put("drill.core", {30, 0, 12}, c).part;
+  const PartRef drill = put("drill.core", {60, -4, 12}, c).part;
   ASSERT_TRUE(machine(drill));
   run(120);
   EXPECT_EQ(of(drill).head, 0) << "without electricity it stands";
@@ -950,6 +950,24 @@ TEST_F(Drilled, ACoreIsShownOnTheScreenThatIsTiedToTheDrill) {
   ASSERT_GE(some.beds.size(), 2u);
   EXPECT_EQ(some.beds[0].is, Rock::Soil);
   EXPECT_EQ(some.beds.back().to, some.value);
+  // The hole is there, a metre wide and as deep as that.
+  const DVec3 mouth = std::get<PlumbingSpec>(*sim->thing(machine(drill))).at;
+  const auto hollow = [&](double x, double under) { return *sim->ground(mouth + DVec3{x, 0.5, 0}) < -0.5 - under; };
+  EXPECT_TRUE(hollow(0, 0));
+  EXPECT_TRUE(hollow(0, 3));
+  EXPECT_FALSE(hollow(0, 7));
+  EXPECT_TRUE(hollow(0.3, 3));
+  EXPECT_FALSE(hollow(0.9, 0.1));
+  // Somebody's hand digs beside it and takes that back: the hole stays.
+  sim->dig(mouth + DVec3{12, 0, 0}, 2);
+  run(120);
+  EXPECT_TRUE(hollow(12, 1));
+  sim->sculpt({.at = {}, .undo = true});
+  run(120);
+  EXPECT_FALSE(hollow(12, 0.1));
+  EXPECT_TRUE(hollow(0, 0));
+  EXPECT_TRUE(hollow(0, 3));
+  EXPECT_TRUE(hollow(0, 5));
 
   ASSERT_EQ(sim->flip({machine(drill), false}), Outcome::Done);
   run(6);
@@ -958,7 +976,7 @@ TEST_F(Drilled, ACoreIsShownOnTheScreenThatIsTiedToTheDrill) {
   EXPECT_EQ(of(drill).head, stopped);
 
   // Another that is only near is beside it, and has nothing yet.
-  const PartRef second = put("drill.core", {60, 0, 12}, c).part;
+  const PartRef second = put("drill.core", {90, -4, 12}, c).part;
   run(12);
   ASSERT_EQ(shows().layout.widgets.size(), 3u);
   EXPECT_EQ(reads("core-2").value, 0);

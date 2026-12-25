@@ -11,6 +11,10 @@ public enum HMIBinding: Equatable, Codable, Sendable {
     case gateOpen(part: PartRef)
     /// The rock that a core drill brought up.
     case core(part: PartRef)
+    /// Of an oil rig or a wellhead: bar, l/s and kg/l.
+    case wellPressure(part: PartRef)
+    case wellFlow(part: PartRef)
+    case mudWeight(part: PartRef)
     case plcSignal(path: String)
 }
 

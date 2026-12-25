@@ -58,6 +58,15 @@ struct Spot {
   WorldId on = 0;
 };
 
+/// For who owns the world, and nobody else: where oil is.
+struct OilSpot {
+  DVec3 at;
+  double wide = 0;      ///< m
+  double deep = 0;      ///< to the oil from there, m; 0 for a trap with none
+  double pressure = 0;  ///< Pa
+  double oil = 0;       ///< m3
+};
+
 /// Another world whose surface is nearer in the sky than that of its own, by
 /// enough not to be passed to and fro half way: where it is in that one.
 struct Nearer {
@@ -210,8 +219,11 @@ inline Pose panelAt(const GateSpec& gate, float open) { return {gate.pose.at + D
 /// Part of the pipes, that can be worked or read.
 struct PlumbingSpec {
   /// A float tells how deep the water is where it stands.
-  /// And a drill brings up what is below it.
-  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill };
+  /// And a drill brings up what is below it. A well is a hole that a rig made:
+  /// it stays when that goes, and pours out oil when nothing is on it. A
+  /// wellhead lets out as much as is wanted, and a preventer shuts one that is
+  /// near.
+  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well };
   Is is = Is::Pump;
   DVec3 at;
   /// How high a pump lifts, m, and whether a valve lets water through one way
@@ -611,6 +623,12 @@ class Simulation : public Shown {
   /// Any stroke, or one taken back.
   void sculpt(const Cut& cut);
   void pour(DVec3 at, float radius, WorldId on = 0);
+
+  /// The number that decides where which rock and oil is. Another one before
+  /// anybody drills.
+  void setGeology(uint32_t seed);
+  /// The nearest traps, by looking them up.
+  std::vector<OilSpot> prospect(DVec3 round, WorldId on = 0);
 
   /// What a player holds down from the next tick on. Older than what is known
   /// already, it is left out.

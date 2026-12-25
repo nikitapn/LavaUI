@@ -55,7 +55,7 @@ Outcome Simulation::World::act(entt::entity player, const Switch& how) {
   const Machine* machine = find<Machine>(how.machine);
   if (!machine) return Outcome::NoSuchThing;
   // It is a machine's middle that is known, and it is some metres large.
-  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
+  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2 + wide(*machine))) return Outcome::TooFar;
   return flip(how);
 }
 
@@ -63,9 +63,17 @@ Outcome Simulation::World::flip(const Switch& how) {
   Machine* machine = find<Machine>(how.machine);
   const entt::entity e = directory.find(how.machine);
   const Plumbing* plumbing = machine ? registry.try_get<Plumbing>(e) : nullptr;
-  if (!machine || registry.any_of<Controller, Touchscreen>(e) || !(registry.any_of<Turbine, Lamp>(e) || (plumbing && (plumbing->spec.is == PlumbingSpec::Is::Pump || plumbing->spec.is == PlumbingSpec::Is::Drill)))) return Outcome::NoSuchThing;
+  if (!machine || registry.any_of<Controller, Touchscreen>(e) || !(registry.any_of<Turbine, Lamp>(e) || (plumbing && (plumbing->spec.is == PlumbingSpec::Is::Pump || plumbing->spec.is == PlumbingSpec::Is::Drill || plumbing->spec.is == PlumbingSpec::Is::Rig || plumbing->spec.is == PlumbingSpec::Is::Preventer)))) return Outcome::NoSuchThing;
   if (std::exchange(machine->state.on, how.on) != how.on) on(e).pipesChanged = true;
   return Outcome::Done;
+}
+
+/// How far a large one goes past the metre or so of most, m.
+double Simulation::World::wide(const Machine& m) const {
+  const Construct::Part* part = m.part.construct ? find(m.part) : nullptr;
+  if (!part) return 0;
+  const Vec3 half = metres(Grid{}, part->def->bounds).second;
+  return std::max(0.0, double(std::max(half.x, half.z)) - 1);
 }
 
 bool Simulation::World::within(entt::entity player, DVec3 at, double far) const {
@@ -75,28 +83,28 @@ bool Simulation::World::within(entt::entity player, DVec3 at, double far) const 
 Outcome Simulation::World::act(entt::entity player, const Set& how) {
   const Machine* machine = find<Machine>(how.machine);
   if (!machine) return Outcome::NoSuchThing;
-  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
+  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2 + wide(*machine))) return Outcome::TooFar;
   return set(how.machine, how.open);
 }
 
 Outcome Simulation::World::act(entt::entity player, const Program& how) {
   const Machine* machine = find<Machine>(how.machine);
   if (!machine) return Outcome::NoSuchThing;
-  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
+  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2 + wide(*machine))) return Outcome::TooFar;
   return program(how);
 }
 
 Outcome Simulation::World::act(entt::entity player, const Press& how) {
   const Machine* machine = find<Machine>(how.machine);
   if (!machine) return Outcome::NoSuchThing;
-  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
+  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2 + wide(*machine))) return Outcome::TooFar;
   return press(how);
 }
 
 Outcome Simulation::World::act(entt::entity player, const Design& how) {
   const Machine* machine = find<Machine>(how.machine);
   if (!machine) return Outcome::NoSuchThing;
-  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2)) return Outcome::TooFar;
+  if (registry.get<On>(directory.find(how.machine)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2 + wide(*machine))) return Outcome::TooFar;
   return design(how);
 }
 

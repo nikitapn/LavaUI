@@ -187,6 +187,31 @@ std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& 
   // Nothing behind the ground matters, but what is in it a little.
   const double far = ground ? length(*ground - at.from) + 1 : at.reach;
   const Snapper s{*parts, at, wish, *def, ray, {world, *parts, at.from, at.from + DVec3(ray) * far, kJoins, at.on}};
+  // What belongs on a well goes there: a ray that is aimed at a hole goes in.
+  if (def->oil == PartDef::Oil::Head || def->oil == PartDef::Oil::Rig) {
+    std::optional<DVec3> best;
+    double least = 2.5;
+    for (const EntityId id : world.everything()) {
+      if (world.on(id) != at.on) continue;
+      const auto thing = world.thing(id);
+      const auto* p = thing ? std::get_if<PlumbingSpec>(&*thing) : nullptr;
+      if (!p || p->is != PlumbingSpec::Is::Well) continue;
+      const double along = std::clamp(dot(p->at - at.from, DVec3(ray)), 0.0, double(at.reach));
+      if (const double off = length(at.from + DVec3(ray) * along - p->at); off < least) least = off, best = p->at;
+    }
+    if (best) {
+      // On a grid of its own, for its middle to be that of the hole.
+      Grid grid = begun(*best, world.settings(at.on));
+      // It stands, whichever way it was turned.
+      const Turned& turned = Turned::at(wish.rot);
+      const Quat turn = turned.axes[1] == Cell{0, 1, 0} ? grid.pose.turn * turned.turn() : grid.pose.turn;
+      grid.pose.at = *best - DVec3(turn.turn((def->origin() + Vec3{0.5f, 0.5f, 0.5f}) * grid.cell));
+      grid.pose.turn = turn;
+      Placing p{{0, grid.pose, wish.kind, {0, 0, 0}, 0, wish.material}, Placing::By::Ground, {}, grid, true};
+      p.at = *best;
+      return p;
+    }
+  }
   const Hit hit = s.hit();
   if (!def->ports.empty())
     if (auto p = s.toPort(std::min(hit.far, far) + kBehind)) return p;

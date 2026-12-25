@@ -151,7 +151,7 @@ void View::clear() {
   for (auto& [id, wax] : waxes_) drop(wax);
   waxes_.clear(), played_.clear();
   panes_.clear(), shining_.clear(), files_.clear();
-  loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
+  loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear(), wells_.clear();
   world_ = nullptr;
 }
 
@@ -531,6 +531,8 @@ void View::meet(EntityId id) {
     };
     stand(t->pose, {part(-wide, -half, low, high), part(half, wide, low, high), part(-half, half, low, t->height - half),
                     part(-half, half, t->height + half, high)}, kSteel);
+  } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing); p && p->is == PlumbingSpec::Is::Well) {
+    wells_[id] = {p->at, on};
   } else if (const auto* lamp = std::get_if<LampSpec>(&*thing)) {
     const MachineState now = world_->machine(id).value_or(MachineState{});
     lamps_[id] = {lamp->at, on, now.level, now.on, lamp->watts >= 100, part};
@@ -614,7 +616,7 @@ void View::forget(EntityId id) {
   if (const auto it = loose_.find(id); it != loose_.end()) lf_renderer_destroy_material(renderer_, it->second.material);
   if (const auto it = waxes_.find(id); it != waxes_.end()) gone_.push_back(std::move(it->second)), waxes_.erase(it);
   panes_.erase(id), shining_.erase(id);
-  loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id);
+  loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id), wells_.erase(id);
   screens_->forget(id);
 }
 
@@ -708,7 +710,7 @@ void View::learn(const std::shared_ptr<const Parts>& parts) {
         continue;
       }
       lf_renderer_add_mesh_levels(renderer_, mesh, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()));
-      to.pieces.push_back({mesh, p.moves, p.pivot, p.color, p.metallic, p.roughness});
+      to.pieces.push_back({mesh, p.moves, p.pivot, p.color, p.metallic, p.roughness, p.grow});
       to.moves |= p.moves != ModelPiece::Moves::No;
     }
   }
@@ -782,6 +784,66 @@ void View::build(EntityId id, const PiecesSpec& spec, WorldId on) {
   if (!all.empty()) sides_[on].standing[id] = lf_renderer_add_group(renderer_, at, all.data(), uint32_t(all.size()));
 }
 
+/// A thick jet that falls apart into drops on its way down.
+void View::gush(const WellLook& well, float flow, double now, DVec3 eye, std::vector<LFInstance>& into) const {
+  if (length(well.at - eye) > 6000) return;
+  const Vec3 up = this->up(well.at, well.on);
+  const Vec3 side = normalized(cross(std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}, up)), front = cross(up, side);
+  // Five litres a second go up some twenty metres.
+  const float high = std::clamp(9 * std::sqrt(flow * 1000), 2.0f, 40.0f), fast = std::sqrt(2 * 9.81f * high);
+  const Vec3 from(well.at - eye);
+  const auto black = [&](LFInstance i) {
+    i.color[0] = 0.018f, i.color[1] = 0.013f, i.color[2] = 0.01f, i.color[3] = 1, i.roughness = 0.18f, i.metallic = 0;
+    into.push_back(i);
+  };
+  constexpr int kStreams = 26, kSteps = 11;
+  for (int k = 0; k < kStreams; ++k) {
+    const float a = float(k) * 2.39996f, beat = float(std::sin(now * (1.7 + 0.13 * k) + k * 1.9));
+    const float lean = 0.03f + 0.11f * std::sqrt(float(k) / kStreams) + 0.012f * beat, speed = fast * (0.86f + 0.13f * float((k * 7) % 5) / 4 + 0.03f * beat);
+    const Vec3 way = up + (side * std::cos(a + 0.2f * beat) + front * std::sin(a + 0.2f * beat)) * lean;
+    const float whole = 2 * speed / 9.81f;
+    // Each step moves along the jet, so that it is seen to run.
+    const float shift = float(std::fmod(now * 5 + k * 0.37, 1.0));
+    Vec3 last = from;
+    for (int i = 0; i <= kSteps; ++i) {
+      const float t = std::min(whole, whole * (float(i) + shift) / kSteps);
+      const Vec3 at = from + way * (speed * t) - up * (4.905f * t * t);
+      const float gone = t / whole;
+      // Whole at first, and then drops, smaller the longer they fall.
+      const float step = length(at - last), apart = std::clamp((gone - 0.3f) * 4, 0.0f, 1.0f), thick = 0.17f * (1 - gone) * (1 - 0.6f * float(k) / kStreams);
+      if (step > 1e-3f && apart < 1) black(bar(last + (at - last) * (apart * 0.7f), at, 0.03f + thick));
+      else if (step > 1e-3f)
+        for (int d = 0; d < 3; ++d) {
+          const Vec3 drop = last + (at - last) * ((float(d) + 0.5f * float((k + i + d) % 3)) / 3.5f) + (side * std::sin(float(k * 5 + i * 3 + d)) + front * std::cos(float(k * 3 + i * 7 + d))) * (0.35f * gone);
+          const float wide = 0.09f + 0.14f * (1 - gone);
+          LFInstance one{};
+          std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide, 0, 0, 0, 0, wide, 0, drop.x, drop.y, drop.z, 1}, one.model);
+          one.mesh = ball_;
+          black(one);
+        }
+      last = at;
+      if (t >= whole) break;
+    }
+  }
+}
+
+/// Its depth is told ten times a second, and between that it goes on.
+float View::hoist(const PartRef& part, const MachineState& s, double now, float grow) {
+  const float kCell = 0.25f * grow;
+  constexpr float kSpeed = 0.5f, kUp = 5;
+  Rotor& r = rotors_[{part.construct, part.part}];
+  const float passed = float(std::clamp(now - std::exchange(r.at, now), 0.0, 0.25));
+  const bool runs = s.on && s.level > 0.5f;
+  r.speed += ((runs ? 9.0f : 0.0f) - r.speed) * (1 - std::exp(-passed / 0.6f));
+  r.angle = std::fmod(r.angle - r.speed * passed, 2 * std::numbers::pi_v<float>);
+  if (r.depth < 0 || std::abs(r.depth - s.head) > 1) r.depth = s.head;
+  // It never goes back up by itself for being a little ahead.
+  if (runs && r.depth < s.head + 0.1) r.depth += passed * kSpeed * (r.depth < s.head - 0.05 ? 1.3f : 1.0f);
+  const float down = float(std::fmod(r.depth, double(DrillLook::kPipe * kCell)));
+  r.hangs = down < r.hangs ? std::max(down, r.hangs - kUp * passed) : down;
+  return DrillLook::kRest * kCell + r.hangs;
+}
+
 /// What of the parts moves or shines, by how their machines are.
 void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touch, std::vector<LFInstance>& into) {
   constexpr double kFar = 1500, kSmall = 250, kRead = 40;
@@ -792,6 +854,7 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
       if (w.on != on || far > kFar) continue;
       const EntityId machine = world_->part(w.part);
       const MachineState s = machine ? world_->machine(machine).value_or(MachineState{}) : MachineState{};
+      std::optional<float> hangs;
       for (const Drawn& d : w.model->pieces) {
         if (d.moves == Moves::No || (far > kSmall && (d.moves == Moves::Status || d.moves == Moves::Screen))) continue;
         Pose pose = w.pose;
@@ -808,6 +871,15 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
           r.angle = std::fmod(r.angle + r.speed * passed, 2 * std::numbers::pi_v<float>);
           const Pose turned{pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({0, 0, 1}, r.angle)};
           std::ranges::copy(placed(turned, {1, 1, 1}, eye), i.model);
+        } else if (d.moves == Moves::Hoist || d.moves == Moves::String || d.moves == Moves::Rope) {
+          if (!hangs) hangs = hoist(w.part, s, now, d.grow);
+          const bool rope = d.moves == Moves::Rope;
+          const Quat turn = d.moves == Moves::String ? Camera::about({0, 1, 0}, rotors_[{w.part.construct, w.part.part}].angle) : Quat{};
+          const Pose there{pose.at + DVec3(pose.turn.turn(d.pivot - Vec3{0, rope ? 0 : *hangs, 0})), pose.turn * turn};
+          std::ranges::copy(placed(there, {1, rope ? *hangs / (0.25f * d.grow) : 1, 1}, eye), i.model);
+        } else if (d.moves == Moves::Lever) {
+          const Pose there{pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({1, 0, 0}, s.on || !machine ? 0.0f : 2.2f)};
+          std::ranges::copy(placed(there, {1, 1, 1}, eye), i.model);
         } else if (d.moves == Moves::Glow) {
           i.emissive = s.on ? std::clamp(s.level, 0.0f, 1.0f) : 0;
         } else if (d.moves == Moves::Status) {
@@ -1151,6 +1223,9 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   }
   for (const auto& [id, wire] : wires_)
     if (wire.on == on) hang(wire, eye, pixel, instances);
+  if (world_)
+    for (const auto& [id, well] : wells_)
+      if (const auto state = well.on == on ? world_->machine(id) : std::nullopt; state && state->on) gush(well, state->flow, now, eye, instances);
   if (world_)
     for (const Jet& jet : world_->jets(on))
       for (size_t i = 0; i + 1 < jet.points.size(); ++i) {

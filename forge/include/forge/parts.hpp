@@ -127,6 +127,9 @@ struct PartDef {
   bool floats = false;
   /// Drills straight down for a look at the rock.
   bool drill = false;
+  /// Of an oil well: what makes it, what is put on it, and what shuts it in time.
+  enum class Oil : uint8_t { No, Rig, Head, Preventer };
+  Oil oil = Oil::No;
   /// Where the wires are tied, by side: m from the origin of its model. A cable
   /// from here is no longer than `reach`.
   std::vector<std::vector<Vec3>> terminals;

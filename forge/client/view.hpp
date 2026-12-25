@@ -277,7 +277,7 @@ class View {
     uint32_t mesh;
     ModelPiece::Moves moves;
     Vec3 pivot, color;
-    float metallic, roughness;
+    float metallic, roughness, grow;
   };
   struct Model {
     std::vector<Drawn> pieces;
@@ -295,7 +295,19 @@ class View {
   struct Rotor {
     double at = 0;
     float angle = 0, speed = 0;
+    /// Of a drill: how deep it is, m, and how far down what hangs there is.
+    double depth = -1;
+    float hangs = 0;
   };
+  /// Where the hook of a drill is, m under the wheel.
+  float hoist(const PartRef& part, const MachineState& s, double now, float grow);
+  struct WellLook {
+    DVec3 at;
+    WorldId on = 0;
+  };
+  std::map<EntityId, WellLook> wells_;
+  /// Oil that nobody holds back.
+  void gush(const WellLook& well, float flow, double now, DVec3 eye, std::vector<LFInstance>& into) const;
   /// Of these parts, once.
   void learn(const std::shared_ptr<const Parts>& parts);
   void unlearn();

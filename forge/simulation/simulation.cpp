@@ -297,7 +297,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   for (const Request& r : requests) answer(r);
   if (!stale.empty()) putUp();
   moveGates();
-  if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), drill(kPowerEvery * double(kTickSeconds)), scan();
+  if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), drill(kPowerEvery * double(kTickSeconds)), runWells(kPowerEvery * double(kTickSeconds)), scan();
   if (tick % kWaterEvery == 0) {
     for (auto& in : lands) in->eyes.clear();
     for (const entt::entity e : players) on(e).eyes.push_back(registry.get<Player>(e).walk.at());
@@ -470,6 +470,11 @@ void Simulation::fill(DVec3 at, float radius, WorldId on) {
 void Simulation::sculpt(const Cut& cut) {
   if (Land* in = world_->land(cut.on); in && in->ground && (cut.undo || cut.radius > 0) && (cut.shape != Cut::Shape::Stamp || cut.stamp)) in->cuts.push_back(cut);
 }
+void Simulation::setGeology(uint32_t seed) {
+  world_->geologySeed = seed;
+  for (auto& in : world_->lands) in->geology.reset(), in->fields.clear();
+}
+std::vector<OilSpot> Simulation::prospect(DVec3 round, WorldId on) { return world_->prospect(on, round); }
 void Simulation::pour(DVec3 at, float radius, WorldId on) {
   if (Land* in = world_->land(on); in && in->water && radius > 0) in->pours.push_back({at, radius});
 }
@@ -607,12 +612,12 @@ std::optional<Thing> Simulation::thing(EntityId id) const {
   }
   if (const auto* t = r.try_get<Turbine>(e)) return t->spec;  // and it is a box as well
   if (const auto* t = r.try_get<Lamp>(e)) return t->spec;
+  if (const auto* t = r.try_get<Plumbing>(e)) return t->spec;
   if (const auto* t = r.try_get<Pole>(e)) return t->spec;
   if (const auto* t = r.try_get<Transformer>(e)) return t->spec;
   if (const auto* t = r.try_get<Spring>(e)) return *t;
   if (const auto* t = r.try_get<Pieces>(e)) return world_->pieces(*t);
   if (const auto* t = r.try_get<Gate>(e)) return t->spec;
-  if (const auto* t = r.try_get<Plumbing>(e)) return t->spec;
   if (const auto* t = r.try_get<LightSpec>(e)) return *t;
   if (const auto* t = r.try_get<CameraSpec>(e)) return *t;
   if (const auto* t = r.try_get<WaxSpec>(e)) return *t;

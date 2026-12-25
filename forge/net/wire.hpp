@@ -261,7 +261,7 @@ void io(A& a, ShipState& s) {
   within(a, s.push, 1), within(a, s.lift, 1), io(a, s.height);
 }
 template <class A>
-void io(A& a, MachineState& s) { io(a, s.on), io(a, s.open), io(a, s.set), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts), io(a, s.hertz); }
+void io(A& a, MachineState& s) { io(a, s.on), io(a, s.open), io(a, s.set), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts), io(a, s.hertz), io(a, s.pressure); }
 
 /// As it is, to the last bit: whoever guesses ahead goes on from it.
 template <class A>
@@ -297,7 +297,7 @@ void io(A& a, Input& i) {
 
 template <class A>
 void io(A& a, Cut& c) {
-  io(a, c.at), io(a, c.radius), io(a, c.add), io(a, c.on), io(a, c.shape), io(a, c.material), io(a, c.paint);
+  io(a, c.at), io(a, c.radius), io(a, c.add), io(a, c.on), io(a, c.shape), io(a, c.material), io(a, c.paint), io(a, c.keep);
   if (c.shape != Cut::Shape::Ball) io(a, c.turn);
   needs(a, c.radius > 0 && c.radius <= 4096 && c.shape <= Cut::Shape::Box && c.material <= 4);
 }
@@ -347,7 +347,7 @@ void io(A& a, PiecesSpec& s) {
 template <class A>
 void io(A& a, GateSpec& s) { io(a, s.pose), io(a, s.half), io(a, s.rise); }
 template <class A>
-void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::Drill); }
+void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::Well); }
 template <class A>
 void io(A& a, TurbineSpec& s) { io(a, s.pose), io(a, s.size), io(a, s.bore), io(a, s.height), io(a, s.volts), io(a, s.maxWatts), io(a, s.efficiency); }
 template <class A>

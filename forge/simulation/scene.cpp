@@ -28,6 +28,8 @@ struct Voxel {
   std::optional<double> seaLevel;
   std::optional<float> gravity;
   std::vector<Spring> springs;
+  std::vector<OilField> oilFields;
+  std::vector<Hole> wells;
 };
 struct Primitive {
   std::string _0;
@@ -219,6 +221,12 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     w.land->ground = Ground::make(made, beside(v.file).string(), w.land->physics, error);
     if (!w.land->ground) return worlds.size() > 1 ? w.node->name + ": " + error : error;
     w.land->settings.planetRadius = w.land->ground->radius();
+    for (const OilField& f : v.oilFields) {
+      if (!sound(f)) return "an oil field of the scene makes no sense";
+      w.land->fields.push_back(f);
+    }
+    for (const auto& h : v.wells)
+      if (!sound(h.is) || !well(*w.land, h.at, h.is)) return "a well of the scene makes no sense";
     for (const auto& p : v.springs) spring(*w.land, {{p.x, p.y, p.z}, p.flow});
   }
   if (scene.sky && lands[0]->settings.planetRadius > 0) {

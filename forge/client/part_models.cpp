@@ -43,9 +43,12 @@ constexpr float kCell = 0.25f;
 struct Builder {
   Mesh m;
   float scale = kCell;
+  /// For the same shape larger, on more cells; `off` where the middle of the
+  /// first of them goes.
+  float grow = 1, off = 0;
 
   void vertex(Vec3 p, Vec3 n, float u, float v) {
-    p = p * scale;
+    p = (p * grow + Vec3{off, off, off}) * scale;
     m.vertices.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {u, v}});
   }
   void box(Vec3 lo, Vec3 hi) {
@@ -197,18 +200,97 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          b.vertex({r, hi, glass}, {0, 0, 1}, 1, 0), b.vertex({l, hi, glass}, {0, 0, 1}, 0, 0);
          b.m.indices = {0, 1, 2, 0, 2, 3};
        }},
-      // Four legs, a mast between them, and the motor that turns the rod.
+      // A mast on four legs that go into the ground, with a wheel at the top.
       {"drill.core",
        [](Builder& b, const PartDef&) {
-         for (const float x : {-0.1f, 3.1f})
-           for (const float z : {-0.1f, 3.1f}) {
-             b.tube({x, 0.5f, z}, {x, 0.75f, z}, 0.42f, {}, 14);
-             b.tube({x, 0.6f, z}, {1.5f + (x - 1.5f) * 0.16f, 11.2f, 1.5f + (z - 1.5f) * 0.16f}, 0.13f, 0.09f, 10);
+         constexpr float kM = 9.5f, kTop = 57;
+         const auto leg = [&](int corner, float y) {
+           const float wide = 9.0f - 7.2f * y / kTop;
+           return Vec3{kM + (corner == 0 || corner == 3 ? -wide : wide), y, kM + (corner < 2 ? -wide : wide)};
+         };
+         for (int c = 0; c < 4; ++c) {
+           b.tube(leg(c, 0), leg(c, kTop), 0.42f, 0.3f, 10);
+           b.tube(leg(c, 3.2f), leg(c, 4.1f), 1.3f, 1.1f, 14);
+           for (int k = 0; k < 6; ++k) {
+             const float low = 12 + 7.5f * float(k), high = low + 7.5f;
+             b.tube(leg(c, low), leg((c + 1) % 4, low), 0.2f, {}, 6);
+             b.tube(leg(c, low), leg((c + 1) % 4, high), 0.14f, {}, 6);
+             b.tube(leg((c + 1) % 4, low), leg(c, high), 0.14f, {}, 6);
            }
-         b.tube({1.5f, 11.1f, 1.5f}, {1.5f, 11.45f, 1.5f}, 0.5f, 0.3f, 18), b.tube({1.5f, 0.5f, 1.5f}, {1.5f, 11.2f, 1.5f}, 0.1f, {}, 12);
-         b.tube({1.5f, 5.2f, 1.5f}, {1.5f, 7.2f, 1.5f}, 0.62f, {}, 20), b.tube({1.5f, 7.2f, 1.5f}, {1.5f, 7.7f, 1.5f}, 0.62f, 0.25f, 20);
-         b.tube({1.5f, 4.7f, 1.5f}, {1.5f, 5.2f, 1.5f}, 0.25f, 0.62f, 20), b.tube({1.5f, 0.45f, 1.5f}, {1.5f, 0.95f, 1.5f}, 0.55f, 0.4f, 18);
+         }
+         b.box({kM - 2.3f, kTop - 0.4f, kM - 2.3f}, {kM + 2.3f, kTop + 0.4f, kM + 2.3f});
+         b.tube({kM, kTop + 1.4f, kM - 0.4f}, {kM, kTop + 1.4f, kM + 0.4f}, 1.3f, {}, 20);
        }},
+      // The pipe that lines the hole, the winch and what else stands by it.
+      {"drill.core.skid",
+       [](Builder& b, const PartDef&) {
+         constexpr float kM = 9.5f;
+         b.tube({kM, 1, kM}, {kM, 6.2f, kM}, 2.4f, {}, 24), b.tube({kM, 6.2f, kM}, {kM, 7, kM}, 2.9f, {}, 24);
+         b.box({2.5f, 2, 1.5f}, {16.5f, 4.4f, 5.5f});
+         b.box({3, 4.4f, 1.9f}, {7.5f, 9, 5.1f}), b.tube({6.6f, 9, 3.5f}, {6.6f, 11.5f, 3.5f}, 0.3f, {}, 10);
+         b.tube({8.4f, 6.4f, 3.5f}, {12.4f, 6.4f, 3.5f}, 1.5f, {}, 20);
+         for (const float x : {8.3f, 12.3f}) b.tube({x, 6.4f, 3.5f}, {x + 0.3f, 6.4f, 3.5f}, 2, {}, 20);
+         b.box({13.2f, 4.4f, 2.2f}, {16, 10.5f, 4.8f});
+         b.box({2.5f, 2, 14}, {16.5f, 7, 17.5f}), b.tube({kM, 6, 14.2f}, {kM, 6, 11.5f}, 0.45f, {}, 12);
+       }},
+      // These hang on the rope, `y` 0 where that holds them.
+      {"drill.core.head",
+       [](Builder& b, const PartDef&) {
+         b.box({-1.3f, -1.6f, -0.7f}, {1.3f, 0, 0.7f}), b.tube({0, -5, 0}, {0, -1.6f, 0}, 1.5f, {}, 20), b.tube({0, -5.8f, 0}, {0, -5, 0}, 0.7f, 1.5f, 20);
+         b.box({-2.1f, -4.4f, -0.4f}, {2.1f, -3.4f, 0.4f});
+       }},
+      {"drill.core.string",
+       [](Builder& b, const PartDef&) {
+         b.tube({0, -52, 0}, {0, -5, 0}, 0.36f, {}, 10);
+         // Something to see it turn by.
+         for (float y = -48; y < -8; y += 6) {
+           b.tube({0, y - 0.7f, 0}, {0, y + 0.7f, 0}, 0.58f, {}, 12);
+           for (int i = 0; i < 3; ++i) {
+             const float turn = float(i) * 2.0944f;
+             b.tube({std::cos(turn) * 0.6f, y - 0.6f, std::sin(turn) * 0.6f}, {std::cos(turn + 0.8f) * 0.6f, y + 0.6f, std::sin(turn + 0.8f) * 0.6f}, 0.16f, {}, 6);
+           }
+         }
+       }},
+      // As long as a cell, down from the wheel.
+      {"drill.core.rope", [](Builder& b, const PartDef&) { b.tube({-0.5f, -1, 0}, {-0.5f, 0, 0}, 0.09f, {}, 6), b.tube({0.5f, -1, 0}, {0.5f, 0, 0}, 0.09f, {}, 6); }},
+      // Valves one on the other over the hole, and an arm to each side.
+      {"well.head",
+       [](Builder& b, const PartDef&) {
+         constexpr float kM = 4.5f;
+         const auto up = [&](float lo, float hi, float wide) { b.tube({kM, lo, kM}, {kM, hi, kM}, wide, {}, 24); };
+         up(0, 2.5f, 4.6f), up(2.5f, 3, 2.9f), up(2.6f, 5, 1.3f), up(5, 5.5f, 1.9f);
+         b.box({kM - 1.7f, 5.5f, kM - 1.5f}, {kM + 1.7f, 8, kM + 1.5f});
+         up(8, 8.5f, 1.9f), up(8.5f, 9.4f, 1.1f), up(9.4f, 12, 0.8f), up(12, 12.4f, 1.3f), up(12.4f, 13.4f, 0.9f);
+         for (const float way : {-1.0f, 1.0f}) {
+           b.tube({kM + way * 1.6f, 6.8f, kM}, {kM + way * 4, 6.8f, kM}, 0.75f, {}, 18), b.tube({kM + way * 3.9f, 6.8f, kM}, {kM + way * 4.4f, 6.8f, kM}, 1.2f, {}, 18);
+         }
+       }},
+      {"well.head.wheel",
+       [](Builder& b, const PartDef&) {
+         constexpr float kM = 4.5f;
+         const auto wheel = [&](Vec3 middle, float wide, bool front) {
+           const auto at = [&](float turn, float far) {
+             const float c = std::cos(turn) * far, s = std::sin(turn) * far;
+             return middle + (front ? Vec3{c, s, 0} : Vec3{c, 0, s});
+           };
+           for (int i = 0; i < 16; ++i) b.tube(at(float(i) * 0.3927f, wide), at(float(i + 1) * 0.3927f, wide), 0.16f, {}, 8);
+           for (int i = 0; i < 4; ++i) b.tube(middle, at(float(i) * 1.5708f, wide), 0.12f, {}, 6);
+         };
+         b.tube({kM, 6.8f, kM + 1.4f}, {kM, 6.8f, kM + 3}, 0.3f, {}, 10), wheel({kM, 6.8f, kM + 3}, 1.7f, true);
+         b.tube({kM, 10.6f, kM + 0.7f}, {kM, 10.6f, kM + 2}, 0.25f, {}, 10), wheel({kM, 10.6f, kM + 2}, 1.2f, true);
+       }},
+      // Bottles that hold the pressure to shut it with, and the lever.
+      {"well.preventer",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.4f, 0, -0.4f}, {7.4f, 1.2f, 4.4f});
+         b.box({-0.3f, 1.2f, 3.6f}, {7.3f, 6.2f, 4.2f});
+         for (int i = 0; i < 4; ++i) {
+           const float x = 0.8f + 1.75f * float(i);
+           b.tube({x, 1.2f, 1.6f}, {x, 6, 1.6f}, 0.78f, {}, 18), b.tube({x, 6, 1.6f}, {x, 6.7f, 1.6f}, 0.78f, 0.25f, 18), b.tube({x, 6.7f, 1.6f}, {x, 7.2f, 1.6f}, 0.2f, {}, 8);
+         }
+         b.tube({0.8f, 7, 1.6f}, {6.05f, 7, 1.6f}, 0.16f, {}, 8);
+       }},
+      {"well.preventer.lever", [](Builder& b, const PartDef&) { b.tube({0, 0, 0}, {0, 2.6f, 0.7f}, 0.14f, {}, 8), b.tube({0, 2.4f, 0.65f}, {0, 3.1f, 0.84f}, 0.32f, {}, 14), b.tube({-0.5f, 0, 0}, {0.5f, 0, 0}, 0.4f, {}, 14); }},
       // A rod with a ring that swims on it.
       {"logic.float",
        [](Builder& b, const PartDef&) {
@@ -242,13 +324,17 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
     const PartDef* def = parts.find(look.id);
     if (!def) continue;
     PartModel& model = out[look.id];
-    const auto add = [&](const lookfile::Source& from, Moves moves, const std::array<float, 4>& c, float metallic, float roughness) {
+    const float grow = def->oil == PartDef::Oil::Rig ? DrillLook::kRig : 1;
+    const auto add = [&](const lookfile::Source& from, Moves moves, const std::array<float, 4>& c, float metallic, float roughness, Vec3 pivot = {}) {
       if (from.procedural) {
         const auto shape = shapes().find(from.procedural->_0);
         if (shape == shapes().end()) return wrong.push_back(look.id + ": there is no shape " + from.procedural->_0);
         Builder b;
+        b.grow = grow;
+        // From the middle of the first cell, but for what hangs in the mast.
+        if (moves < Moves::Hoist) b.off = (grow - 1) / 2;
         shape->second(b, *def);
-        if (!b.m.indices.empty()) model.pieces.push_back({std::move(b.m), moves, {}, {c[0], c[1], c[2]}, metallic, roughness});
+        if (!b.m.indices.empty()) model.pieces.push_back({std::move(b.m), moves, pivot, {c[0], c[1], c[2]}, metallic, roughness, grow});
       } else if (from.model) {
         std::vector<ModelNode> nodes;
         std::string error;
@@ -266,6 +352,15 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
     else add(look.mesh, Moves::No, look.defaultColor, look.metallic, look.roughness);
     if (look.panel) add(look.panel->mesh, Moves::Panel, look.panel->color, look.panel->metallic, look.panel->roughness);
     if (def->controller) add({.procedural = {{"logic.plc.led"}}, .model = {}}, Moves::Status, {0.15f, 0.15f, 0.18f, 1}, 0.1f, 0.2f);
+    if (def->drill || def->oil == PartDef::Oil::Rig) {
+      const auto piece = [&](const char* name, Moves how, const std::array<float, 4>& color) {
+        add({.procedural = {{name}}, .model = {}}, how, color, 0.6f, 0.4f, how == Moves::No ? Vec3{} : (Vec3{9.5f, DrillLook::kTop, 9.5f} * grow + Vec3{1, 1, 1} * ((grow - 1) / 2)) * kCell);
+      };
+      piece("drill.core.skid", Moves::No, {0.24f, 0.27f, 0.31f, 1}), piece("drill.core.rope", Moves::Rope, {0.12f, 0.12f, 0.13f, 1});
+      piece("drill.core.head", Moves::Hoist, {0.95f, 0.75f, 0.12f, 1}), piece("drill.core.string", Moves::String, {0.55f, 0.57f, 0.6f, 1});
+    }
+    if (def->oil == PartDef::Oil::Head) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::No, {0.75f, 0.1f, 0.08f, 1}, 0.3f, 0.4f);
+    if (def->oil == PartDef::Oil::Preventer) add({.procedural = {{"well.preventer.lever"}}, .model = {}}, Moves::Lever, {0.95f, 0.8f, 0.1f, 1}, 0.2f, 0.4f, Vec3{3.5f, 4.5f, 4.5f} * kCell);
     if (look.id == "logic.hmi") add({.procedural = {{"logic.hmi.screen"}}, .model = {}}, Moves::Screen, {0.05f, 0.07f, 0.09f, 1}, 0, 0.25f);
   }
   return out;

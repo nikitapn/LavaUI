@@ -149,6 +149,8 @@ struct Saved {
   std::string surrounding;
   uint32_t lastConstruct = 0;
   std::optional<uint32_t> geology;
+  std::optional<std::vector<Of<OilField>>> fields;
+  std::optional<std::vector<Of<Hole>>> wells;
   std::vector<Town> constructs;
   struct Called {
     EntityId id;
@@ -367,6 +369,11 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   for (const entt::entity e : machines) {
     const Machine& m = registry.get<Machine>(e);
     if (m.part.construct) continue;  // it comes with that
+    if (const Well* w = registry.try_get<Well>(e)) {
+      if (!out.wells) out.wells.emplace();
+      out.wells->push_back({id(e), at(e), {m.at, *w}});
+      continue;
+    }
     if (const Turbine* t = registry.try_get<Turbine>(e)) out.turbines.push_back({id(e), at(e), {t->spec, m.state.on}});
     else if (const Pole* p = registry.try_get<Pole>(e)) out.poles.push_back({id(e), at(e), {p->spec}});
     else if (const Transformer* f = registry.try_get<Transformer>(e)) out.transformers.push_back({id(e), at(e), {f->spec}});
@@ -375,6 +382,11 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   if (parts) out.parts = from(folder, parts->file);
   out.surrounding = from(folder, surrounding);
   out.lastConstruct = lastConstruct, out.geology = geologySeed;
+  for (const auto& in : lands)
+    for (const OilField& f : in->fields) {
+      if (!out.fields) out.fields.emplace();
+      out.fields->push_back({{}, in->id, f});
+    }
   for (const auto& [number, c] : constructs) {
     Saved::Town& to = out.constructs.emplace_back(Saved::Town{number, c.next, c.name, c.on, c.grid.pose, c.grid.cell, {}, {}});
     for (const auto& [n, part] : c.parts) {
@@ -474,6 +486,11 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   if (!there(in.meshes) || !there(in.boxes) || !there(in.structures) || !there(in.loose) || !there(in.ships) || !there(in.players) || !there(in.springs) ||
       !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers) || !there(in.lights) || !there(in.cameras) || !there(in.waxes) || !there(in.groups))
     return "world.json: something is in a world that is not there";
+  if ((in.fields && !there(*in.fields)) || (in.wells && !there(*in.wells))) return "world.json: an oil field is in a world that is not there";
+  if (in.fields)
+    for (const auto& s : *in.fields) good &= sound(s.is), lands[s.on]->fields.push_back(s.is);
+  if (in.wells)
+    for (const auto& s : *in.wells) good &= sound(s.is.is) && bool(well(*lands[s.on], s.is.at, s.is.is, s.id));
   for (auto& s : in.meshes) good &= bool(solid(*lands[s.on], std::move(s.is), s.id));
   for (const auto& s : in.lights) good &= bool(light(*lands[s.on], s.is, s.id));
   for (const auto& s : in.cameras) good &= bool(camera(*lands[s.on], s.is, s.id));
@@ -496,8 +513,10 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     for (const auto& one : c.parts) {
       const PartDef* def = parts->find(one.is.kind);
       if (!def) return "world.json: there is no part \"" + one.is.kind + "\" any more in " + parts->file.string();
+      // Whether there is room was asked when it was built. A part that is larger
+      // since then is no reason to lose the world.
       if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
-          !room(*made, *def, one.is) || made->parts.contains(one.is.part))
+          made->parts.contains(one.is.part))
         return "world.json: a part cannot stand where it does";
       stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), true});
       const entt::entity machine = made->parts.at(one.is.part).machine;

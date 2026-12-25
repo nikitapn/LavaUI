@@ -3,6 +3,7 @@
 #include "forge/stamp.hpp"
 
 #include <algorithm>
+#include <ranges>
 #include <vector>
 
 namespace forge {
@@ -143,13 +144,18 @@ bool apply(LFCmsVolume* to, const Cut& c) {
 }
 
 std::optional<Ground::Box> Ground::cut(const Cut& c) {
-  if (c.undo && dug_.empty()) return std::nullopt;
-  if (!apply(volume_, c)) return std::nullopt;
   std::optional<Box> box;
   if (c.undo) {
-    box = dug_.back();
-    dug_.pop_back();
+    const auto last = std::ranges::find_if(dug_ | std::views::reverse, [](const Dug& d) { return !d.keep; });
+    if (last == dug_.rend()) return std::nullopt;
+    const size_t which = size_t(dug_.rend() - last) - 1;
+    for (size_t i = dug_.size(); i > which; --i)
+      if (!apply(volume_, c)) return std::nullopt;
+    box = dug_[which].box;
+    dug_.erase(dug_.begin() + long(which));
+    for (size_t i = which; i < dug_.size(); ++i) apply(volume_, *dug_[i].keep);
   } else {
+    if (!apply(volume_, c)) return std::nullopt;
     // The triangles reach a cell past what changed. A box and a stamp reach
     // their corners, and a stamp's middle need not be that of its model.
     const double cell = lf_cms_collision_block_size(volume_) / 16;
@@ -162,7 +168,7 @@ std::optional<Ground::Box> Ground::cut(const Cut& c) {
     reach += 2 * cell;
     const DVec3 r{reach, reach, reach};
     if (!c.paint) box = Box{c.at - r, c.at + r};
-    dug_.push_back(box);
+    dug_.push_back({box, c.keep ? std::optional(c) : std::nullopt});
   }
   if (box)
     within((box->lo + box->hi) * 0.5, (box->hi.x - box->lo.x) / 2, [&](Key key) {

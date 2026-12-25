@@ -431,13 +431,13 @@ TEST_F(Net, AGuestSeesDeepCores) {
   wall({-6, -1, 6}, {-1.5, 5, 7}), wall({1.5, -1, 6}, {6, 5, 7}), wall({-1.5, 2, 6}, {1.5, 5, 7});
   const auto turbine = sim.build({.construct = 0, .pose = {{-1.5, 0, 6}, {}}, .kind = "power.turbine", .cell = {0, -4, 0}});
   ASSERT_EQ(turbine.outcome, Outcome::Done);
-  const auto drill = sim.build({.construct = turbine.part.construct, .kind = "drill.core", .cell = {10, 0, 14}}), screen = sim.build({.construct = turbine.part.construct, .kind = "logic.hmi", .cell = {18, 0, 14}});
+  const auto drill = sim.build({.construct = turbine.part.construct, .kind = "drill.core", .cell = {10, 0, 14}}), screen = sim.build({.construct = turbine.part.construct, .kind = "logic.hmi", .cell = {40, 0, 14}});
   ASSERT_EQ(sim.tie({sim.part(turbine.part), sim.part(screen.part)}), Outcome::Done);
   for (int i = 0; i < 60; ++i) {
     sim.pour({0, 1.2, 0}, 1.4);
     for (int k = 0; k < 6; ++k) sim.step();
   }
-  const auto gate = sim.build({.construct = drill.part.construct, .kind = "struct.gate.sluice", .cell = {30, 0, 30}});
+  const auto gate = sim.build({.construct = drill.part.construct, .kind = "struct.gate.sluice", .cell = {50, 0, 30}});
   ASSERT_EQ(screen.outcome, Outcome::Done);
   ASSERT_EQ(gate.outcome, Outcome::Done);
   ScreenLayout many{"Cores", {}};

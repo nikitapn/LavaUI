@@ -93,7 +93,7 @@ struct AgentThing {
   double distance = 0;
   std::optional<bool> asleep, on;
   std::optional<std::string> part;
-  std::optional<float> flow, head, level, watts, hertz;
+  std::optional<float> flow, head, level, watts, hertz, pressure;
   /// Of a ship; what is in one that flies says in which.
   std::optional<bool> engines, landing;
   /// Of a gate or a valve: how far it is open.
@@ -148,6 +148,10 @@ struct AgentNode {
   std::string name, kind, thing;
   uint32_t world = 0;
 };
+struct AgentOil {
+  std::array<double, 3> at;
+  double wide, deep, bar, m3;
+};
 struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64, part;
@@ -155,6 +159,7 @@ struct AgentReply {
   /// What was put up at once.
   std::optional<std::vector<AgentPiece>> pieces;
   std::optional<std::vector<AgentReading>> readings;
+  std::optional<std::vector<AgentOil>> oil;
   /// What the middle of the picture is on, and where on a touchscreen.
   std::optional<uint32_t> aimed;
   std::optional<float> x, y;
@@ -316,7 +321,8 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
     is("gate", g->pose.at);
   } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-    is(p->is == PlumbingSpec::Is::Pump ? "pump" : p->is == PlumbingSpec::Is::Valve ? "valve" : p->is == PlumbingSpec::Is::Tank ? "tank" : p->is == PlumbingSpec::Is::Float ? "float" : "drill", p->at);
+    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well"};
+    is(kNames[size_t(p->is)], p->at);
   } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));
     out.pieces.emplace();
@@ -334,7 +340,7 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else {
     return std::nullopt;
   }
-  if (const auto m = world.machine(id)) out.on = m->on, out.flow = m->flow, out.head = m->head, out.level = m->level, out.watts = m->watts, out.open = m->open, out.hertz = m->hertz;
+  if (const auto m = world.machine(id)) out.on = m->on, out.flow = m->flow, out.head = m->head, out.level = m->level, out.watts = m->watts, out.open = m->open, out.hertz = m->hertz, out.pressure = m->pressure;
   if (const PartRef part = world.partOf(id); part.construct) out.part = name(part);
   return out;
 }
@@ -508,6 +514,12 @@ void Agent::handle(const std::string& line, Answer answer) {
         reply.server = AgentServer{(double(s.heard) - s.shown) * 1000 / kTickRate, s.ahead, s.waiting, s.corrections, s.packets, s.off, s.worst, s.received};
       }
 
+    } else if (cmd == "prospect") {
+      // Where the oil is: for films and tests, and only of a world of one's own.
+      Simulation& w = world();
+      if (ask.seed) w.setGeology(uint32_t(*ask.seed));
+      reply.oil.emplace();
+      for (const OilSpot& s : w.prospect(ask.near ? place(*ask.near) : engine_.camera().eye(), on())) reply.oil->push_back({{s.at.x, s.at.y, s.at.z}, s.wide, s.deep, s.pressure / 1e5, s.oil});
     } else if (cmd == "things") {
       // The nearest first: of a kind, round a place.
       const Shown& w = shown();

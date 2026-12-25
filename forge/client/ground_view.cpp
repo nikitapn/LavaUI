@@ -88,6 +88,9 @@ bool GroundView::cut(const Cut& cut) {
   // What was on its way is of the ground before. Its chunks stay marked.
   drop(staging_);
   quiet_ = 0;
+  // The last one is not the one that goes: it is made anew from the world.
+  if (cut.undo && kept_) return false;
+  if (!cut.undo) kept_ = cut.keep;
   return apply(volume_, cut);
 }
 

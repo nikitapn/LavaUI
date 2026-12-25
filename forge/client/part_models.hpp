@@ -20,6 +20,14 @@ struct Mesh {
   std::vector<uint32_t> indices;
 };
 
+/// In cells: how high the wheel of a drill is, how near to it what hangs there
+/// comes, and how far it goes down with each pipe.
+struct DrillLook {
+  static constexpr float kTop = 56, kRest = 3, kPipe = 36;
+  /// How much larger a rig is than a drill for cores.
+  static constexpr float kRig = 1.5f;
+};
+
 /// One mesh of a model, in the space of its part: metres from the middle of
 /// its first cell.
 struct ModelPiece {
@@ -30,6 +38,11 @@ struct ModelPiece {
     Glow,    ///< of a lamp
     Status,  ///< the light of a controller
     Screen,
+    // Of a drill, from the top of its mast.
+    Hoist,   ///< goes down with the pipe, and up for the next one
+    String,  ///< the pipe, which turns as well
+    Rope,    ///< between the two
+    Lever,   ///< points down when it is off
   };
   Mesh mesh;
   Moves moves = Moves::No;
@@ -37,6 +50,7 @@ struct ModelPiece {
   Vec3 pivot{};
   Vec3 color{1, 1, 1};
   float metallic = 0, roughness = 0.45f;
+  float grow = 1;
 };
 struct PartModel {
   std::vector<ModelPiece> pieces;
