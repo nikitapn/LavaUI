@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -72,6 +72,7 @@ struct Added {
     std::optional<LooseState> loose;
     std::optional<PlayerState> player;
     std::optional<MachineState> machine;
+    std::optional<ShipState> ship{};
   };
   std::vector<One> things;
 };
@@ -145,7 +146,7 @@ void io(A& a, Welcome& m) { io(a, m.tick), io(a, m.sky), io(a, m.worlds); }
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
 template <class A>
-void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine); }
+void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship); }
 template <class A>
 void io(A& a, Added& m) { io(a, m.tick), io(a, m.things); }
 template <class A>
@@ -232,12 +233,15 @@ struct Fresh {
   uint32_t input = 0;
   uint8_t waiting = 0;
   std::optional<Gait> gait;
+  /// Of the ship whose helm they have.
+  std::optional<Flight> flight{};
 };
 template <class A>
-void io(A& a, Fresh& m) { io(a, m.sequence), io(a, m.tick), io(a, m.input), io(a, m.waiting), io(a, m.gait); }
+void io(A& a, Fresh& m) { io(a, m.sequence), io(a, m.tick), io(a, m.input), io(a, m.waiting), io(a, m.gait), io(a, m.flight); }
 
+/// Whoever and whatever is aboard a ship is told of by the place in its space.
 /// Water: a tile's name for an id, which world it is in, and its bytes. None: it is dry, or too far
 /// off to be told of any more, and not to be shown.
-enum class Kind : uint8_t { Loose, Player, Machine, Water };
+enum class Kind : uint8_t { Loose, Player, Machine, Water, Ship };
 
 }  // namespace forge::net

@@ -36,6 +36,9 @@ float lf_physics_ray(LFPhysics *physics, const double origin[3], const float ray
 /// that is carried is looked through.
 float lf_physics_ray_loose(LFPhysics *physics, const double origin[3], const float ray[3], uint64_t *body);
 
+/// The same as the first, looking through one body, or none at 0.
+float lf_physics_ray_past(LFPhysics *physics, const double origin[3], const float ray[3], uint64_t body);
+
 /// Something that falls, is pushed about and floats, and sleeps once it lies
 /// still. Made of convex hulls round `counts[i]` points each, in the body's own
 /// space. `density` in kg/m3. Returns 0 for points with no room between them.
@@ -60,6 +63,8 @@ typedef struct LFLoose {
 } LFLoose;
 /// Returns 0 for a body that is not there.
 uint32_t lf_loose_get(LFPhysics *physics, uint64_t body, LFLoose *out);
+/// What it turns about, in its own space. Returns 0 for a body that is not there.
+uint32_t lf_loose_centre(LFPhysics *physics, uint64_t body, float centre[3]);
 /// What lf_physics_moved gives back for it, 0 until set.
 void lf_loose_set_tag(LFPhysics *physics, uint64_t body, uint64_t tag);
 /// 0 for a body that is not there, too.

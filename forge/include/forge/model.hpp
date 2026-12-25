@@ -49,6 +49,9 @@ enum Keys : uint16_t {
   kUp = 1 << 4,
   kDown = 1 << 5,
   kBoost = 1 << 6,
+  /// Of a ship.
+  kRollLeft = 1 << 7,
+  kRollRight = 1 << 8,
 };
 
 /// Replaceable: only the newest counts, until the next one comes.
@@ -58,6 +61,9 @@ struct Input {
   /// Where they look: along the ground, and up from it in radians.
   Vec3 heading{0, 0, 1};
   float pitch = 0;
+  /// At a ship's helm: how far it is to turn this tick, to the left and up,
+  /// radians.
+  float yaw = 0, nod = 0;
 };
 
 /// Takes something loose into the hands.
@@ -73,7 +79,17 @@ struct Switch {
   EntityId machine;
   bool on = true;
 };
-using Action = std::variant<Lift, LetGo, Switch>;
+/// Takes the helm of a ship one stands in, looking at it.
+struct Helm {
+  EntityId ship;
+};
+/// Steps back from it, once the ship stands.
+struct LeaveHelm {};
+/// Has the ship one flies put itself down, or not any more.
+struct SetDown {
+  bool on = true;
+};
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown>;
 
 struct Request {
   EntityId player;
@@ -95,7 +111,11 @@ enum class Outcome : uint8_t {
   TooHeavy,
   HandsFull,
   HandsEmpty,
+  /// Not in a ship that flies.
+  Aloft,
+  NotAtHelm,
 };
+constexpr Outcome kLastOutcome = Outcome::NotAtHelm;
 
 struct Result {
   EntityId player;
@@ -112,6 +132,8 @@ struct LooseState {
   Vec3 spin;
   bool asleep = false;
   WorldId on = 0;
+  /// The ship it flies along in.
+  EntityId aboard{};
   friend constexpr bool operator==(const LooseState&, const LooseState&) = default;
 };
 
@@ -129,7 +151,22 @@ struct PlayerState {
   EntityId holding;
   uint32_t input = 0;
   WorldId on = 0;
+  /// The ship they are held in, while it flies or they are at its helm.
+  EntityId aboard{};
+  bool helm = false;
   friend constexpr bool operator==(const PlayerState&, const PlayerState&) = default;
+};
+
+struct ShipState {
+  EntityId pilot;
+  bool engines = false;
+  /// It puts itself down.
+  bool landing = false;
+  /// How hard its engines and lifters blow, 0 to 1.
+  float push = 0, lift = 0;
+  /// Air under it, or water, m.
+  float height = 0;
+  friend constexpr bool operator==(const ShipState&, const ShipState&) = default;
 };
 
 struct MachineState {
@@ -176,6 +213,7 @@ struct Changes {
   std::vector<Of<LooseState>> loose;
   std::vector<Of<PlayerState>> players;
   std::vector<Of<MachineState>> machines;
+  std::vector<Of<ShipState>> ships;
   /// In the order they were made in: another one makes another ground.
   std::vector<Cut> cuts;
   /// How high the lakes stand now, packed for who was told before.
@@ -194,7 +232,7 @@ struct Changes {
 
   void clear() {
     added.clear(), removed.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
-    machines.clear(), cuts.clear(), levels.clear(), sky = false, saves.clear(), waterFailure.clear();
+    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), sky = false, saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

@@ -13,6 +13,7 @@
 #include "forge/net/host.hpp"
 #include "forge/net/nearby.hpp"
 #include "forge/net/remote.hpp"
+#include "forge/ship.hpp"
 #include "forge/water_look.hpp"
 #include "../simulation/levels.hpp"
 #include "lava_forge_physics.h"
@@ -942,6 +943,69 @@ TEST_F(Net, AnotherWorldIsNotTakenForIt) {
 }
 
 /// Whatever is sent, nobody falls over, and the others play on.
+/// Somebody at the helm of a ship that a server makes up things about.
+TEST(Nonsense, HurtsNoPilot) {
+  std::mt19937 dice(6);
+  constexpr EntityId kMe{1, 1}, kShip{2, 1}, kCrate{3, 1};
+  Welcome welcome;
+  welcome.worlds.resize(2);
+  LooseState flies{.pose = {{0, 50, 0}, {}}, .velocity = {0, 0, -900}, .spin = {}};
+  LooseState stowed{.pose = {{1, 0, 1}, {}}, .velocity = {}, .spin = {}, .asleep = true};
+  stowed.aboard = kShip;
+  PlayerState me;
+  me.aboard = kShip, me.helm = true;
+  Added all{1, {}};
+  all.things.push_back({kShip, 0, ShipSpec{}, flies, {}, {}, ShipState{.pilot = kMe, .engines = true}});
+  all.things.push_back({kMe, 0, PersonSpec{}, {}, me, {}});
+  all.things.push_back({kCrate, 0, LooseSpec::box({1, 1, 1}, 250, {}), stowed, {}, {}});
+  int flew = 0;
+  for (int round = 0; round < 300; ++round) {
+    Wire wire;
+    Remote victim(wire.end(1), "x", {});
+    const auto server = wire.end(0);
+    for (const auto& m : {written(ToClient(welcome)), written(ToClient(all)), written(ToClient(Whole{})), written(ToClient(You{kMe}))}) server->sure(m);
+    for (uint32_t i = 1; i < 25; ++i) {
+      Fresh head{i, Tick(10 + 3 * i), i, 0, {}, {}};
+      Gait& gait = head.gait.emplace();
+      gait.aboard = kShip, gait.helm = true, gait.seat = ship::kHelm;
+      Flight& flight = head.flight.emplace();
+      flight.body = flies, flight.engines = true, flight.height = 40;
+      Writer w;
+      io(w, head);
+      const auto record = [&](Kind kind, EntityId id, auto state) { io(w, kind), io(w, id), io(w, state); };
+      record(Kind::Loose, kShip, flies);
+      record(Kind::Ship, kShip, ShipState{.pilot = kMe, .engines = true});
+      LooseState odd = stowed;
+      // In itself, or in one that is none.
+      if (dice() % 3 == 0) odd.aboard = dice() % 2 ? kCrate : EntityId{9, 9};
+      record(Kind::Loose, dice() % 6 ? kCrate : kShip, odd);
+      record(Kind::Player, kMe, me);
+      if (i > 4)
+        for (int k = int(dice() % 5); k > 0; --k) w.bytes[dice() % w.bytes.size()] = uint8_t(dice());
+      server->fresh(w.bytes);
+      victim.step({.keys = kForward, .yaw = 0.1f});
+      if (i == 4) {
+        ASSERT_EQ(victim.stage(), Remote::Stage::Playing) << victim.failure();
+        flew += victim.loose(kShip)->pose.at.z < -5;
+        ASSERT_TRUE(victim.player(kMe)->helm);
+      }
+      for (const EntityId id : {kShip, kCrate}) {
+        const LooseState is = *victim.loose(id);
+        ASSERT_TRUE(std::isfinite(length(is.pose.at)) && std::isfinite(length(is.velocity)));
+      }
+    }
+  }
+  EXPECT_EQ(flew, 300);
+  // What a server is told.
+  EXPECT_FALSE(net::read<ShipSpec>(written(ShipSpec{{}, -1, true})));
+  Input input{.keys = uint16_t(kForward | kRollRight), .yaw = 0.5f, .nod = -0.25f};
+  const auto again = net::read<Input>(written(input));
+  ASSERT_TRUE(again);
+  EXPECT_EQ(again->keys, input.keys);
+  EXPECT_NEAR(again->yaw, 0.5, 1e-4);
+  EXPECT_NEAR(again->nod, -0.25, 1e-4);
+}
+
 TEST_F(Net, NonsenseHurtsNobody) {
   floor();
   crate({0, 0.31, 3});
@@ -1063,6 +1127,232 @@ TEST_F(Net, OnlyWhatIsNearIsKnown) {
     EXPECT_LT(length(c->world->player(a.me())->at - sim.player(a.me())->at), 0.02);
   }
   EXPECT_LT(a.world->report().worst, 0.5);
+}
+
+/// Several in a ship, as each of them sees it.
+struct Aloft : Net {
+  EntityId ship;
+  EntityId stand(DVec3 at) {
+    const EntityId id = sim.addShip({.pose = {at, {}}});
+    for (int i = 0; i < 300; ++i) sim.step();
+    return id;
+  }
+  static Vec3 inside(const Shown& of, EntityId ship, DVec3 at) { return Vec3(ship::within(of.loose(ship)->pose, {at, {}}).at); }
+};
+
+TEST_F(Aloft, SeveralFlyInOne) {
+  ASSERT_TRUE(sim.addSolidBox({3000, 0.5, 3000}, {{0, -0.5, 0}, {}}));
+  ship = stand({0, 1.65, 0});
+  const EntityId cargo = sim.addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, {1, 1.0, 1.6}));
+  for (int i = 0; i < 200; ++i) sim.step();
+  const auto keyOf = [](uint8_t n) { return Bytes(32, n); };
+  const auto at = [&](Vec3 p) { return ship::outside(sim.loose(ship)->pose, {DVec3(p), {}}).at; };
+  Host::Options options;
+  options.spawn = {30, 0.1, 0};
+  host = std::make_unique<Host>(sim, options, std::vector<Host::Person>{{keyOf(1), "pilot", at({0, -0.95f, -0.6f}), {0, 0, -1}, 0, 0},
+                                                                        {keyOf(2), "rider", at({-0.8f, -0.95f, 1}), {0, 0, -1}, 0, 0}});
+  Client& pilot = come(kRough, 121, keyOf(1));
+  Client& rider = come(kRough, 122, keyOf(2));
+  Client& looks = come(kRough, 123);
+  ASSERT_TRUE(all());
+  run(60);
+  pilot.input.heading = rider.input.heading = {0, 0, -1};
+  run(30);
+  pilot.world->ask(Helm{ship});
+  run(30);
+  ASSERT_EQ(sim.ship(ship)->pilot, pilot.me());
+  EXPECT_TRUE(pilot.world->player(pilot.me())->helm);
+  EXPECT_EQ(looks.world->ship(ship)->pilot, pilot.me());
+
+  pilot.input.keys = kUp;
+  run(150);
+  for (Client* c : {&pilot, &rider, &looks}) {
+    EXPECT_TRUE(c->world->ship(ship)->engines);
+    EXPECT_EQ(c->world->loose(cargo)->aboard, ship);
+    EXPECT_EQ(c->world->player(rider.me())->aboard, ship);
+  }
+  const Vec3 seat = inside(sim, ship, sim.player(rider.me())->at), place = inside(sim, ship, sim.loose(cargo)->pose.at);
+  const auto fly = [&](int ticks, uint16_t keys, float yaw) {
+    for (int i = 0; i < ticks; ++i) {
+      pilot.input.keys = keys, pilot.input.yaw = yaw;
+      tick();
+      for (Client* c : {&pilot, &rider, &looks}) {
+        if (!c->world->thing(ship)) continue;
+        // Nobody and nothing rattles about in it, whoever looks.
+        ASSERT_LT(length(inside(*c->world, ship, c->world->player(rider.me())->at) - seat), 0.02f);
+        ASSERT_LT(length(inside(*c->world, ship, c->world->player(pilot.me())->at) - ship::kHelm), 0.02f);
+        if (c->world->thing(cargo)) {
+          ASSERT_LT(length(inside(*c->world, ship, c->world->loose(cargo)->pose.at) - place), 0.02f);
+        }
+      }
+    }
+  };
+  const uint64_t before = looks.world->report().received;
+  fly(120, kForward, 0);
+  // It turns at once where it is flown, and later where that is only told of.
+  const auto nose = [&](const Client& c) { return c.world->loose(ship)->pose.turn.turn({0, 0, -1}); };
+  const Vec3 was = nose(pilot), told = nose(rider);
+  fly(9, kForward, 0.05f);
+  EXPECT_GT(length(nose(pilot) - was), 0.06f);
+  EXPECT_LT(length(nose(rider) - told), 0.02f);
+  fly(60, kForward, 0.01f);
+  fly(240, kForward | kBoost, 0);
+  EXPECT_GT(length(sim.loose(ship)->velocity), 45);
+  EXPECT_LT(pilot.world->report().worst, 0.6);
+  // A ship and two in it, and what is in it for nothing.
+  EXPECT_LT(double(looks.world->report().received - before) / 429 * 60, 2600);
+
+  pilot.input.keys = 0, pilot.input.yaw = 0;
+  run(300);
+  EXPECT_LT(length(pilot.world->loose(ship)->pose.at - sim.loose(ship)->pose.at), 0.01) << "it hangs still";
+  pilot.world->ask(SetDown{});
+  for (int i = 0; i < 60 && sim.ship(ship)->engines; ++i) run(60);
+  ASSERT_FALSE(sim.ship(ship)->engines);
+  run(60);
+  pilot.world->ask(LeaveHelm{});
+  run(240);
+  for (Client* c : {&pilot, &rider}) {
+    EXPECT_FALSE(c->world->ship(ship)->engines);
+    EXPECT_FALSE(c->world->player(c->me())->aboard);
+    EXPECT_FALSE(c->world->loose(cargo)->aboard);
+    for (const EntityId id : {ship, cargo}) EXPECT_LT(length(c->world->loose(id)->pose.at - sim.loose(id)->pose.at), 0.005);
+    for (const Client* who : {&pilot, &rider}) EXPECT_LT(length(c->world->player(who->me())->at - sim.player(who->me())->at), 0.03);
+  }
+  EXPECT_LT(pilot.world->report().worst, 1);
+  // They walk about in it again, and out.
+  rider.input.keys = kForward, rider.input.heading = Vec3(sim.loose(ship)->pose.turn.turn({0, 0, 1}));
+  run(300);
+  rider.input.keys = 0;
+  run(60);
+  EXPECT_FALSE(ship::inHold(inside(sim, ship, sim.player(rider.me())->at)));
+  EXPECT_LT(length(rider.world->player(rider.me())->at - sim.player(rider.me())->at), 0.1);
+}
+
+/// It puts itself down without them, and they come back into it, wherever that
+/// is by now.
+TEST_F(Aloft, ThePilotIsGoneAndComesBack) {
+  ASSERT_TRUE(sim.addSolidBox({3000, 0.5, 3000}, {{0, -0.5, 0}, {}}));
+  ship = stand({0, 1.65, 0});
+  const Bytes key(32, 5);
+  const DVec3 desk = ship::outside(sim.loose(ship)->pose, {{0, -0.95, -0.6}, {}}).at;
+  Host::Options options;
+  options.spawn = {30, 0.1, 0};
+  host = std::make_unique<Host>(sim, options, std::vector<Host::Person>{{key, "pilot", desk, {0, 0, -1}, 0, 0}});
+  Client* pilot = &come(kRough, 131, key);
+  ASSERT_TRUE(all());
+  pilot->input.heading = {0, 0, -1};
+  run(30);
+  pilot->world->ask(Helm{ship});
+  run(30);
+  const auto off = [&] {
+    pilot->input.keys = kUp;
+    run(120);
+    pilot->input.keys = kForward;
+    run(200);
+    ASSERT_TRUE(sim.ship(ship)->engines);
+  };
+  off();
+  ASSERT_GT(length(sim.loose(ship)->pose.at), 30);
+  clients.clear();
+  run(3);
+  EXPECT_TRUE(sim.ship(ship)->landing);
+  EXPECT_FALSE(sim.ship(ship)->pilot);
+  const auto people = host->people();
+  ASSERT_EQ(people.size(), 1u);
+  EXPECT_EQ(people[0].aboard, ship);
+  // While it is still on its way down.
+  pilot = &come(kRough, 132, key);
+  ASSERT_TRUE(all());
+  run(10);
+  ASSERT_TRUE(sim.ship(ship)->engines);
+  EXPECT_EQ(sim.player(pilot->me())->aboard, ship);
+  pilot->world->ask(Helm{ship});
+  run(30);
+  EXPECT_EQ(sim.ship(ship)->pilot, pilot->me());
+  off();
+  clients.clear();
+  for (int i = 0; i < 60 && sim.ship(ship)->engines; ++i) run(60);
+  ASSERT_FALSE(sim.ship(ship)->engines);
+  run(60);
+  pilot = &come(kRough, 133, key);
+  ASSERT_TRUE(all());
+  run(30);
+  EXPECT_TRUE(ship::inHold(inside(sim, ship, sim.player(pilot->me())->at + DVec3{0, 0.9, 0})));
+  clients.clear();
+  run(3);
+  // Gone with the ship, they are not left in the air where it was.
+  auto lost = host->people();
+  lost[0].aboard = ship, lost[0].at = {0, 500, 0};
+  sim.remove(ship);
+  host = std::make_unique<Host>(sim, options, lost);
+  pilot = &come(kRough, 134, key);
+  ASSERT_TRUE(all());
+  run(30);
+  EXPECT_LT(length(sim.player(pilot->me())->at - options.spawn), 1);
+}
+
+TEST_F(Aloft, ToAnotherWorld) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({{}, LakePlanet::file(), 2048, 10}, error)) << error;
+  const WorldId moon = sim.addWorld({.gravity = 1.62f, .name = "Moon", .node = 5, .airless = true}).value();
+  ASSERT_TRUE(sim.setGround({{}, {}, 640, 8, 10}, error, moon)) << error;
+  ASSERT_TRUE(sim.setSky(Sky::round(1000, 9.81), error)) << error;
+  const DVec3 up = normalized(sim.sky()->carried({}, *sim.settings(moon).body, *sim.settings().body, 0));
+  const Vec3 side = normalized(cross(Vec3(up), Vec3{0, 1, 0}));
+  ship = sim.addShip({.pose = {up * 1104, fromAxes(side, Vec3(up), cross(side, Vec3(up)))}});
+  for (int i = 0; i < 400; ++i) sim.step();
+  const auto person = [&](uint8_t n, Vec3 p) {
+    const Pose is = sim.loose(ship)->pose;
+    return Host::Person{Bytes(32, n), "x", ship::outside(is, {DVec3(p), {}}).at, is.turn.turn({0, 0, -1}), 0, 0};
+  };
+  Host::Options options;
+  options.spawn = sim.loose(ship)->pose.at + DVec3(side) * 20.0 + up * 3.0;
+  host = std::make_unique<Host>(sim, options, std::vector{person(1, {0, -0.95f, -0.6f}), person(2, {-0.8f, -0.95f, 1})});
+  Client& pilot = come(kRough, 141, Bytes(32, 1));
+  Client& rider = come(kRough, 142, Bytes(32, 2));
+  Client& stays = come(kRough, 143);
+  ASSERT_TRUE(all()) << pilot.world->failure();
+  pilot.input.heading = rider.input.heading = sim.loose(ship)->pose.turn.turn({0, 0, -1});
+  run(30);
+  pilot.world->ask(Helm{ship});
+  run(30);
+  ASSERT_EQ(sim.ship(ship)->pilot, pilot.me());
+  pilot.input.keys = kUp | kBoost;
+  const EntityId me = pilot.me(), other = rider.me();
+  for (int i = 0; i < 3600 && sim.on(ship) != moon; ++i) {
+    // Seen from where it is flown it goes on without a jump.
+    const LooseState was = *pilot.world->loose(ship);
+    tick();
+    const LooseState is = *pilot.world->loose(ship);
+    if (is.on == was.on) {
+      ASSERT_LT(length(is.pose.at - was.pose.at), 1.3 * std::max(length(is.velocity), length(was.velocity)) / 60 + 1) << i;
+    }
+  }
+  ASSERT_EQ(sim.on(ship), moon);
+  const Sky& sky = *sim.sky();
+  int crossed = 0;
+  for (int i = 0; i < 60; ++i) {
+    const LooseState was = *pilot.world->loose(ship);
+    tick();
+    const LooseState is = *pilot.world->loose(ship);
+    if (is.on == was.on) continue;
+    ++crossed;
+    const DVec3 there = sky.carried(was.pose.at, *sim.settings(was.on).body, *sim.settings(is.on).body, sim.skyTime());
+    EXPECT_LT(length(there - is.pose.at), length(was.velocity) / 60 * 3 + 5) << "where it was in the sky";
+  }
+  EXPECT_EQ(crossed, 1);
+  pilot.input.keys = 0;
+  run(60);
+  for (Client* c : {&pilot, &rider}) {
+    EXPECT_EQ(c->me(), c == &pilot ? me : other);
+    EXPECT_EQ(c->world->on(ship), moon);
+    EXPECT_EQ(c->world->player(me)->on, moon);
+    EXPECT_EQ(c->world->player(other)->on, moon);
+    EXPECT_EQ(c->world->player(other)->aboard, ship);
+  }
+  EXPECT_FALSE(stays.world->thing(ship)) << "gone from there";
+  EXPECT_FALSE(stays.world->player(me));
+  EXPECT_EQ(stays.world->stage(), Remote::Stage::Playing);
 }
 
 /// It goes out of sight while it moves, with news of it still owed.

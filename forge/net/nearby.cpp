@@ -4,6 +4,8 @@
 #include <cmath>
 #include <limits>
 
+#include "forge/simulation/flying.hpp"
+
 namespace forge::net {
 
 namespace {
@@ -43,6 +45,7 @@ Reach reachOf(const Thing& thing, std::optional<DVec3> at) {
     for (const Vec3 p : t->hull) radius = std::max(radius, double(length(p)));
     return {at.value_or(t->pose.at), std::min(radius * (1 + kSmall), kReach[3])};
   }
+  if (const auto* t = std::get_if<ShipSpec>(&thing)) return {at.value_or(t->pose.at), double(shipBody().reach) * (1 + kSmall)};
   if (const auto* t = std::get_if<MeshSpec>(&thing)) {
     for (const Vec3 p : t->vertices) over(DVec3(p));
     return t->vertices.empty() ? Reach{t->pose.at, 0} : round(lo, hi, t->pose);

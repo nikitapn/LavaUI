@@ -56,6 +56,16 @@ struct Spot {
   WorldId on = 0;
 };
 
+/// Another world whose surface is nearer in the sky than that of its own, by
+/// enough not to be passed to and fro half way: where it is in that one.
+struct Nearer {
+  WorldId on = 0;
+  DVec3 at;
+  /// Bodies of the sky, to carry over what else there is of it.
+  int from = 0, to = 0;
+};
+std::optional<Nearer> nearer(const Sky& sky, double time, std::span<const WorldSettings* const> worlds, Spot from);
+
 /// Terrain: made from a recipe or a baked planet, and what was dug since.
 struct GroundSpec {
   std::filesystem::path recipe;
@@ -134,6 +144,14 @@ struct TransformerSpec {
   float ironWatts = 150;
 };
 
+/// A small ship (forge/ship.hpp). It is a loose thing as well, whose state says
+/// where it is.
+struct ShipSpec {
+  Pose pose;
+  float density = 250;
+  bool awake = true;
+};
+
 struct SpringSpec {
   DVec3 at;
   float flow = 0;  ///< m3/s
@@ -168,7 +186,7 @@ struct PersonSpec {};
 /// What something is, for whoever shows it or keeps a copy. How it is just
 /// now comes with the changes, and when asked for.
 using Thing = std::variant<PersonSpec, LooseSpec, MeshSpec, BlocksSpec, TurbineSpec, LampSpec, PoleSpec, TransformerSpec, CableSpec,
-                           SpringSpec>;
+                           SpringSpec, ShipSpec>;
 
 /// A scene.json of the editor, and the list of what can be built
 /// (Sources/LavaForgeCore/Resources/parts.json).
@@ -189,6 +207,8 @@ struct Work {
   /// How many loose things there are, and how many of them move.
   uint32_t loose = 0;
   uint32_t awake = 0;
+  /// Ships whose flight was worked out.
+  uint32_t flown = 0;
 };
 
 /// The water as of its last step that counts, in m3 where it is an amount.
@@ -231,6 +251,28 @@ struct Gait {
   float over = 0;
   Vec3 flow;
   WorldId on = 0;
+  /// Where they are held in a ship, in its space.
+  EntityId aboard{};
+  bool helm = false;
+  Vec3 seat{};
+};
+
+/// All there is to how a ship flies, to go on from it elsewhere.
+struct Flight {
+  LooseState body;
+  bool engines = false, landing = false;
+  /// What was held at its helm: something new stops a landing, and not what one
+  /// had not let go of yet.
+  uint16_t keys = 0;
+  /// It fell over, and turns itself up again: nobody could board it.
+  bool righting = false;
+  /// The way it is to be turned, and to go, m/s.
+  Quat turn;
+  Vec3 wish;
+  double height = 0;
+  /// For how long it has not come further down, or lain on its side, seconds.
+  float still = 0;
+  float push = 0, lift = 0;
 };
 
 /// A world to look at and to be asked about: the one that is right, or a copy
@@ -253,10 +295,12 @@ class Shown {
   virtual WorldId on(EntityId id) const = 0;
   virtual std::vector<EntityId> everything() const = 0;
   virtual std::vector<EntityId> machines() const = 0;
+  virtual std::vector<EntityId> ships() const = 0;
   virtual std::optional<Thing> thing(EntityId id) const = 0;
   virtual std::optional<LooseState> loose(EntityId id) const = 0;
   virtual std::optional<PlayerState> player(EntityId id) const = 0;
   virtual std::optional<MachineState> machine(EntityId id) const = 0;
+  virtual std::optional<ShipState> ship(EntityId id) const = 0;
   /// What the ground is made from, the planet of it, and what was dug so far,
   /// in a file: false when nothing was, or with a reason in `error`.
   virtual std::optional<GroundSpec> groundSpec(WorldId on = 0) const = 0;
@@ -303,6 +347,7 @@ class Simulation : public Shown {
   EntityId addSolidBox(DVec3 half, const Pose& at, WorldId on = 0);
   /// Nothing when the shape has no room in it.
   EntityId addLoose(const LooseSpec& spec, WorldId on = 0);
+  EntityId addShip(const ShipSpec& spec, WorldId on = 0);
   EntityId addSpring(DVec3 at, float cubicMetresPerSecond, WorldId on = 0);
   EntityId addTurbine(const TurbineSpec& spec, WorldId on = 0);
   EntityId addLamp(const LampSpec& spec, WorldId on = 0);
@@ -346,6 +391,8 @@ class Simulation : public Shown {
   std::optional<PlayerState> player(EntityId id) const override;
   std::optional<Gait> gait(EntityId player) const;
   std::optional<MachineState> machine(EntityId id) const override;
+  std::optional<ShipState> ship(EntityId id) const override;
+  std::optional<Flight> flight(EntityId ship) const;
   /// How high the terrain is under or over `at`, along up: m from it.
   std::optional<double> ground(DVec3 at, WorldId on = 0) const;
   /// How high the water stands over `at`, whoever's it is; none in the dry.
@@ -357,6 +404,7 @@ class Simulation : public Shown {
   WorldId on(EntityId id) const override;
   std::vector<EntityId> everything() const override;
   std::vector<EntityId> machines() const override;
+  std::vector<EntityId> ships() const override;
   std::optional<Thing> thing(EntityId id) const override;
   std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
   std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;

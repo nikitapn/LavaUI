@@ -393,6 +393,65 @@ SERVER = pathlib.Path(ENGINE).with_name("LavaForgeServer")
 
 
 @unittest.skipUnless(SERVER.exists(), "there is no server")
+class AShip(unittest.TestCase):
+    """Boarded, flown and put down again, with what is in it."""
+
+    def test_there_and_down_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "scene.json"
+            node = lambda i, kind, at, **more: {"id": i, "parent": -1, "name": kind, "position": at, "mesh": {"primitive": {"_0": kind}}, **more}
+            scene.write_text(json.dumps({"version": 1, "nodes": [
+                node(1, "cube", [0, -0.5, 0], scale=[4000, 1, 4000]), node(2, "ship", [0, 1.65, 0], loose={"density": 250}),
+                node(3, "crate", [1, 1.0, 1.5], loose={"density": 250})]}))
+            engine = Engine()
+            try:
+                engine("load_scene", path=str(scene))
+                self.assertEqual(engine("get_scene")["skipped"], [])
+                ship = engine("things", kind="ship")["things"][0]["id"]
+                other = engine("ship", at=[20, 0, 0], heading=[0, 0, 1])["thing"]
+                engine("set_paused", paused=True)
+                engine("tick", ticks=240)
+                how = lambda i: next(t for t in engine("things", kind="ship")["things"] if t["id"] == i)
+                self.assertAlmostEqual(how(other)["at"][1], 1.6, delta=0.05)
+                engine("set_orbit_camera", look_from=[-9, 4, 12], target=[0, 0, 0])
+                before = engine.picture()
+
+                me = engine("join", at=[0, 0.7, -0.6], heading=[0, 0, -1])["player"]
+                self.assertEqual(engine.lines({"cmd": "act", "player": me, "action": "helm", "thing": other})[0]["outcome"], "too far")
+                engine("act", player=me, action="helm", thing=ship)
+                engine("steer", player=me, keys=["up"])
+                engine("tick", ticks=120)
+                engine("steer", player=me, keys=["forward"], yaw=0.01)
+                engine("tick", ticks=60)
+                engine("steer", player=me, keys=["forward"])
+                engine("tick", ticks=60)
+                up = how(ship)
+                self.assertTrue(up["engines"])
+                self.assertGreater(up["speed"], 10)
+                self.assertGreater(up["height"], 8)
+                self.assertLess(up["at"][0], -3, "it turned to the left")
+                self.assertEqual(engine("things", kind="loose")["things"][0]["aboard"], ship)
+                engine("follow", player=me, distance=4)
+                after = engine.picture()
+                self.assertNotEqual(before[2], after[2])
+                blue = sum(b > 200 and b > r + 60 for row in after[2] for r, g, b in row)
+                self.assertGreater(blue, 100, "its engines burn")
+
+                engine("steer", player=me, keys=[])
+                engine("act", player=me, action="land")
+                for _ in range(30):
+                    engine("tick", ticks=60)
+                    if not how(ship)["engines"]:
+                        break
+                self.assertFalse(how(ship)["engines"])
+                engine("act", player=me, action="leave_helm")
+                engine("tick", ticks=60)
+                self.assertNotIn("aboard", engine("things", kind="loose")["things"][0])
+                self.assertEqual(engine("get_scene")["players"][0]["aboard"], "")
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+
 class InOneWorld(unittest.TestCase):
     """Two engines and a server, as three machines would have it."""
 

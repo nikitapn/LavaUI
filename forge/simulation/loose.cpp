@@ -1,11 +1,12 @@
 #include <algorithm>
 
+#include "flying.hpp"
 #include "world.hpp"
 
 namespace forge {
 
 LooseState looseState(const LFLoose& s, WorldId on) {
-  return {{vec(s.position), {s.rotation[0], s.rotation[1], s.rotation[2], s.rotation[3]}}, vec(s.velocity), vec(s.spin), s.awake == 0, on};
+  return {{vec(s.position), {s.rotation[0], s.rotation[1], s.rotation[2], s.rotation[3]}}, vec(s.velocity), vec(s.spin), s.awake == 0, on, {}};
 }
 
 /// From here on the solver has it, until it lies still.
@@ -50,10 +51,12 @@ void Simulation::World::rouseIn(const Land& in, const Ground::Box& box) {
 void Simulation::World::surround() {
   for (auto& in : lands) in->anchors.clear();
   for (const entt::entity e : players) {
+    if (registry.all_of<Aboard>(e)) continue;
     const Walking& w = registry.get<Player>(e).walk;
     on(e).anchors.push_back({w.at() + DVec3(w.up * 0.9f), 2 + length(w.velocity()) * 2 * kTickSeconds, 8});
   }
   for (const auto [e, loose, on] : registry.view<Loose, On, Awake>().each()) {
+    if (const Ship* ship = registry.try_get<Ship>(e); ship && !needsGround(ship->flight)) continue;
     const double near = loose.reach + 0.6, speed = length(loose.state.velocity);
     lands[on.on]->anchors.push_back({loose.middle, near + speed * 2 * kTickSeconds, near + std::min(speed * 0.5, 8.0)});
   }
@@ -82,6 +85,10 @@ void Simulation::World::pull() {
       put(p.hands, hands(w, loose.reach));
       put(p.turn, normalized(w.bearing() * registry.get<Hold>(held->player).turn));
     }
+    if (const Ship* ship = registry.try_get<Ship>(e); ship && ship->flight.engines) {
+      p.driven = 1, p.eager = kEager;
+      put(p.velocity, ship->flight.wish), put(p.turn, ship->flight.turn);
+    }
     ++work.pulled;
   }
 }
@@ -101,7 +108,9 @@ void Simulation::World::settle(Land& in) {
     loose.state = looseState(moved[i].state, in.id);
     loose.middle = vec(moved[i].state.middle);
     // Held still it would fall asleep, and stay behind when they go on.
-    if (loose.state.asleep && registry.all_of<HeldBy>(e)) loose.state.asleep = false;
+    // So would a ship that hangs in the air.
+    const Ship* ship = registry.try_get<Ship>(e);
+    if (loose.state.asleep && (registry.all_of<HeldBy>(e) || (ship && ship->flight.engines))) loose.state.asleep = false;
     if (loose.state.asleep) rest(e);
     else rouse(e);
     next.loose.push_back({id(e), loose.state});

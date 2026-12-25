@@ -73,10 +73,12 @@ class Remote : public Shown {
   WorldId on(EntityId id) const override;
   std::vector<EntityId> everything() const override;
   std::vector<EntityId> machines() const override;
+  std::vector<EntityId> ships() const override;
   std::optional<Thing> thing(EntityId id) const override;
   std::optional<LooseState> loose(EntityId id) const override;
   std::optional<PlayerState> player(EntityId id) const override;
   std::optional<MachineState> machine(EntityId id) const override;
+  std::optional<ShipState> ship(EntityId id) const override;
   std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
   std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
@@ -100,6 +102,9 @@ class Remote : public Shown {
     std::deque<At> heard;
     S shown{};
     bool told = false;
+    /// The same in its world, for one that is aboard a ship.
+    S out{};
+    bool seen = false;
     void hear(Tick tick, const S& state, bool latestOnly = false);
     bool show(double tick, S& out);
   };
@@ -117,9 +122,15 @@ class Remote : public Shown {
   void take(EntityId id);
   void correct(const Fresh& head);
   void walk(const Input& input);
+  /// One tick of the ship one flies.
+  void steer(const Input& input);
   void place(EntityId id, const LooseState& state);
   void embody(EntityId id);
   void show();
+  void showLoose(EntityId id, double then);
+  void showPlayer(EntityId id, double then);
+  LooseState ashore(const LooseState& is) const;
+  PlayerState ashore(const PlayerState& is) const;
   void flow(Copy& in);
   void seat();
   Copy& in(WorldId on) const { return *copies_[on]; }
@@ -154,6 +165,7 @@ class Remote : public Shown {
   std::set<EntityId> moving_;
   std::map<EntityId, Track<PlayerState>> players_;
   std::map<EntityId, std::pair<Tick, MachineState>> machines_;
+  std::map<EntityId, std::pair<Tick, ShipState>> ships_;
   Changes changes_, next_;
   Tick ticks_ = 0;
 

@@ -96,7 +96,13 @@ int main(int argc, char** argv) {
   if (!placed && radius > 0) options.spawn = {0, radius + 1000, 0};
   else if (!placed) options.spawn = {0, 1000, 0};
   const Vec3 up = radius > 0 ? Vec3(normalized(options.spawn)) : Vec3{0, 1, 0};
-  if (const auto ground = world->groundAlong(options.spawn + DVec3(up * (placed ? 2.0f : 0.0f)), up * -1.0f, options.on)) options.spawn = *ground + DVec3(up * 0.3f);
+  const DVec3 above = options.spawn + DVec3(up * (placed ? 2.0f : 0.0f));
+  auto ground = world->groundAlong(above, up * -1.0f, options.on);
+  // Or on what is built there.
+  constexpr float kFall = 2000;
+  if (const auto hit = world->cast(above, up * -kFall, options.on); hit.far < 1 && !hit.loose)
+    if (const DVec3 top = above - DVec3(up * (hit.far * kFall)); !ground || length(top - above) < length(*ground - above)) ground = top;
+  if (ground) options.spawn = *ground + DVec3(up * 0.3f);
   else if (!placed) options.spawn = {0, 1, 0};
 
   const auto server = net::QuicServer::open(door, error);

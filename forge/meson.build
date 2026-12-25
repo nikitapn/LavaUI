@@ -74,7 +74,7 @@ endif
 # EnTT is the simulation's own business: nobody else gets its headers.
 forge_simulation_lib = static_library(
   'forge_simulation',
-  'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp',
+  'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/flying.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp', 'simulation/ships.cpp',
   'simulation/players.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp',
   'simulation/simulation.cpp', 'simulation/water.cpp',
   cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include'],
@@ -120,7 +120,7 @@ if libdrm_dep.found() and nprpc_peers
     override_options: ['optimization=2'],
   )
   forge_client_lib = static_library(
-    'forge_client', 'client/ground_view.cpp', 'client/view.cpp', 'client/water_view.cpp',
+    'forge_client', 'client/ground_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
     include_directories: include_directories('..', render_src / 'include'),
     link_with: forge_render_lib,
     dependencies: [forge_simulation_dep, cms_dep],
@@ -189,11 +189,11 @@ if forge_gtest_dep.found()
   ), timeout: 300)
   test('forge_simulation_tests', executable(
     'forge_simulation_tests', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp',
-    'tests/test_scene.cpp', 'tests/test_sky.cpp', 'tests/test_world.cpp', 'tests/test_worlds.cpp',
+    'tests/test_scene.cpp', 'tests/test_ships.cpp', 'tests/test_sky.cpp', 'tests/test_world.cpp', 'tests/test_worlds.cpp',
     # To bake small planets.
     cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"',
                '-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"'] + cms_third_party_args,
-    include_directories: cms_inc,
+    include_directories: [forge_physics_inc, cms_inc],
     dependencies: [forge_simulation_dep, forge_gtest_dep],
     override_options: ['warning_level=3'],
   ), timeout: 300)

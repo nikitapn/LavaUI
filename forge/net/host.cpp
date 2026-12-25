@@ -1,5 +1,7 @@
 #include "forge/net/host.hpp"
 
+#include "forge/ship.hpp"
+
 #include <fcntl.h>
 #include <unistd.h>
 #include <xxhash.h>
@@ -77,7 +79,8 @@ void Host::say(Observer& o, const Bytes& message) {
 std::optional<Host::Person> Host::person(const Observer& o) const {
   const auto now = o.player && !o.key.empty() ? world_.player(o.player) : std::nullopt;
   if (!now) return std::nullopt;
-  return Person{o.key, o.name, now->at, now->heading, now->pitch, now->on};
+  const Vec3 seat = world_.gait(o.player)->seat;
+  return Person{o.key, o.name, now->at, now->heading, now->pitch, now->on, now->aboard, seat};
 }
 
 std::vector<Host::Person> Host::people() const {
@@ -115,12 +118,13 @@ void Host::meet(Observer& o) {
     const bool near = nearby_.watches(o, id);
     if (near == o.since.contains(id)) continue;
     if (near) {
-      came.push_back({length(nearby_.at(id)->at - here.at), id});
+      // A ship is there before what is in it.
+      came.push_back({world_.ship(id) ? -1 : length(nearby_.at(id)->at - here.at), id});
       continue;
     }
     gone.ids.push_back(id);
     o.since.erase(id);
-    for (const Kind kind : {Kind::Loose, Kind::Player, Kind::Machine}) o.owed.erase({kind, id});
+    for (const Kind kind : {Kind::Loose, Kind::Player, Kind::Machine, Kind::Ship}) o.owed.erase({kind, id});
   }
   if (!gone.ids.empty()) say(o, written(ToClient(std::move(gone))));
   std::ranges::sort(came);
@@ -174,6 +178,25 @@ bool Host::room(DVec3 at, WorldId on) const {
   return true;
 }
 
+std::optional<LooseState> Host::looseOf(EntityId id) const {
+  const auto is = world_.loose(id), ship = is && is->aboard ? world_.loose(is->aboard) : std::nullopt;
+  return ship ? std::optional(ship::aboard(*is, *ship)) : is;
+}
+std::optional<PlayerState> Host::playerOf(EntityId id) const {
+  const auto is = world_.player(id);
+  const auto ship = is && is->aboard ? world_.loose(is->aboard) : std::nullopt;
+  return ship ? std::optional(ship::aboard(*is, *ship)) : is;
+}
+
+std::optional<Spot> Host::placeOf(const Person& p) const {
+  if (p.on >= world_.worlds()) return std::nullopt;
+  if (!p.aboard) return Spot{p.at, p.on};
+  // It went on without them, and may be anywhere by now.
+  const auto ship = world_.ship(p.aboard) ? world_.loose(p.aboard) : std::nullopt;
+  if (!ship) return std::nullopt;
+  return Spot{ship::outside(ship->pose, {DVec3(p.seat), {}}).at, ship->on};
+}
+
 /// Where they were, or as somebody new.
 void Host::enter(Observer& o) {
   // Their last connection may not have noticed yet that it is one: they are
@@ -189,8 +212,8 @@ void Host::enter(Observer& o) {
   if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) {
     const Person& p = it->second;
     // Something may be there by now, or it was filled in.
-    if (p.on < world_.worlds() && room(p.at, p.on)) {
-      o.player = world_.join(p.at, p.heading, p.on);
+    if (const auto at = placeOf(p); at && (p.aboard || room(at->at, at->on))) {
+      o.player = world_.join(at->at, p.heading, at->on);
       world_.input(o.player, {++inputs_, 0, p.heading, p.pitch});
       return;
     }
@@ -199,7 +222,7 @@ void Host::enter(Observer& o) {
 }
 
 Added::One Host::described(EntityId id) const {
-  Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), world_.loose(id), world_.player(id), world_.machine(id)};
+  Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), looseOf(id), playerOf(id), world_.machine(id), world_.ship(id)};
   return one;
 }
 
@@ -257,7 +280,7 @@ void Host::greet(Observer& o, const Hello& hello) {
 
   // Where they were, or will come in.
   o.expected = {options_.spawn, options_.on};
-  if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) o.expected = {it->second.at, it->second.on};
+  if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) o.expected = placeOf(it->second).value_or(o.expected);
   for (const auto& other : observers_)
     if (other.get() != &o && other->player && !o.key.empty() && other->key == o.key) o.expected = placeOf(*other);
   nearby_.look(o, o.expected);
@@ -420,7 +443,7 @@ void Host::tellWater(Observer& o) {
 double Host::farOff(const Observer& o, const Key& key) const {
   const auto me = o.player ? world_.player(o.player) : std::nullopt;
   if (!me) return 0;
-  if (key.id == me->holding || key.id == me->standing) return -1;
+  if (key.id == me->holding || key.id == me->standing || key.id == me->aboard) return -1;
   constexpr double kElsewhere = 10000;
   const auto far = [&](DVec3 at, WorldId on) { return on == me->on ? length(at - me->at) : kElsewhere; };
   if (key.kind == Kind::Loose) return far(world_.loose(key.id)->pose.at, world_.on(key.id));
@@ -440,14 +463,21 @@ void Host::after(const Changes& changes) {
   if (changes.tick % kRivers == 0)
     for (size_t i = 0; i < riversAt_.size(); ++i)
       if (auto rivers = world_.sharedRivers(riversAt_[i], WorldId(i))) all.push_back(written(ToClient(Rivers{WorldId(i), std::move(*rivers)})));
-  for (const EntityId id : changes.removed) nearby_.take(id), seen_.erase(id);
+  for (const EntityId id : changes.removed) nearby_.take(id), seen_.erase(id), stowed_.erase(id);
   for (const EntityId id : changes.added) put(id);
   const auto changed = [&](Kind kind, EntityId id) {
     for (Nearby::Watcher* w : nearby_.watching(id)) owe(static_cast<Observer&>(*w), {kind, id}, changes.tick);
   };
-  for (const auto& [id, state] : changes.loose) nearby_.put(id, {state.pose.at, state.on}, 0), changed(Kind::Loose, id);
+  for (const auto& [id, state] : changes.loose) {
+    nearby_.put(id, {state.pose.at, state.on}, 0);
+    if (!state.aboard) stowed_.erase(id);
+    else if (std::exchange(stowed_[id], state.aboard) == state.aboard) continue;
+    changed(Kind::Loose, id);
+  }
+  for (const auto& of : changes.ships) changed(Kind::Ship, of.id);
   for (auto [id, state] : changes.players) {
     nearby_.put(id, {state.at, state.on}, 0);
+    if (state.aboard) state = playerOf(id).value_or(state);
     state.input = 0;
     if (const auto [it, fresh] = seen_.try_emplace(id, state); fresh || it->second != state) it->second = state, changed(Kind::Player, id);
   }
@@ -484,8 +514,9 @@ bool Host::write(Writer& w, const Observer& o, const Key& key) const {
     return true;
   };
   switch (kind) {
-    case Kind::Loose: return put(world_.loose(id));
-    case Kind::Player: return put(world_.player(id));
+    case Kind::Loose: return put(looseOf(id));
+    case Kind::Player: return put(playerOf(id));
+    case Kind::Ship: return put(world_.ship(id));
     case Kind::Machine: return put(world_.machine(id));
     case Kind::Water: break;
   }
@@ -511,8 +542,9 @@ void Host::tell(Observer& o) {
 
     size_t next = 0;
     do {
-      Fresh head{++o.sequence, now, o.input, uint8_t(std::min<size_t>(o.inputs.size(), 255)), {}};
+      Fresh head{++o.sequence, now, o.input, uint8_t(std::min<size_t>(o.inputs.size(), 255)), {}, {}};
       if (next == 0 && o.player) head.gait = world_.gait(o.player);
+      if (head.gait && head.gait->helm) head.flight = world_.flight(head.gait->aboard);
       Writer w;
       io(w, head);
       Packet packet{o.sequence, now, {}};
@@ -553,7 +585,7 @@ std::vector<Host::Guest> Host::guests() const {
 // MARK: Kept
 
 template <class A>
-void io(A& a, Host::Person& p) { io(a, p.key), io(a, p.name), io(a, p.at), io(a, p.heading), io(a, p.pitch), io(a, p.on); }
+void io(A& a, Host::Person& p) { io(a, p.key), io(a, p.name), io(a, p.at), io(a, p.heading), io(a, p.pitch), io(a, p.on), io(a, p.aboard), io(a, p.seat); }
 
 namespace {
 struct Kept {

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "forge/client/ground_view.hpp"
+#include "forge/client/ship_model.hpp"
 #include "forge/client/water_view.hpp"
 
 namespace forge {
@@ -93,6 +94,7 @@ class View {
     Vec3 middle, size;
     LooseState before, now;
     Tick moved = 0;
+    bool ship = false;
   };
   struct PersonLook {
     PlayerState before, now;
@@ -114,6 +116,7 @@ class View {
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;
   void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
+  void ship(const Pose& pose, const ShipState& state, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const;
   std::optional<Look> look(WorldId on, DVec3 eye, double time) const;
   std::vector<Far> others(const Shot& shot, double time) const;
   void picture(uint32_t index, const Far& far, double time, double now, float pixel, Look& into);
@@ -124,6 +127,7 @@ class View {
   LFRenderer* renderer_;
   std::shared_ptr<Compute> compute_;
   uint32_t cube_ = 0;
+  std::array<uint32_t, kShipPieces> ship_{};
 
   Shown* world_ = nullptr;
   std::vector<Side> sides_;

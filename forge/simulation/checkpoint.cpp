@@ -47,6 +47,16 @@ struct Saved {
     float sea = 0;
     Vec3 flow;
   };
+  struct Flown {
+    LooseThing is;
+    Flight flight;
+    struct Held {
+      EntityId id;
+      Pose seat;
+      bool helm = false;
+    };
+    std::vector<Held> aboard;
+  };
   struct Answer {
     uint32_t request = 0;
     uint8_t outcome = 0;
@@ -118,6 +128,7 @@ struct Saved {
   std::vector<Of<SolidBox>> boxes;
   std::vector<Of<Structure>> structures;
   std::vector<Of<LooseThing>> loose;
+  std::vector<Of<Flown>> ships;
   std::vector<Of<Somebody>> players;
   std::vector<Of<Spring>> springs;
   std::vector<Of<Built>> turbines;
@@ -240,8 +251,19 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, at(e), mesh});
   for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine>).each()) out.boxes.push_back({id.id, at(e), box});
   for (const auto [e, id, built] : registry.view<Id, Structure>().each()) out.structures.push_back({id.id, at(e), built});
-  for (const auto [e, id, l] : registry.view<Id, Loose>().each())
-    out.loose.push_back({id.id, at(e), {l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow}});
+  for (const auto [e, id, l] : registry.view<Id, Loose>().each()) {
+    Saved::LooseThing is{l.isShip ? std::vector<Vec3>{} : l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow};
+    const Ship* ship = registry.try_get<Ship>(e);
+    if (!ship) {
+      out.loose.push_back({id.id, at(e), std::move(is)});
+      continue;
+    }
+    auto& flown = out.ships.emplace_back(id.id, at(e), Saved::Flown{std::move(is), ship->flight, {}}).is;
+    for (const entt::entity other : ship->aboard) {
+      const Aboard& a = registry.get<Aboard>(other);
+      flown.aboard.push_back({this->id(other), a.seat, a.helm});
+    }
+  }
   for (const entt::entity e : players) {
     const PlayerState s = playerState(e);
     const Hold* hold = registry.try_get<Hold>(e);
@@ -333,7 +355,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   // What others lie on comes before them.
   bool good = true;
   const auto there = [&](const auto& things) { return std::ranges::all_of(things, [&](const auto& s) { return s.on < lands.size(); }); };
-  if (!there(in.meshes) || !there(in.boxes) || !there(in.structures) || !there(in.loose) || !there(in.players) || !there(in.springs) ||
+  if (!there(in.meshes) || !there(in.boxes) || !there(in.structures) || !there(in.loose) || !there(in.ships) || !there(in.players) || !there(in.springs) ||
       !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers))
     return "world.json: something is in a world that is not there";
   for (auto& s : in.meshes) good &= bool(solid(*lands[s.on], std::move(s.is), s.id));
@@ -368,7 +390,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     p->walk.body.swimming = s.is.swimming;
     p->input.sequence = s.is.input;
     for (const auto& a : s.is.answers) {
-      good &= a.request != 0 && a.outcome <= uint8_t(Outcome::HandsEmpty);
+      good &= a.request != 0 && a.outcome <= uint8_t(kLastOutcome);
       p->answers[a.request % p->answers.size()] = {s.id, a.request, Outcome(a.outcome), a.tick};
     }
     if (!s.is.holding) continue;
@@ -380,6 +402,26 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     }
     take(who, thing);
     registry.get<Hold>(who).turn = s.is.turn;
+  }
+  // Whoever is in one is there by now.
+  for (const auto& s : in.ships) {
+    const EntityId made = ship(*lands[s.on], {{}, s.is.is.density, true}, s.id, &s.is.is.state);
+    good &= bool(made);
+    if (!made) continue;
+    const entt::entity e = directory.find(made);
+    Loose& l = registry.get<Loose>(e);
+    l.sea = s.is.is.sea, l.flow = s.is.is.flow;
+    registry.get<Ship>(e).flight = s.is.flight;
+    for (const auto& held : s.is.aboard) {
+      const entt::entity other = directory.find(held.id);
+      if (other == entt::null || registry.all_of<Aboard>(other) || registry.any_of<Ship, Hold, HeldBy>(other) || registry.get<On>(other).on != s.on ||
+          !(registry.all_of<Player>(other) || (registry.all_of<Loose>(other) && !held.helm)) || (held.helm && registry.get<Ship>(e).pilot != entt::null)) {
+        good = false;
+        continue;
+      }
+      seat(e, other, held.seat, held.helm);
+    }
+    registry.get<Ship>(e).told = shipState(e);
   }
   if (!good || !directory.whole()) return "world.json names something twice, or that cannot be";
   for (size_t i = 0; i < lands.size(); ++i) {

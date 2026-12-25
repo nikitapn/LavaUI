@@ -22,7 +22,7 @@ struct AgentAsk {
   std::optional<std::string> path, player, thing, action, kind, name;
   std::optional<std::vector<double>> at, target, look_from, near, heading;
   std::optional<std::vector<std::string>> keys, content;
-  std::optional<float> size, density, radius, distance, yaw, pitch, roll;
+  std::optional<float> size, density, radius, distance, yaw, pitch, roll, nod;
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
@@ -34,10 +34,11 @@ struct AgentPlayer {
   std::string id;
   uint32_t world = 0;
   Point at{};
-  std::array<float, 3> velocity{}, heading{};
+  std::array<float, 3> velocity{}, heading{}, up{};
   float pitch = 0;
   bool on_ground = false, swimming = false;
-  std::string holding, standing;
+  std::string holding, standing, aboard;
+  bool helm = false;
   std::optional<double> water_over_feet;
 };
 struct AgentThing {
@@ -48,6 +49,10 @@ struct AgentThing {
   std::optional<bool> asleep, on;
   std::optional<std::string> part;
   std::optional<float> flow, head, level, watts;
+  /// Of a ship; what is in one that flies says in which.
+  std::optional<bool> engines, landing;
+  std::optional<float> height, speed;
+  std::optional<std::string> pilot, aboard;
 };
 /// Every place is in the space of one of them.
 struct AgentWorld {
@@ -135,13 +140,15 @@ const char* said(Outcome o) {
     case Outcome::TooHeavy: return "too heavy";
     case Outcome::HandsFull: return "hands full";
     case Outcome::HandsEmpty: return "hands empty";
+    case Outcome::Aloft: return "not in a ship that flies";
+    case Outcome::NotAtHelm: return "not at the helm";
   }
   return "";
 }
 
 uint16_t keysOf(const std::vector<std::string>& names) {
   static const std::map<std::string, uint16_t> known{{"forward", kForward}, {"backward", kBackward}, {"left", kLeft}, {"right", kRight},
-                                                     {"up", kUp}, {"down", kDown}, {"boost", kBoost}};
+                                                     {"up", kUp}, {"down", kDown}, {"boost", kBoost}, {"roll_left", kRollLeft}, {"roll_right", kRollRight}};
   uint16_t keys = 0;
   for (const std::string& n : names) {
     const auto it = known.find(n);
@@ -171,8 +178,8 @@ std::string text(const AgentReply& reply) {
 }
 
 AgentPlayer describe(const Simulation* here, EntityId id, const PlayerState& p) {
-  return {name(id), p.on, point(p.at), triple(p.velocity), triple(p.heading), p.pitch, p.onGround, p.swimming, name(p.holding),
-          name(p.standing), here ? here->waterOver(p.at, p.on) : std::nullopt};
+  return {name(id), p.on, point(p.at), triple(p.velocity), triple(p.heading), triple(p.up), p.pitch, p.onGround, p.swimming, name(p.holding),
+          name(p.standing), name(p.aboard), p.helm, here ? here->waterOver(p.at, p.on) : std::nullopt};
 }
 
 /// Nothing for what is nowhere in particular.
@@ -185,6 +192,12 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   if (std::get_if<LooseSpec>(&*thing)) {
     const LooseState s = *world.loose(id);
     is("loose", s.pose.at), out.asleep = s.asleep;
+    if (s.aboard) out.aboard = name(s.aboard);
+  } else if (std::get_if<ShipSpec>(&*thing)) {
+    const LooseState s = *world.loose(id);
+    const ShipState how = *world.ship(id);
+    is("ship", s.pose.at), out.asleep = s.asleep;
+    out.engines = how.engines, out.landing = how.landing, out.height = how.height, out.speed = length(s.velocity), out.pilot = name(how.pilot);
   } else if (const auto* t = std::get_if<TurbineSpec>(&*thing)) {
     is("turbine", t->pose.at);
   } else if (const auto* l = std::get_if<LampSpec>(&*thing)) {
@@ -332,6 +345,9 @@ void Agent::handle(const std::string& line, Answer answer) {
       engine_.leave(idOf(need(ask.player, "player")));
     } else if (cmd == "crate") {
       reply.thing = name(engine_.crate(place(need(ask.at, "at")), ask.size.value_or(0.6f), ask.density.value_or(250), on()));
+    } else if (cmd == "ship") {
+      const Vec3 heading = ask.heading ? Vec3(place(*ask.heading)) : engine_.camera().forward();
+      reply.thing = name(engine_.ship(place(need(ask.at, "at")), heading, on()));
     } else if (cmd == "steer") {
       const EntityId id = idOf(need(ask.player, "player"));
       const auto state = shown().player(id);
@@ -339,6 +355,8 @@ void Agent::handle(const std::string& line, Answer answer) {
       Input input{.keys = keysOf(ask.keys.value_or(std::vector<std::string>{})), .heading = state->heading, .pitch = ask.pitch.value_or(state->pitch)};
       if (ask.heading) input.heading = Vec3(place(*ask.heading));
       if (ask.target) input.heading = Vec3(place(*ask.target) - state->at);
+      // At a helm, by how much it turns each tick.
+      input.yaw = ask.yaw.value_or(0), input.nod = ask.nod.value_or(0);
       engine_.steer(id, input);
     } else if (cmd == "act") {
       const std::string& what = need(ask.action, "action");
@@ -347,7 +365,10 @@ void Agent::handle(const std::string& line, Answer answer) {
                             : what == "put"    ? Action(LetGo{false})
                             : what == "throw"  ? Action(LetGo{true})
                             : what == "switch" ? Action(Switch{thing(), need(ask.on, "on")})
-                                               : throw std::runtime_error("an action is lift, put, throw or switch");
+                            : what == "helm"   ? Action(Helm{thing()})
+                            : what == "leave_helm" ? Action(LeaveHelm{})
+                            : what == "land"   ? Action(SetDown{ask.on.value_or(true)})
+                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm or land");
       engine_.ask(idOf(need(ask.player, "player")), action, [answer](const Result& r) {
         AgentReply out;
         out.ok = r.outcome == Outcome::Done, out.outcome = said(r.outcome), out.tick = r.tick;

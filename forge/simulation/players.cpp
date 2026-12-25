@@ -2,6 +2,7 @@
 #include <cmath>
 #include <utility>
 
+#include "flying.hpp"
 #include "world.hpp"
 
 namespace forge {
@@ -30,12 +31,14 @@ void Simulation::World::letGo(entt::entity player, bool throwing) {
 
 Outcome Simulation::World::act(entt::entity player, const Lift& lift) {
   if (registry.all_of<Hold>(player)) return Outcome::HandsFull;
+  if (registry.all_of<Aboard>(player)) return Outcome::Aloft;
   const entt::entity thing = directory.find(lift.thing);
   const Loose* loose = thing == entt::null ? nullptr : registry.try_get<Loose>(thing);
   if (!loose) return Outcome::NoSuchThing;
   if (registry.get<On>(thing).on != registry.get<On>(player).on) return Outcome::TooFar;
   if (registry.all_of<HeldBy>(thing)) return Outcome::Taken;
-  if (loose->mass * on(player).settings.gravity > kStrength) return Outcome::TooHeavy;
+  if (registry.all_of<Aboard>(thing)) return Outcome::Aloft;
+  if (loose->isShip || loose->mass * on(player).settings.gravity > kStrength) return Outcome::TooHeavy;
   const Walking& walk = registry.get<Player>(player).walk;
   if (length(loose->middle - walk.head()) > kArmsReach + loose->reach) return Outcome::TooFar;
   take(player, thing);
@@ -84,6 +87,15 @@ void Simulation::World::answer(const Request& request) {
 void Simulation::World::walk(entt::entity e) {
   Player& p = registry.get<Player>(e);
   const Land& in = on(e);
+  if (const Aboard* a = registry.try_get<Aboard>(e)) {
+    // They only look about, and a pilot ahead.
+    const Vec3 nose = registry.get<Loose>(a->ship).state.pose.turn.turn({0, 0, -1});
+    p.walk.heading = across(a->helm ? nose : p.input.heading, p.walk.up);
+    p.walk.pitch = a->helm ? 0 : std::clamp(p.input.pitch, -1.4f, 1.3f);
+    p.jump = false;
+    return;
+  }
+  p.yaw = p.nod = 0;
   const auto found = in.water ? in.water->at(p.walk.at()) : std::nullopt;
   p.wet = found ? std::optional(Wet{float(found->over), found->flow}) : std::nullopt;
   stepWalker(in.physics, p.walk, in.up(p.walk.at()), p.input, std::exchange(p.jump, false), in.settings.gravity, p.wet, false);
@@ -110,6 +122,7 @@ PlayerState Simulation::World::playerState(entt::entity e) const {
   if (const Hold* hold = registry.try_get<Hold>(e)) s.holding = id(hold->thing);
   s.input = p.input.sequence;
   s.on = registry.get<On>(e).on;
+  if (const Aboard* a = registry.try_get<Aboard>(e)) s.aboard = id(a->ship), s.helm = a->helm;
   return s;
 }
 

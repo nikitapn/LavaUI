@@ -32,8 +32,13 @@ follows from the tick, so guests are told of it once. A scene can have
 water and solver, and every place is in the space of one of them, by its
 `WorldId`: so what lies on a moon costs nothing while the moon flies. Another
 world shows in the sky by a picture of its own, and the camera is carried over
-to the one whose ground is nearest. There are no ships yet, so nobody else
-gets from one to the other. [Tests](../forge/tests/test_engine.py) drive the running
+to the one whose ground is nearest. [Ships](../forge/simulation/ships.cpp) go
+from one to the other with who and what is in them, all by the ids they had.
+In flight those have no bodies: they keep their place in the cabin. A ship
+nobody flies lands by itself, and a pilot who was cut off comes back into it.
+Who flies [guesses ahead](../forge/simulation/flying.hpp) as somebody on foot
+does. Nobody can walk about in one that flies, nor board it by a jump. What is
+left of stage 5 are physical orbits, as a mode of their own. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
 Several can be in it (stage 4): [net](../forge/net) and

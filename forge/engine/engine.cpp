@@ -1,5 +1,7 @@
 #include "engine.hpp"
 
+#include "forge/ship.hpp"
+
 #include <unistd.h>
 
 #include <chrono>
@@ -194,7 +196,7 @@ void Engine::adopt(Opened opened) {
   // From a save there are players: the first one's place is as good as any.
   for (const EntityId id : world_->everything())
     if (const auto player = world_->player(id)) {
-      steered_[id] = {.input = {.sequence = player->input, .heading = player->heading, .pitch = player->pitch}, .requests = 1u << 20};
+      steered_[id].input = {.sequence = player->input, .heading = player->heading, .pitch = player->pitch}, steered_[id].requests = 1u << 20;
       if (!opened.camera) camera_.follow(player->at + DVec3(player->up * kHead), player->heading, player->up, 6), camera_.on = player->on, opened.camera = camera_;
     }
   std::string error;
@@ -253,7 +255,7 @@ void Engine::goThere() {
   remote_ = std::move(there);
   paused_ = false, name_ = there_;
   me_ = followed_ = remote_->you(), distance_ = room_ = 4;
-  steered_[me_] = {.input = {.keys = keys_, .heading = here->heading, .pitch = -0.2f}};
+  steered_[me_].input = {.keys = keys_, .heading = here->heading, .pitch = -0.2f};
   camera_.follow(here->at + DVec3(here->up * kHead), here->heading, here->up, 4), camera_.on = here->on;
   std::string error;
   if (!view_->show(remote_.get(), camera_, error) && display_) display_->notice("The ground cannot be drawn: " + error);
@@ -277,6 +279,12 @@ EntityId Engine::crate(DVec3 at, float size, float density, WorldId on) {
   const Vec3 up = upAt(at, on), side = along({1, 0, 0}, up);
   spec.pose.turn = fromAxes(side, up, cross(side, up));
   return world.addLoose(spec, on);
+}
+
+EntityId Engine::ship(DVec3 at, Vec3 heading, WorldId on) {
+  Simulation& world = own();
+  const Vec3 up = upAt(at, on), back = along(heading, up) * -1.0f;
+  return world.addShip({.pose = {at + DVec3(up * (0.05f - ship::kFeet)), fromAxes(cross(up, back), up, back)}, .density = 250, .awake = true}, on);
 }
 
 void Engine::leave(EntityId player) {
@@ -309,12 +317,25 @@ void Engine::ask(EntityId player, const Action& action, std::function<void(const
 
 // MARK: Time
 
+Input Engine::inputOf(EntityId player) {
+  Steered& s = steered_[player];
+  const auto state = shown()->player(player);
+  if (!state) return s.input;
+  // Also over to another world, where the same way has another name.
+  const auto ship = state->aboard ? shown()->loose(state->aboard) : std::nullopt;
+  if (ship && s.turned) s.input.heading = (ship->pose.turn * s.turned->inverse()).turn(s.input.heading);
+  s.turned = ship ? std::optional(ship->pose.turn) : std::nullopt;
+  // The ground curves away under them.
+  s.input.heading = along(s.input.heading, state->up);
+  Input now = s.input;
+  now.yaw += std::exchange(s.yaw, 0), now.nod += std::exchange(s.nod, 0);
+  return now;
+}
+
 void Engine::step() {
   const auto began = std::chrono::steady_clock::now();
   if (remote_) {
-    Input& input = steered_[remote_->you()].input;
-    if (const auto state = remote_->player(remote_->you())) input.heading = along(input.heading, state->up);
-    const Changes& changes = remote_->step(input);
+    const Changes& changes = remote_->step(inputOf(remote_->you()));
     if (remote_->stage() == net::Remote::Stage::Over) {
       const std::string why = remote_->failure();
       close();
@@ -327,12 +348,9 @@ void Engine::step() {
     return;
   }
   for (auto& [player, steered] : steered_) {
-    const auto state = world_->player(player);
-    if (!state) continue;
-    // The ground curves away under them.
-    steered.input.heading = along(steered.input.heading, state->up);
+    if (!world_->player(player)) continue;
     ++steered.input.sequence;
-    world_->input(player, steered.input);
+    world_->input(player, inputOf(player));
   }
   const std::vector<Request> requests = std::exchange(requests_, {});
   const Changes& changes = world_->step(requests);
@@ -486,6 +504,16 @@ void Engine::turn(float dx, float dy) {
   Input& input = steered_[me_].input;
   const auto state = shown()->player(me_);
   if (!state) return;
+  if (state->helm) {
+    const auto ship = shown()->ship(state->aboard);
+    constexpr float kTurn = 0.0022f;
+    if (ship && ship->engines && !ship->landing) {
+      steered_[me_].yaw -= dx * kTurn, steered_[me_].nod -= dy * kTurn;
+    } else {
+      helmYaw_ -= dx * kTurn, helmPitch_ = std::clamp(helmPitch_ - dy * kTurn, -1.2f, 1.0f);
+    }
+    return;
+  }
   // Slower than a drag, which has only the width of the picture.
   const float by = aiming_ ? 0.003f : 0.0055f;
   input.heading = along(Camera::about(state->up, -dx * by).turn(input.heading), state->up);
@@ -510,6 +538,11 @@ void Engine::pan(float dx, float dy) {
   if (!me_) camera_.pan(dx, dy);
 }
 void Engine::zoom(float notches) {
+  if (me_ && atHelm_) {
+    const float next = helmFar_ * std::pow(0.88f, notches);
+    helmFar_ = helmFar_ < 4 ? (notches < 0 ? 9.0f : 1.0f) : next < 8.5f ? 1.0f : std::min(next, 60.0f);
+    return;
+  }
   if (me_) {
     // Nearer than a metre there is no room behind the head: from the eyes.
     const float next = distance_ * std::pow(0.88f, notches);
@@ -527,33 +560,20 @@ void Engine::lookAt(DVec3 target, float distance) {
 /// Keeps the camera with the world whose surface is nearest, where they are in
 /// the sky. Nothing jumps in view: both skies are the same one.
 void Engine::carryCamera() {
-  // So much nearer than its own another has to be, not to be passed to and fro
-  // half way.
-  constexpr double kNearer = 0.8;
   Shown* const world = shown();
   if (!world || !world->sky() || world->worlds() < 2) return;
   const Sky& sky = *world->sky();
-  const auto from = world->settings(camera_.on).body;
-  if (!from) return;
   const double time = world->skyTime(paused_ ? 1 : owed_ / kTick);
-  const DVec3 eye = camera_.eye();
-  double nearest = kNearer * (length(eye) - world->settings(camera_.on).planetRadius);
-  std::optional<WorldId> next;
-  DVec3 there;
-  for (size_t i = 0; i < world->worlds(); ++i) {
-    const WorldSettings& is = world->settings(WorldId(i));
-    if (i == camera_.on || !is.body) continue;
-    const DVec3 at = sky.carried(eye, *from, *is.body, time);
-    if (const double height = length(at) - is.planetRadius; height < nearest) nearest = height, next = WorldId(i), there = at;
-  }
+  std::vector<const WorldSettings*> all;
+  for (size_t i = 0; i < world->worlds(); ++i) all.push_back(&world->settings(WorldId(i)));
+  const auto next = nearer(sky, time, all, {camera_.eye(), camera_.on});
   if (!next) return;
-  const int to = *world->settings(*next).body;
-  const auto turned = [&](Vec3 v) { return sky.turned(DVec3(v), *from, to, time); };
+  const auto turned = [&](Vec3 v) { return sky.turned(DVec3(v), next->from, next->to, time); };
   const Vec3 right(turned(camera_.right())), up(turned(camera_.up()));
   camera_.turn = normalized(fromAxes(right, up, cross(right, up)));
-  camera_.on = *next;
+  camera_.on = next->on;
   // It goes on looking as far ahead.
-  camera_.target = there + DVec3(camera_.forward()) * double(camera_.distance);
+  camera_.target = next->at + DVec3(camera_.forward()) * double(camera_.distance);
 }
 
 void Engine::moveCamera(float seconds) {
@@ -567,6 +587,26 @@ void Engine::moveCamera(float seconds) {
     if (const float bank = axis(1 << 7, 1 << 8)) camera_.roll(bank * seconds * 1.5708f);
     const Vec3 way = camera_.forward() * axis(kForward, kBackward) + camera_.right() * axis(kRight, kLeft) + camera_.up() * axis(kUp, kDown);
     if (length(way) > 0) camera_.target += DVec3(normalized(way) * (flySpeed_ * (keys_ & kBoost ? 2.8f : 1.0f) * seconds));
+    return;
+  }
+  if (state->helm != atHelm_) {
+    // From the helm they look out of their own eyes at first.
+    if (!state->helm) room_ = 0.05f;
+    atHelm_ = state->helm, helmYaw_ = helmPitch_ = 0;
+  }
+  if (state->helm) {
+    sinceFlew_ += double(seconds);
+    const auto ship = world->ship(state->aboard);
+    if (ship && ship->engines && !ship->landing) {
+      const float fades = std::exp(-6.3f * seconds);
+      helmYaw_ *= fades, helmPitch_ *= fades;
+    }
+    followHelm(*state, paused_ ? 1 : float(owed_ / kTick));
+    if (followed_ == me_) aim();
+    if (display_ && ship && followed_ == me_ && sinceFlew_ > 0.12) {
+      sinceFlew_ = 0;
+      display_->flew(length(world->loose(state->aboard)->velocity), ship->height, world->settings(state->on).name);
+    }
     return;
   }
   // Where they look is not a tick behind the mouse.
@@ -590,6 +630,34 @@ void Engine::moveCamera(float seconds) {
   if (followed_ == me_) aim();
 }
 
+/// The view from behind the ship, or from its helm.
+void Engine::followHelm(const PlayerState& state, float between) {
+  const Pose ship = view_->poseOf(state.aboard, between);
+  const bool inside = helmFar_ < 4;
+  const Quat turn = normalized(ship.turn * Camera::about({0, 1, 0}, helmYaw_) * Camera::about({1, 0, 0}, helmPitch_ - (inside ? 0.04f : 0.13f)));
+  const Vec3 way = turn.turn({0, 0, -1});
+  const DVec3 target = ship::outside(ship, {inside ? DVec3{0, 0.62, -1.95} : DVec3{0, 1.6, 0}, {}}).at;
+  room_ = inside ? 0.05f : helmFar_;
+  if (!inside)
+    if (const auto hit = shown()->groundAlong(target, -way, state.on)) room_ = std::clamp(float(length(*hit - target)) - 0.5f, 1.0f, helmFar_);
+  camera_.follow(target, way, turn.turn({0, 1, 0}), room_), camera_.on = state.on;
+}
+
+/// The ship somebody stands in and faces the helm of.
+EntityId Engine::helmAhead(const PlayerState& state) {
+  if (state.holding || state.aboard) return {};
+  Shown* const world = shown();
+  const Input& input = steered_[me_].input;
+  const Vec3 way = normalized(along(input.heading, state.up) * std::cos(input.pitch) + state.up * std::sin(input.pitch));
+  for (const EntityId id : world->ships()) {
+    const auto is = world->loose(id);
+    if (!is || is->on != state.on || world->ship(id)->pilot) continue;
+    const Vec3 head(ship::within(is->pose, {state.at + DVec3(state.up * kHead), {}}).at);
+    if (ship::inHold(head) && head.z < 1.5f && dot(way, is->pose.turn.turn({0, 0, -1})) > 0.4f) return id;
+  }
+  return {};
+}
+
 // MARK: What they aim at
 
 void Engine::setAiming(bool aiming) {
@@ -603,14 +671,17 @@ void Engine::aim() {
   const auto state = world->player(me_);
   uint8_t at = 0;
   aimedThing_ = {};
-  if (state->holding) {
+  if (state->helm) {
+    const auto ship = world->ship(state->aboard);
+    at = !ship || !ship->engines ? 6 : ship->landing ? 8 : 7;
+  } else if (state->holding) {
     at = 3;
   } else {
     const DVec3 eye = camera_.eye(), head = state->at + DVec3(state->up * kHead);
     const Vec3 ray = camera_.forward() * (room_ + kArms);
     const auto hit = world->cast(eye, ray, state->on);
     const DVec3 point = eye + DVec3(ray * hit.far);
-    if (hit.loose && length(point - head) < kArms) {
+    if (hit.loose && !world->ship(hit.loose) && length(point - head) < kArms) {
       at = 4, aimedThing_ = hit.loose;
     } else if (hit.far < 1) {
       // A machine by where it stands: what of it is solid does not say whose.
@@ -625,6 +696,7 @@ void Engine::aim() {
         if (far < best) best = far, at = 1, aimedThing_ = id;
       }
     }
+    if (const EntityId ship = at ? EntityId{} : helmAhead(*state)) at = 5, aimedThing_ = ship;
   }
   if (std::exchange(aimedAt_, at) != at && display_) display_->aimed(at);
 }
@@ -632,7 +704,10 @@ void Engine::aim() {
 void Engine::button(uint8_t which, bool pressed) {
   if (!me_ || !aiming_ || !pressed) return;
   if (aimedAt_ == 3) return ask(me_, LetGo{which == 1});
+  if (which == 0 && aimedAt_ == 6) return ask(me_, LeaveHelm{});
+  if (which == 0 && aimedAt_ > 6) return ask(me_, SetDown{aimedAt_ == 7});
   if (which != 0 || !aimedThing_) return;
+  if (aimedAt_ == 5) return ask(me_, Helm{aimedThing_});
   if (aimedAt_ == 4) return ask(me_, Lift{aimedThing_});
   if (const auto machine = shown()->machine(aimedThing_)) ask(me_, Switch{aimedThing_, !machine->on});
 }

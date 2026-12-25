@@ -7,6 +7,7 @@
 #include <set>
 
 #include "directory.hpp"
+#include "forge/ship.hpp"
 #include "forge/simulation.hpp"
 #include "ground.hpp"
 #include "walking.hpp"
@@ -46,6 +47,23 @@ struct Loose {
   /// less than -reach, and how it ran: what it fell asleep with.
   float sea = -std::numeric_limits<float>::max();
   Vec3 flow{};
+  bool isShip = false;
+};
+/// It is loose as well.
+struct Ship {
+  Flight flight;
+  ShipState told;
+  entt::entity pilot = entt::null;
+  /// Players, the pilot too, and loose things.
+  std::vector<entt::entity> aboard;
+};
+/// Held in a ship: where, in its space. A loose thing has no body then.
+struct Aboard {
+  entt::entity ship;
+  Pose seat;
+  bool helm = false;
+  /// Of a loose thing, from its origin.
+  Vec3 middle{};
 };
 /// The solver moves it. Only these are gone through in a tick.
 struct Awake {};
@@ -67,6 +85,8 @@ struct Player {
   Walking walk;
   Input input;
   bool jump = false;
+  /// What they turned a helm by since it was last asked.
+  float yaw = 0, nod = 0;
   /// What they stood in at the last step.
   std::optional<Wet> wet;
   PlayerState told;
@@ -187,7 +207,8 @@ struct Simulation::World {
   bool wall(entt::entity e, const SolidBox& box);
   template <class T>
   EntityId machine(Land& in, const T& of, DVec3 at, bool on, EntityId as);
-  EntityId loose(Land& in, const LooseSpec& spec, EntityId as = {}, const LooseState* state = nullptr);
+  EntityId loose(Land& in, const LooseSpec& spec, EntityId as = {}, const LooseState* state = nullptr, bool isShip = false);
+  EntityId ship(Land& in, const ShipSpec& spec, EntityId as = {}, const LooseState* state = nullptr);
   EntityId player(Land& in, DVec3 at, Vec3 heading, EntityId as = {});
   EntityId spring(Land& in, const Spring& spring, EntityId as = {});
   EntityId turbine(Land& in, const TurbineSpec& spec, bool on, EntityId as = {});
@@ -205,6 +226,9 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Lift& lift);
   Outcome act(entt::entity player, const LetGo& how);
   Outcome act(entt::entity player, const Switch& how);
+  Outcome act(entt::entity player, const Helm& helm);
+  Outcome act(entt::entity player, const LeaveHelm&);
+  Outcome act(entt::entity player, const SetDown& how);
   void answer(const Request& request);
   void walk(entt::entity player);
   void strain(entt::entity player);
@@ -218,6 +242,20 @@ struct Simulation::World {
   void surround();
   void pull();
   void settle(Land& in);
+
+  // ships.cpp
+  bool embody(entt::entity thing, bool awake);
+  void disembody(entt::entity thing);
+  void seat(entt::entity ship, entt::entity e, const Pose& seat, bool helm);
+  void alight(entt::entity e);
+  void follow(entt::entity ship);
+  void embark(entt::entity player, entt::entity ship);
+  void takeOff(entt::entity ship);
+  void putDown(entt::entity ship);
+  void fly();
+  void voyage();
+  void carryOver(entt::entity ship, const Nearer& to, double time);
+  ShipState shipState(entt::entity ship) const;
 
   // flow.cpp
   void takeWater(Land& in);

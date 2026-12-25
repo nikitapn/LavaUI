@@ -46,6 +46,9 @@ class Host {
     Vec3 heading{0, 0, 1};
     float pitch = 0;
     WorldId on = 0;
+    /// They were held in a ship, there in its space.
+    EntityId aboard{};
+    Vec3 seat{};
   };
   /// Reads the files the world is made of once, to say which they are.
   /// `known`: from `people` of an earlier one with this world.
@@ -143,6 +146,11 @@ class Host {
   /// Whether somebody can stand there now.
   bool room(DVec3 at, WorldId on) const;
   void enter(Observer& o);
+  /// Where somebody would come in: where they were, if that is still there.
+  std::optional<Spot> placeOf(const Person& p) const;
+  /// As others are told of it.
+  std::optional<LooseState> looseOf(EntityId id) const;
+  std::optional<PlayerState> playerOf(EntityId id) const;
   Spot placeOf(const Observer& o) const;
   void put(EntityId id);
   /// Tells them of what came near, the nearest first, and of what is gone.
@@ -183,6 +191,8 @@ class Host {
   std::map<Bytes, Person> people_;
   /// Players as others see them: which input that is counts for nobody else.
   std::map<EntityId, PlayerState> seen_;
+  /// Loose things in a ship. They keep their place in it, and are told of once.
+  std::map<EntityId, EntityId> stowed_;
 };
 
 /// Those of a world, in a file beside its save that is only for its owner.

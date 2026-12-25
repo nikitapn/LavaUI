@@ -244,6 +244,10 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     Place at = placeOf(n, nodes);
     const Placed* host = landOf(&n, at.pose.at);
     at.pose = within(host, at.pose);
+    if (kind == "ship" && n.loose && length(at.scale - Vec3{1, 1, 1}) < 1e-6f) {
+      if (!ship(in(host), {.pose = at.pose, .density = n.loose->density})) left("ships of no weight");
+      continue;
+    }
     const float side = kind == "cube" ? 1 : kind == "crate" ? 0.6f : 0;
     if (side == 0 || (!n.rotation.empty() && n.rotation.size() != 4)) {
       left(n.loose ? "loose things that are no boxes" : "meshes that are no boxes");

@@ -1,5 +1,7 @@
 #include "view.hpp"
 
+#include "forge/ship.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +37,7 @@ uint32_t makeCube(LFRenderer* renderer, std::string& error) {
   return mesh;
 }
 
+void put(float (&to)[3], DVec3 v) { to[0] = float(v.x), to[1] = float(v.y), to[2] = float(v.z); }
 DVec3 between(DVec3 a, DVec3 b, float t) { return a + (b - a) * double(t); }
 Quat between(Quat a, Quat b, float t) {
   const float near = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 ? -t : t, far = 1 - t;
@@ -53,6 +56,14 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
   std::unique_ptr<View> view(new View(renderer));
   view->cube_ = makeCube(renderer, error);
   if (!view->cube_) return nullptr;
+  for (size_t i = 0; i < kShipPieces; ++i) {
+    const ShipMesh m = shipMesh(ShipPiece(i));
+    view->ship_[i] = lf_renderer_create_mesh(renderer, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
+    if (!view->ship_[i]) {
+      error = why;
+      return nullptr;
+    }
+  }
   LFRenderVulkanContext gpu{};
   lf_renderer_get_vulkan_context(renderer, &gpu);
   view->compute_ = Compute::borrow({gpu.physical_device, gpu.device, gpu.queue, gpu.queue_mutex, gpu.allocator, gpu.queue_family,
@@ -147,6 +158,9 @@ void View::meet(EntityId id) {
     }
     const LooseState now = world_->loose(id).value_or(LooseState{});
     loose_[id] = {(lo + hi) * 0.5f, hi - lo, now, now};
+  } else if (std::get_if<ShipSpec>(&*thing)) {
+    const LooseState now = world_->loose(id).value_or(LooseState{});
+    loose_[id] = {{}, {}, now, now, 0, true};
   } else if (const auto* built = std::get_if<BlocksSpec>(&*thing)) {
     stand(built->pose, built->blocks, kConcrete);
   } else if (const auto* t = std::get_if<TurbineSpec>(&*thing)) {
@@ -213,7 +227,7 @@ void View::person(const PersonLook& who, float t, DVec3 eye, std::vector<LFInsta
   const Vec3 ahead = normalized(s.heading - s.up * dot(s.heading, s.up));
   Quat stand = fromAxes(normalized(cross(s.up, ahead)), s.up, ahead);
   const float speed = length(s.velocity - s.up * dot(s.velocity, s.up));
-  const float swing = s.swimming ? 0 : std::min(speed / 5.5f, 1.0f) * 0.7f *
+  const float swing = s.swimming || s.aboard ? 0 : std::min(speed / 5.5f, 1.0f) * 0.7f *
                       std::sin(float(std::fmod((double(tick_) + t) * double(kTickSeconds) * (speed > 3 ? 11 : 7), 2 * std::numbers::pi)));
   const auto part = [&](Vec3 joint, float turned, Vec3 middle, Vec3 size, Vec3 color) {
     const Quat turn = stand * Camera::about({1, 0, 0}, turned);
@@ -229,8 +243,49 @@ void View::person(const PersonLook& who, float t, DVec3 eye, std::vector<LFInsta
   part({-0.27f, 1.4f, 0}, s.holding ? reach : swing, {0, -0.28f, 0}, {0.11f, 0.6f, 0.12f}, kCoat);
 }
 
+/// Its hull, what is on it, its flames, and the lamp in its cabin.
+void View::ship(const Pose& pose, const ShipState& state, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const {
+  const auto add = [&](ShipPiece piece, const Pose& at, Vec3 scale, Vec3 color) -> LFInstance& {
+    LFInstance& i = into.emplace_back();
+    std::ranges::copy(placed(at, scale, eye), i.model);
+    i.color[0] = color.x, i.color[1] = color.y, i.color[2] = color.z, i.color[3] = 1;
+    i.mesh = ship_[size_t(piece)];
+    return i;
+  };
+  constexpr Vec3 kOne{1, 1, 1};
+  LFInstance& hull = add(ShipPiece::Paint, pose, kOne, {0.86f, 0.87f, 0.88f});
+  hull.metallic = 0.2f, hull.roughness = 0.35f;
+  LFInstance& dark = add(ShipPiece::Dark, pose, kOne, {0.16f, 0.17f, 0.19f});
+  dark.metallic = 0.35f, dark.roughness = 0.6f;
+  LFInstance& glow = add(ShipPiece::Glow, pose, kOne, {1, 0.86f, 0.62f});
+  glow.emissive = 1.6f, glow.roughness = 0.5f;
+  // Only from ahead: from the cabin it would mirror the lamp in there.
+  if (ship::within(pose, {eye, {}}).at.z < -3.4) {
+    LFInstance& glass = add(ShipPiece::Glass, pose, kOne, {0.93f, 0.97f, 1});
+    glass.glass = 1, glass.ior = 1.02f, glass.thickness = 0.02f;
+  }
+  const DVec3 inside = ship::outside(pose, {{0, 1, 0.2}, {}}).at - eye;
+  if (length(inside) < 80 && lights.size() < 60) {
+    LFLight& l = lights.emplace_back();
+    l.kind = LF_LIGHT_POINT;
+    put(l.position, inside), l.direction[1] = -1;
+    l.range = 6, l.radius = 0.2f, l.intensity = 2.2f;
+    l.color[0] = 1, l.color[1] = 0.86f, l.color[2] = 0.66f;
+  }
+  if (!state.engines) return;
+  const auto wave = [now](double fast) { return std::sin(float(std::fmod(now * fast, 2 * std::numbers::pi))); };
+  const float flicker = 1 + 0.08f * wave(47) + 0.05f * wave(83);
+  const auto flame = [&](Vec3 at, Quat turn, float wide, float far) {
+    const Pose from = ship::outside(pose, {DVec3(at), turn});
+    LFInstance& i = add(ShipPiece::Flame, from, {wide, wide, std::max(far, 0.02f)}, {0.45f, 0.72f, 1});
+    i.emissive = 5, i.roughness = 1;
+  };
+  for (const Vec3 at : ship::kEngines) flame(at + Vec3{0, 0.04f, -0.12f}, {}, 0.9f, 2.6f * state.push * flicker);
+  if (state.lift > 0.03f)
+    for (const Vec3 at : ship::kLifters) flame(at, Camera::about({1, 0, 0}, std::numbers::pi_v<float> / 2), 0.55f, 0.9f * state.lift * flicker);
+}
+
 namespace {
-void put(float (&to)[3], DVec3 v) { to[0] = float(v.x), to[1] = float(v.y), to[2] = float(v.z); }
 /// Lights take sRGB.
 float srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1 / 2.4f) - 0.055f; }
 
@@ -434,6 +489,10 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   for (const auto& [id, l] : loose_) {
     if (l.now.on != on) continue;
     const Pose p = poseOf(id, shot.between);
+    if (l.ship) {
+      ship(p, world_->ship(id).value_or(ShipState{}), now, eye, instances, lights);
+      continue;
+    }
     box({p.at + DVec3(p.turn.turn(l.middle)), p.turn}, l.size, kWood, 0, eye, instances);
   }
   for (const auto& [id, who] : people_)

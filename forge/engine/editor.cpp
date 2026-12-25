@@ -145,6 +145,9 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void aimed(uint8_t at) override {
     outbox->send("WalkAim", [at](idl::ForgeViewport& to) { to.WalkAim(at); });
   }
+  void flew(float speed, float height, const std::string& world) override {
+    outbox->send("ShipStatus", [=](idl::ForgeViewport& to) { to.ShipStatus(speed, height, world); });
+  }
   /// The numbers over the picture, some four times a second.
   void drew(double frame, double draw) override {
     slowest = std::max(slowest, frame), passed += frame, ++frames;

@@ -25,6 +25,8 @@ class Display {
   /// Another world, or it was paused, or somebody walks.
   virtual void sceneChanged() = 0;
   virtual void aimed(uint8_t at) = 0;
+  /// While one flies: m/s, metres over the ground, and whose.
+  virtual void flew(float speed, float height, const std::string& world) = 0;
   /// After each frame: since the one before, and what drawing took, ms.
   virtual void drew(double frame, double draw) = 0;
   /// For the user.
@@ -93,6 +95,8 @@ class Engine {
   EntityId join(DVec3 at, Vec3 heading, WorldId on);
   void leave(EntityId player);
   EntityId crate(DVec3 at, float size, float density, WorldId on);
+  /// On its feet there, its nose along `heading`.
+  EntityId ship(DVec3 at, Vec3 heading, WorldId on);
 
   // The one who walks at this screen, and the camera.
   void setWalking(bool active);
@@ -153,6 +157,10 @@ class Engine {
   Simulation& own();
   void moveCamera(float seconds);
   void turn(float dx, float dy);
+  /// Those aboard look about in the ship, and turn with it.
+  Input inputOf(EntityId player);
+  void followHelm(const PlayerState& state, float between);
+  EntityId helmAhead(const PlayerState& state);
   void aim();
   Vec3 upAt(DVec3 at, WorldId on) const;
   void carryCamera();
@@ -185,6 +193,10 @@ class Engine {
   struct Steered {
     Input input;
     uint32_t requests = 0;
+    /// The mouse at the helm, for the next tick.
+    float yaw = 0, nod = 0;
+    /// How the ship they are in was turned.
+    std::optional<Quat> turned{};
   };
   std::map<EntityId, Steered> steered_;
   std::vector<Request> requests_;
@@ -198,6 +210,11 @@ class Engine {
   uint8_t aimedAt_ = 0;
   EntityId aimedThing_;
   float distance_ = 4, room_ = 4;
+  /// At the helm: from how far behind the ship one looks, or out of its window
+  /// from nearer than 4 m, and which way aside.
+  float helmFar_ = 15, helmYaw_ = 0, helmPitch_ = 0;
+  bool atHelm_ = false;
+  double sinceFlew_ = 0;
 
   double sinceLast_ = 0;
   uint32_t width_ = 0, height_ = 0, generation_ = 0, lastSlot_ = 0;

@@ -227,26 +227,38 @@ void unit(A& a, Quat& q) {
   q = n > 0.1f ? Quat{q.x / n, q.y / n, q.z / n, q.w / n} : Quat{};
 }
 
-/// Faster than anything here goes, m/s, and spins, rad/s.
+/// Faster than anything goes that is no ship, m/s, and spins, rad/s.
 constexpr float kFastest = 200, kSpins = 60;
 
 template <class A>
 void io(A& a, LooseState& s) {
-  uint8_t head = uint8_t(s.asleep | s.on << 1);
+  static_assert(kMostWorlds <= 16);
+  const float most = std::max({std::abs(s.velocity.x), std::abs(s.velocity.y), std::abs(s.velocity.z)});
+  uint8_t head = uint8_t(s.asleep | s.on << 1 | (s.aboard ? 32 : 0) | (most > kFastest ? 64 : 0));
   io(a, head);
-  s.asleep = head & 1, s.on = head >> 1;
+  s.asleep = head & 1, s.on = head >> 1 & 15;
+  head & 32 ? io(a, s.aboard) : void(s.aboard = {});
   near(a, s.pose.at), unit(a, s.pose.turn);
   if (s.asleep) s.velocity = s.spin = {};
-  else within(a, s.velocity, kFastest), within(a, s.spin, kSpins);
+  else head & 64 ? io(a, s.velocity) : within(a, s.velocity, kFastest), within(a, s.spin, kSpins);
 }
 template <class A>
 void io(A& a, PlayerState& s) {
-  uint8_t flags = uint8_t(s.onGround | s.swimming << 1 | (s.holding ? 4 : 0) | (s.standing ? 8 : 0));
+  uint8_t flags = uint8_t(s.onGround | s.swimming << 1 | (s.holding ? 4 : 0) | (s.standing ? 8 : 0) | (s.aboard ? 16 : 0) | s.helm << 5);
   io(a, flags), io(a, s.on);
-  s.onGround = flags & 1, s.swimming = flags & 2;
+  s.onGround = flags & 1, s.swimming = flags & 2, s.helm = flags & 32;
   near(a, s.at), within(a, s.velocity, kFastest), unit(a, s.up), unit(a, s.heading), within(a, s.pitch, 2);
   flags & 4 ? io(a, s.holding) : void(s.holding = {});
   flags & 8 ? io(a, s.standing) : void(s.standing = {});
+  flags & 16 ? io(a, s.aboard) : void(s.aboard = {});
+}
+template <class A>
+void io(A& a, ShipState& s) {
+  uint8_t flags = uint8_t(s.engines | s.landing << 1 | (s.pilot ? 4 : 0));
+  io(a, flags);
+  s.engines = flags & 1, s.landing = flags & 2;
+  flags & 4 ? io(a, s.pilot) : void(s.pilot = {});
+  within(a, s.push, 1), within(a, s.lift, 1), io(a, s.height);
 }
 template <class A>
 void io(A& a, MachineState& s) { io(a, s.on), io(a, s.flow), io(a, s.head), io(a, s.level), io(a, s.watts); }
@@ -254,16 +266,32 @@ void io(A& a, MachineState& s) { io(a, s.on), io(a, s.flow), io(a, s.head), io(a
 /// As it is, to the last bit: whoever guesses ahead goes on from it.
 template <class A>
 void io(A& a, Gait& g) {
-  uint8_t flags = uint8_t(g.onGround | g.swimming << 1 | (g.standing ? 4 : 0) | g.wet << 3);
+  uint8_t flags = uint8_t(g.onGround | g.swimming << 1 | (g.standing ? 4 : 0) | g.wet << 3 | (g.aboard ? 16 : 0) | g.helm << 5);
   io(a, flags), io(a, g.on);
+  g.helm = flags & 32;
   g.onGround = flags & 1, g.swimming = flags & 2, g.wet = flags & 8;
   io(a, g.at), io(a, g.velocity), io(a, g.spring), io(a, g.climb);
   if (flags & 4) io(a, g.standing), io(a, g.carried);
   if (g.wet) io(a, g.over), io(a, g.flow);
+  if (flags & 16) io(a, g.aboard), io(a, g.seat);
+}
+template <class A>
+void io(A& a, Flight& f) {
+  uint8_t flags = uint8_t(f.engines | f.landing << 1 | f.righting << 2);
+  io(a, flags), io(a, f.keys), io(a, f.body.on);
+  f.engines = flags & 1, f.landing = flags & 2, f.righting = flags & 4;
+  io(a, f.body.pose), io(a, f.body.velocity), io(a, f.body.spin), io(a, f.turn), io(a, f.wish);
+  io(a, f.height), io(a, f.still), io(a, f.push), io(a, f.lift);
 }
 /// Rounded: a client that guesses ahead has to guess with what was sent.
 template <class A>
-void io(A& a, Input& i) { io(a, i.keys), unit(a, i.heading), within(a, i.pitch, 2); }
+void io(A& a, Input& i) {
+  constexpr uint16_t kSteers = 1 << 15;
+  uint16_t keys = uint16_t(i.keys | (i.yaw != 0 || i.nod != 0 ? kSteers : 0));
+  io(a, keys), unit(a, i.heading), within(a, i.pitch, 2);
+  i.keys = keys & ~kSteers;
+  keys & kSteers ? (within(a, i.yaw, 1), within(a, i.nod, 1)) : void(i.yaw = i.nod = 0);
+}
 
 // MARK: What there is
 
@@ -295,6 +323,15 @@ void io(A& a, CableSpec& s) { io(a, s.a), io(a, s.b), io(a, s.metres), io(a, s.a
 template <class A>
 void io(A& a, SpringSpec& s) { io(a, s.at), io(a, s.flow); }
 
+template <class A>
+void io(A& a, ShipSpec& s) { io(a, s.pose), io(a, s.density), io(a, s.awake), needs(a, s.density > 0 && s.density < 1e5f); }
+
+template <class A>
+void io(A& a, Helm& h) { io(a, h.ship); }
+template <class A>
+void io(A&, LeaveHelm&) {}
+template <class A>
+void io(A& a, SetDown& s) { io(a, s.on); }
 template <class A>
 void io(A& a, Lift& l) { io(a, l.thing); }
 template <class A>

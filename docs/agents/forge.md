@@ -57,6 +57,11 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
 - A guest knows only of things near its player (`forge/net/nearby.hpp`): an id
   that is not there may be of something far off. `forge_net_bench` in a release
   build tells what a change costs with many things and players.
+- A ship is a loose thing with a `ShipSpec` (`forge/simulation/ships.cpp`).
+  Whoever and whatever is in one that flies has `aboard` set and no body.
+  `loose` and `player` still say where it is in its world, but the network has
+  its place in the ship: `ship::aboard` and `ship::ashore` turn one into the
+  other. How it flies is in `flying.cpp` alone, which a pilot's client runs too.
 - What is read from the network is checked in `wire.hpp` (`needs`): Box3D stops
   the program for numbers no world has.
 - A guest's lakes have levels and no volumes: only the server works them out.

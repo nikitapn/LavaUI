@@ -133,6 +133,22 @@ float lf_physics_ray_loose(LFPhysics* physics, const double origin[3], const flo
   return r.hit ? r.fraction : 1.0f;
 }
 
+float lf_physics_ray_past(LFPhysics* physics, const double origin[3], const float ray[3], uint64_t body) {
+  struct Seen {
+    uint64_t past;
+    float far = 1;
+  } seen{body};
+  b3World_CastRay(
+      physics->world, pos(origin), vec(ray), notCarried(),
+      [](b3ShapeId shape, b3Pos, b3Vec3, float fraction, uint64_t, int, int, void* context) {
+        Seen& s = *static_cast<Seen*>(context);
+        if (s.past && b3StoreBodyId(b3Shape_GetBody(shape)) == s.past) return -1.0f;
+        return s.far = fraction;
+      },
+      &seen);
+  return seen.far;
+}
+
 uint64_t lf_loose_add(LFPhysics* physics, const float* xyz, const uint32_t* counts, uint32_t hulls, float density, float friction,
                       const double position[3], const float rotation[4], uint32_t awake) {
   std::vector<b3HullData*> made;
@@ -233,6 +249,14 @@ uint32_t lf_physics_moved(LFPhysics* physics, LFMoved* out, uint32_t capacity) {
     ++n;
   }
   return n;
+}
+
+uint32_t lf_loose_centre(LFPhysics* physics, uint64_t body, float centre[3]) {
+  const b3BodyId id = b3LoadBodyId(body);
+  if (!physics->loose.contains(body) || !b3Body_IsValid(id)) return 0;
+  const b3Vec3 c = b3Body_GetLocalCenter(id);
+  centre[0] = c.x, centre[1] = c.y, centre[2] = c.z;
+  return 1;
 }
 
 uint32_t lf_loose_get(LFPhysics* physics, uint64_t body, LFLoose* out) {

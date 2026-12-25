@@ -7,6 +7,8 @@
 #include <fstream>
 
 #include "forge/net/host.hpp"
+#include "forge/ship.hpp"
+#include "forge/simulation/flying.hpp"
 #include "forge/simulation/ground.hpp"
 #include "forge/simulation/walking.hpp"
 #include "forge/simulation/water.hpp"
@@ -39,12 +41,12 @@ Quat mix(Quat a, Quat b, float t) {
 }
 LooseState mix(const LooseState& a, const LooseState& b, float t) {
   if (t >= 1) return b;
-  if (a.on != b.on) return a;  // there is nothing between two worlds
-  return {{mix(a.pose.at, b.pose.at, t), mix(a.pose.turn, b.pose.turn, t)}, mix(a.velocity, b.velocity, t), mix(a.spin, b.spin, t), a.asleep, a.on};
+  if (a.on != b.on || a.aboard != b.aboard) return a;  // there is nothing between two worlds
+  return {{mix(a.pose.at, b.pose.at, t), mix(a.pose.turn, b.pose.turn, t)}, mix(a.velocity, b.velocity, t), mix(a.spin, b.spin, t), a.asleep, a.on, a.aboard};
 }
 PlayerState mix(const PlayerState& a, const PlayerState& b, float t) {
   if (t >= 1) return b;
-  if (a.on != b.on) return a;
+  if (a.on != b.on || a.aboard != b.aboard) return a;
   PlayerState s = a;
   s.at = mix(a.at, b.at, t), s.velocity = mix(a.velocity, b.velocity, t), s.pitch = a.pitch + (b.pitch - a.pitch) * t;
   s.up = b.up, s.heading = across(mix(a.heading, b.heading, t), b.up);
@@ -112,6 +114,12 @@ struct Remote::Me {
   Vec3 offset{};
   EntityId holding;
   Quat turn;
+  /// Held in a ship, and what one makes of its flight when one has the helm.
+  EntityId aboard{};
+  bool helm = false;
+  Vec3 seat{};
+  std::optional<Flight> flight{};
+  DVec3 shipOffset{};
 };
 
 // MARK: What moves
@@ -276,7 +284,7 @@ void Remote::embody(EntityId id) {
     copy.wallsChanged = true;
     const BlocksSpec::Block wall{{0, t->size.y / 2 - 1, 0}, t->size * 0.5f, true};
     fix(meshOf({&wall, 1}), t->pose);
-  } else if (std::holds_alternative<LooseSpec>(thing)) {
+  } else if (std::holds_alternative<LooseSpec>(thing) || std::holds_alternative<ShipSpec>(thing)) {
     if (const auto now = heard(id)) place(id, *now);
   }
 }
@@ -286,7 +294,8 @@ void Remote::place(EntityId id, const LooseState& state) {
   const auto found = things_.find(id);
   if (stage_ != Stage::Playing || found == things_.end()) return;
   const auto* spec = std::get_if<LooseSpec>(&found->second.thing);
-  if (!spec || spec->hull.empty()) return;
+  const auto* ship = std::get_if<ShipSpec>(&found->second.thing);
+  if (!ship && (!spec || spec->hull.empty())) return;
   Copy& copy = in(state.on);
   for (auto& other : copies_)
     if (const auto it = other->loose.find(id); other.get() != &copy && it != other->loose.end()) {
@@ -295,8 +304,9 @@ void Remote::place(EntityId id, const LooseState& state) {
     }
   auto& l = copy.loose[id];
   l.at = state.pose.at;
-  // What is carried is in nobody's way.
-  const bool held = std::ranges::any_of(players_, [&](const auto& p) { return !p.second.heard.empty() && p.second.heard.back().state.holding == id; });
+  // What is carried or aboard is in nobody's way, nor is the ship one flies in
+  // its own.
+  const bool held = state.aboard || (me_ && me_->flight && me_->aboard == id) || std::ranges::any_of(players_, [&](const auto& p) { return !p.second.heard.empty() && p.second.heard.back().state.holding == id; });
   double at[3];
   float turn[4], v[3];
   put(at, state.pose.at), put(turn, state.pose.turn);
@@ -305,8 +315,9 @@ void Remote::place(EntityId id, const LooseState& state) {
     return;
   }
   if (!l.body) {
-    const uint32_t count = uint32_t(spec->hull.size());
-    l.body = lf_loose_add(copy.physics, &spec->hull[0].x, &count, 1, spec->density, spec->friction, at, turn, 1);
+    const uint32_t count = ship ? 0 : uint32_t(spec->hull.size());
+    l.body = ship ? addShip(copy.physics, state, ship->density, true)
+                  : lf_loose_add(copy.physics, &spec->hull[0].x, &count, 1, spec->density, spec->friction, at, turn, 1);
     LFLoose made;
     if (l.body && lf_loose_get(copy.physics, l.body, &made)) l.reach = made.reach;
     if (l.body) lf_loose_set_tag(copy.physics, l.body, uint64_t(id.index) << 32 | id.generation);
@@ -330,13 +341,14 @@ void Remote::add(const Added& added) {
     }
     if (one.player) players_[one.id].hear(added.tick, *one.player);
     if (one.machine) machines_[one.id] = {added.tick, *one.machine};
+    if (one.ship) ships_[one.id] = {added.tick, *one.ship};
     embody(one.id);
   }
 }
 
 void Remote::take(EntityId id) {
   if (!things_.erase(id)) return;
-  moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id);
+  moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id), ships_.erase(id);
   for (auto& copy : copies_) {
     if (const auto it = copy->solids.find(id); it != copy->solids.end()) {
       lf_physics_remove(copy->physics, it->second.body);
@@ -443,6 +455,13 @@ void Remote::fresh(const Bytes& bytes) {
       if (!r.good || it == machines_.end() || it->second.first >= head.tick) continue;
       it->second = {head.tick, s};
       next_.machines.push_back({id, s});
+    } else if (kind == Kind::Ship) {
+      ShipState s;
+      io(r, s);
+      const auto it = ships_.find(id);
+      if (!r.good || it == ships_.end() || it->second.first >= head.tick) continue;
+      it->second = {head.tick, s};
+      next_.ships.push_back({id, s});
     } else if (kind == Kind::Water) {
       WorldId on = 0;
       Bytes water;
@@ -456,7 +475,7 @@ void Remote::fresh(const Bytes& bytes) {
       return;
     }
   }
-  if (head.gait && head.gait->on < copies_.size() && head.tick > corrected_ && me_) correct(head);
+  if (head.gait && head.gait->on < copies_.size() && (!head.flight || head.flight->body.on == head.gait->on) && head.tick > corrected_ && me_) correct(head);
 }
 
 // MARK: Oneself
@@ -468,8 +487,25 @@ void Remote::walk(const Input& input) {
   me.steps.push_back({++me.number, input, jump});
   if (me.steps.size() > kMostGuessed) me.steps.pop_front();
   if (!corrected_) return;
+  if (me.flight) steer(input);
+  if (me.aboard) return;
   const Copy& copy = in(me.on);
   stepWalker(copy.physics, me.walk, copy.up(me.walk.at()), input, jump, copy.settings->gravity, me.wet, true);
+}
+
+void Remote::steer(const Input& input) {
+  Flight& f = *me_->flight;
+  const Copy& copy = in(f.body.on);
+  const Skies skies{copy.physics, 0, copy.ground.get(), copy.settings->planetRadius, places_[f.body.on].sea};
+  fly(f, Helming{input.keys, input.yaw, input.nod}, skies, false);
+  if (!f.engines) return;
+  glide(f);
+  // It stands on something, which the solver would find.
+  const Vec3 up = skies.up(f.body.pose.at);
+  if (const float climb = dot(f.body.velocity, up); f.height < 0.03 && climb < 0) {
+    f.body.pose.at = f.body.pose.at - DVec3(up * (climb * kTickSeconds));
+    f.body.velocity = f.body.velocity - up * climb;
+  }
 }
 
 /// Goes back to where the world has one, and from there through everything it
@@ -477,9 +513,13 @@ void Remote::walk(const Input& input) {
 void Remote::correct(const Fresh& head) {
   Me& me = *me_;
   const Gait& g = *head.gait;
+  const EntityId was = me.aboard, flew = me.flight ? was : EntityId{};
+  const auto guess = me.flight;
+  me.aboard = g.aboard, me.helm = g.helm, me.seat = g.seat;
+  me.flight = head.flight && head.flight->engines && g.helm ? head.flight : std::nullopt;
   const DVec3 guessed = me.walk.at();
   // What was guessed in another world was guessed of something else.
-  const bool first = corrected_ == 0 || me.on != g.on;
+  const bool first = corrected_ == 0 || me.on != g.on || was != me.aboard;
   me.on = g.on;
   Copy& copy = in(g.on);
   corrected_ = head.tick;
@@ -490,6 +530,33 @@ void Remote::correct(const Fresh& head) {
   if (const auto it = copy.loose.find(g.standing); g.standing && it != copy.loose.end()) b.standing = it->second.body;
   me.wet = g.wet ? std::optional(Wet{g.over, g.flow}) : std::nullopt;
   std::erase_if(me.steps, [&](const Me::Step& s) { return int32_t(s.number - head.input) <= 0; });
+  const EntityId flies = me.flight ? me.aboard : EntityId{};
+  if (flies != flew)
+    for (const EntityId ship : {flew, flies})
+      if (const auto now = heard(ship)) place(ship, *now);
+  if (me.aboard) {
+    if (me.flight) {
+      const LooseState seen = loose(me.aboard).value_or(me.flight->body);
+      if (copy.ground && needsGround(*me.flight)) {
+        const Ground::Anchor here{me.flight->body.pose.at, double(shipBody().reach) + 2, 8};
+        copy.ground->surround({&here, 1}, ticks_);
+      }
+      for (const Me::Step& s : me.steps) steer(s.input);
+      // From what one saw of it, when one did not guess before.
+      const bool known = guess && !first;
+      const DVec3 from = known ? guess->body.pose.at : seen.pose.at - me.shipOffset;
+      const DVec3 off = seen.on == me.flight->body.on ? from - me.flight->body.pose.at : DVec3{};
+      me.shipOffset += off;
+      if (length(me.shipOffset) > 3) me.shipOffset = {};
+      if (known) {
+        report_.off = length(off), report_.worst = std::max(report_.worst, length(off));
+        report_.corrections += length(off) > 0.01;
+      }
+    }
+    waiting_ += 0.1 * (double(head.waiting) - waiting_);
+    report_.waiting = head.waiting, me.offset = {};
+    return;
+  }
   if (copy.ground) {
     const Ground::Anchor here{g.at + DVec3(copy.up(g.at) * 0.9f), 3, 8};
     copy.ground->surround({&here, 1}, ticks_);
@@ -541,7 +608,9 @@ const Changes& Remote::step(const Input& input) {
   if (me_) {
     if (Copy& copy = in(me_->on); copy.ground) {
       const Ground::Anchor here{me_->walk.at() + DVec3(copy.up(me_->walk.at()) * 0.9f), 2 + length(me_->walk.velocity()) * 0.05, 8};
-      if (corrected_) copy.ground->surround({&here, 1}, ticks_);
+      const auto ship = me_->flight && needsGround(*me_->flight) ? me_->flight : std::nullopt;
+      const Ground::Anchor under{ship ? ship->body.pose.at : here.at, double(shipBody().reach) + 2, 8};
+      if (corrected_ && (!me_->aboard || ship)) copy.ground->surround({ship ? &under : &here, 1}, ticks_);
     }
     // As the other side gets it, or the guess would be of something else.
     Writer w;
@@ -619,46 +688,85 @@ void Remote::flow(Copy& in) {
   if ((ticks_ % kWaterEvery == 0 && in.water->stale()) || std::exchange(in.look, false)) in.water->launch(true);
 }
 
-void Remote::show() {
-  const double then = now_ - kBehind;
-  for (auto& [id, track] : players_) {
-    PlayerState s;
-    if (id != you_) {
-      if (track.show(then, s)) next_.players.push_back({id, s});
-      continue;
-    }
-    if (!me_ || !corrected_) continue;
+LooseState Remote::ashore(const LooseState& is) const {
+  const auto ship = is.aboard && ships_.contains(is.aboard) ? loose(is.aboard) : std::nullopt;
+  return ship ? ship::ashore(is, *ship) : is;
+}
+PlayerState Remote::ashore(const PlayerState& is) const {
+  const auto ship = is.aboard ? loose(is.aboard) : std::nullopt;
+  return ship ? ship::ashore(is, *ship) : is;
+}
+
+void Remote::showPlayer(EntityId id, double then) {
+  auto& track = players_.at(id);
+  PlayerState s;
+  if (id != you_) {
+    track.show(then, s);
+    s = ashore(track.shown);
+  } else {
+    if (!me_ || !corrected_) return;
     const Walking& w = me_->walk;
     me_->offset = me_->offset * std::exp(-10 * kTickSeconds);
     if (!track.heard.empty()) s = track.heard.back().state;  // what they hold is not guessed
-    s.on = me_->on, s.at = w.at() + DVec3(me_->offset), s.velocity = w.velocity(), s.up = w.up, s.heading = w.heading, s.pitch = w.pitch;
-    s.onGround = w.body.on_ground != 0, s.swimming = w.body.swimming != 0;
-    if (s != track.shown) next_.players.push_back({id, track.shown = s});
-    if (s.holding != me_->holding) {
-      me_->holding = s.holding;
-      if (const auto it = loose_.find(s.holding); it != loose_.end()) {
-        moving_.insert(s.holding);
-        me_->turn = normalized(w.bearing().inverse() * it->second.shown.pose.turn);
-      }
+    const auto ship = me_->aboard ? loose(me_->aboard) : std::nullopt;
+    s.aboard = me_->aboard, s.helm = me_->helm;
+    if (ship) {
+      // Only where they look is their own.
+      s.at = DVec3(me_->seat);
+      s = ship::ashore(s, *ship);
+      const Input look = me_->steps.empty() ? Input{} : me_->steps.back().input;
+      s.heading = me_->helm ? ship->pose.turn.turn({0, 0, -1}) : across(look.heading, s.up);
+      s.pitch = me_->helm ? 0 : look.pitch;
+      s.onGround = true, s.swimming = false;
+      put(me_->walk.body.position, s.at);
+    } else {
+      s.on = me_->on, s.at = w.at() + DVec3(me_->offset), s.velocity = w.velocity(), s.up = w.up, s.heading = w.heading, s.pitch = w.pitch;
+      s.onGround = w.body.on_ground != 0, s.swimming = w.body.swimming != 0;
     }
   }
-  report_.looseVisited = moving_.size();
-  std::erase_if(moving_, [&](EntityId id) {
-    auto& track = loose_.at(id);
-    LooseState s;
-    const bool changed = track.show(then, s);
-    if (me_ && me_->holding == id && in(me_->on).loose.contains(id)) {
-      // In one's own hands it goes where they go, now.
-      s = track.shown;
-      Walking seen = me_->walk;
-      put(seen.body.position, seen.at() + DVec3(me_->offset));
-      s.pose = {hands(seen, in(me_->on).loose.at(id).reach), normalized(seen.bearing() * me_->turn)};
-      s.velocity = seen.velocity(), s.asleep = false, s.on = me_->on;
-      if (s != track.shown) next_.loose.push_back({id, track.shown = s});
-      return false;
+  if (!track.seen || s != track.out) next_.players.push_back({id, track.out = s}), track.seen = true;
+  if (id == you_ && s.holding != me_->holding) {
+    me_->holding = s.holding;
+    if (const auto it = loose_.find(s.holding); it != loose_.end()) {
+      moving_.insert(s.holding);
+      me_->turn = normalized(me_->walk.bearing().inverse() * it->second.out.pose.turn);
     }
-    if (changed) next_.loose.push_back({id, s});
-    return track.heard.size() == 1;
+  }
+}
+
+void Remote::showLoose(EntityId id, double then) {
+  auto& track = loose_.at(id);
+  LooseState s;
+  track.show(then, s);
+  s = ashore(track.shown);
+  if (me_ && me_->holding == id && in(me_->on).loose.contains(id)) {
+    // In one's own hands it goes where they go, now.
+    Walking seen = me_->walk;
+    put(seen.body.position, seen.at() + DVec3(me_->offset));
+    s.pose = {hands(seen, in(me_->on).loose.at(id).reach), normalized(seen.bearing() * me_->turn)};
+    s.velocity = seen.velocity(), s.asleep = false, s.on = me_->on;
+  } else if (me_ && me_->flight && me_->aboard == id) {
+    me_->shipOffset = me_->shipOffset * double(std::exp(-10 * kTickSeconds));
+    s = me_->flight->body, s.pose.at += me_->shipOffset, s.asleep = false;
+  }
+  if (!track.seen || s != track.out) next_.loose.push_back({id, track.out = s}), track.seen = true;
+}
+
+void Remote::show() {
+  const double then = now_ - kBehind;
+  if (me_ && me_->flight) moving_.insert(me_->aboard);
+  report_.looseVisited = moving_.size();
+  // Ships first, for all that is in them to go along.
+  std::vector<EntityId> ships, others;
+  for (const EntityId id : moving_)
+    if (loose_.contains(id)) (ships_.contains(id) ? ships : others).push_back(id);
+  for (const EntityId id : ships) showLoose(id, then);
+  for (const auto& [id, track] : players_) showPlayer(id, then);
+  for (const EntityId id : others) showLoose(id, then);
+  std::erase_if(moving_, [&](EntityId id) {
+    const auto it = loose_.find(id);
+    if (it == loose_.end()) return true;
+    return it->second.heard.size() == 1 && !it->second.shown.aboard && !(me_ && me_->holding == id) && !(me_ && me_->flight && me_->aboard == id);
   });
 }
 
@@ -672,7 +780,10 @@ Remote::Report Remote::report() const {
 }
 std::optional<LooseState> Remote::heard(EntityId id) const {
   const auto it = loose_.find(id);
-  return it == loose_.end() || it->second.heard.empty() ? std::nullopt : std::optional(it->second.heard.back().state);
+  if (it == loose_.end() || it->second.heard.empty()) return std::nullopt;
+  const LooseState& is = it->second.heard.back().state;
+  const auto ship = is.aboard && !ships_.contains(id) && ships_.contains(is.aboard) ? heard(is.aboard) : std::nullopt;
+  return ship ? ship::ashore(is, *ship) : is;
 }
 std::vector<EntityId> Remote::everything() const {
   std::vector<EntityId> out;
@@ -682,6 +793,11 @@ std::vector<EntityId> Remote::everything() const {
 std::vector<EntityId> Remote::machines() const {
   std::vector<EntityId> out;
   for (const auto& [id, state] : machines_) out.push_back(id);
+  return out;
+}
+std::vector<EntityId> Remote::ships() const {
+  std::vector<EntityId> out;
+  for (const auto& [id, state] : ships_) out.push_back(id);
   return out;
 }
 std::optional<Thing> Remote::thing(EntityId id) const {
@@ -696,16 +812,20 @@ WorldId Remote::on(EntityId id) const {
 }
 std::optional<LooseState> Remote::loose(EntityId id) const {
   const auto it = loose_.find(id);
-  return it == loose_.end() ? std::nullopt : it->second.told ? std::optional(it->second.shown) : heard(id);
+  return it == loose_.end() ? std::nullopt : it->second.seen ? std::optional(it->second.out) : heard(id);
 }
 std::optional<PlayerState> Remote::player(EntityId id) const {
   const auto it = players_.find(id);
   if (it == players_.end() || it->second.heard.empty()) return std::nullopt;
-  return it->second.told || (id == you_ && corrected_) ? it->second.shown : it->second.heard.back().state;
+  return it->second.seen ? it->second.out : ashore(it->second.heard.back().state);
 }
 std::optional<MachineState> Remote::machine(EntityId id) const {
   const auto it = machines_.find(id);
   return it == machines_.end() ? std::nullopt : std::optional(it->second.second);
+}
+std::optional<ShipState> Remote::ship(EntityId id) const {
+  const auto it = ships_.find(id);
+  return it == ships_.end() ? std::nullopt : std::optional(it->second.second);
 }
 std::optional<GroundSpec> Remote::groundSpec(WorldId on) const {
   const Copy* copy = there(on);

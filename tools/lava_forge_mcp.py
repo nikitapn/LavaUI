@@ -93,7 +93,7 @@ WORLD_TOOLS: dict[str, dict] = {
     ),
     "things": world_tool(
         "What is in the world, the nearest first: id, kind, place and state.",
-        kind={"type": "string", "description": "Only these, e.g. loose, turbine, lamp, pole, cable, spring"},
+        kind={"type": "string", "description": "Only these, e.g. loose, ship, turbine, lamp, pole, cable, spring"},
         near=PLACE, world=WORLD,
         player=PLAYER,
     ),
@@ -105,8 +105,10 @@ WORLD_TOOLS: dict[str, dict] = {
         player=PLAYER,
         keys={
             "type": "array",
-            "items": {"enum": ["forward", "backward", "left", "right", "up", "down", "boost"]},
+            "items": {"enum": ["forward", "backward", "left", "right", "up", "down", "boost", "roll_left", "roll_right"]},
         },
+        yaw={"type": "number", "description": "At a ship's helm: how far it turns to the left each tick, radians"},
+        nod={"type": "number", "description": "The same, up"},
         target=PLACE,
         heading=PLACE,
         pitch={"type": "number"},
@@ -115,8 +117,8 @@ WORLD_TOOLS: dict[str, dict] = {
         "Have a player do something, and learn how it went: done, taken, too far...",
         ["player", "action"],
         player=PLAYER,
-        action={"enum": ["lift", "put", "throw", "switch"]},
-        thing={"type": "string", "description": "What to lift or switch"},
+        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land"]},
+        thing={"type": "string", "description": "What to lift or switch, or the ship whose helm to take, standing in it"},
         on={"type": "boolean"},
     ),
     "crate": world_tool(
@@ -125,6 +127,12 @@ WORLD_TOOLS: dict[str, dict] = {
         at=PLACE, world=WORLD,
         size={"type": "number", "default": 0.6},
         density={"type": "number", "default": 250},
+    ),
+    "ship": world_tool(
+        "Put a ship on its feet somewhere, open at its back. Who has its helm takes off with up, and flies with the keys "
+        "and steer's yaw and nod; act land puts it down.",
+        ["at"],
+        at=PLACE, world=WORLD, heading=PLACE,
     ),
     "dig": world_tool("Dig a ball out of the ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
     "fill": world_tool("Fill a ball with ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
