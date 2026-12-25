@@ -264,7 +264,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   for (auto& in : lands) takeWater(*in);
   // Here nothing is on its way: the last tick is over, and so is the water's
   // step.
-  if (!saves.empty() && tick % kWaterEvery == 0 && std::ranges::none_of(lands, [](const auto& in) { return (in->water && in->water->out()) || (!in->emptied.empty() && !in->waterStopped); })) {
+  if (!saves.empty() && tick % kWaterEvery == 0 && std::ranges::none_of(lands, [](const auto& in) { return (in->water && in->water->out()) || (!in->waterStopped && !(in->emptied.empty() && in->cuts.empty() && in->pours.empty())); })) {
     for (const auto& to : saves) next.saves.push_back(std::holds_alternative<SceneFile>(to) ? writeScene(std::get<SceneFile>(to)) : write(std::get<std::filesystem::path>(to)));
     saves.clear();
   }
@@ -305,6 +305,15 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
 
 const Changes& Simulation::World::catchUp() {
   if (!stale.empty()) putUp();
+  for (auto& in : lands) {
+    if (in->cuts.empty()) continue;
+    // What reads the ground has to be done with it first.
+    if (in->water && !in->waterStopped) {
+      in->water->await(), receive(*in);
+      if (std::exchange(in->unfollowed, false)) in->water->follow(true);
+    }
+    dig(*in);
+  }
   next.tick = tick;
   std::swap(changes, next);
   next.clear();
@@ -366,6 +375,12 @@ EntityId Simulation::addSolid(std::span<const Vec3> vertices, std::span<const ui
 EntityId Simulation::addSolidBox(DVec3 half, const Pose& at, WorldId on) { IN_LAND(box(*in, {half, at})); }
 EntityId Simulation::addLoose(const LooseSpec& spec, WorldId on) { IN_LAND(loose(*in, spec)); }
 EntityId Simulation::addShip(const ShipSpec& spec, WorldId on) { IN_LAND(ship(*in, spec)); }
+bool Simulation::setSpring(EntityId spring, float flow) {
+  Spring* s = world_->find<Spring>(spring);
+  if (!s || !(flow >= 0) || !std::isfinite(flow)) return false;
+  s->flow = flow, world_->on(world_->directory.find(spring)).springsChanged = true;
+  return true;
+}
 EntityId Simulation::addSpring(DVec3 at, float flow, WorldId on) { IN_LAND(spring(*in, {at, flow})); }
 EntityId Simulation::addTurbine(const TurbineSpec& spec, WorldId on) { IN_LAND(turbine(*in, spec, true)); }
 EntityId Simulation::addLamp(const LampSpec& spec, WorldId on) { IN_LAND(lamp(*in, spec, true)); }
@@ -407,6 +422,9 @@ void Simulation::dig(DVec3 at, float radius, WorldId on) {
 }
 void Simulation::fill(DVec3 at, float radius, WorldId on) {
   if (Land* in = world_->land(on); in && in->ground && radius > 0) in->cuts.push_back({at, radius, true, on});
+}
+void Simulation::sculpt(const Cut& cut) {
+  if (Land* in = world_->land(cut.on); in && in->ground && (cut.undo || cut.radius > 0) && (cut.shape != Cut::Shape::Stamp || cut.stamp)) in->cuts.push_back(cut);
 }
 void Simulation::pour(DVec3 at, float radius, WorldId on) {
   if (Land* in = world_->land(on); in && in->water && radius > 0) in->pours.push_back({at, radius});

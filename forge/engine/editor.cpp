@@ -102,6 +102,8 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   Engine& engine;
   nprpc::Rpc* rpc = nullptr;
   std::unique_ptr<Outbox> outbox;
+  /// Of the nodes that the app is told of; -1 for none.
+  int32_t selected = -1;
   bool rayTracing = std::getenv("LAVA_FORGE_NO_RT") == nullptr;
   double slowest = 0, passed = 0, cpuBefore = 0;
   int frames = 0;
@@ -197,22 +199,40 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void sceneChanged() override {
     idl::ForgeScene s{};
-    s.selected = s.selectedSpring = s.previewCamera = -1;
+    s.selectedSpring = s.previewCamera = -1;
     s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
     s.studioLight = true, s.rayTracing = rayTracing, s.waterAging = true;
     s.paused = engine.paused(), s.walking = engine.walking();
     if (engine.shown()) {
-      const WorldSettings& w = engine.shown()->settings();
-      s.voxelGravity = w.gravity;
+      // Each world is a node, the only ones there are until scenes are edited here.
+      for (size_t i = 0; i < engine.shown()->worlds(); ++i) {
+        idl::ForgeNode node;
+        node.id = int32_t(i), node.parent = -1, node.shape = 5;
+        node.name = engine.shown()->settings(WorldId(i)).name;
+        if (node.name.empty()) node.name = engine.name();
+        s.nodes.push_back(node);
+      }
+      if (size_t(selected) >= s.nodes.size()) selected = -1;
+      const WorldId on = selected < 0 ? WorldId(0) : WorldId(selected);
+      s.voxelGravity = engine.shown()->settings(on).gravity;
+      if (const auto spec = engine.shown()->groundSpec(on)) {
+        s.voxelSeed = spec->seed.value_or(engine.shown()->settings(on).airless ? 10 : 9), s.voxelExtent = spec->extent, s.voxelDepth = spec->depth;
+        const auto sea = engine.shown()->sea(on);
+        s.voxelHasSea = sea.has_value(), s.voxelSeaLevel = float(sea.value_or(0));
+      }
+      // Of the one the camera is in: the brush is there.
+      if (on == engine.camera().on) {
+        for (const auto& spring : engine.brush().springs()) s.voxelSprings.push_back({float(spring.is.at.x), float(spring.is.at.y), float(spring.is.at.z), spring.is.flow});
+        s.selectedSpring = engine.brush().chosen();
+      }
+    }
+    s.selected = selected;
+    if (engine.shown()) {
       if (const auto& sky = engine.shown()->sky()) {
         s.sky = {true, float(sky->dayLength / 60), float(sky->tilt * 180 / std::numbers::pi), float(sky->speed)};
         s.studioLight = false;
       }
-      // The one thing there is to select, until scenes are edited here.
-      idl::ForgeNode node;
-      node.id = 0, node.parent = -1, node.name = engine.name(), node.shape = 0;
-      s.nodes.push_back(node);
     }
     outbox->send("SceneChanged", [s = std::move(s)](idl::ForgeViewport& to) { to.SceneChanged(s); });
   }
@@ -280,10 +300,10 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void Crash() override { std::abort(); }
 
-  void Hover(float x, float y) override { engine.builder().hover(x, y); }
-  void PointerDown(float x, float y) override { engine.builder().down(x, y); }
-  void PointerMove(float x, float y, float, float) override { engine.builder().move(x, y); }
-  void PointerUp(float x, float y, float moved) override { engine.builder().up(x, y, moved); }
+  void Hover(float x, float y) override { engine.hover(x, y); }
+  void PointerDown(float x, float y) override { engine.pointerDown(x, y); }
+  void PointerMove(float x, float y, float, float) override { engine.pointerMove(x, y); }
+  void PointerUp(float x, float y, float moved) override { engine.pointerUp(x, y, moved); }
   /// The step is in the low half of `snap`, and what walls are made of in the
   /// high one.
   void SetBuildTool(nprpc::flat::Boolean active, uint8_t mode, nprpc::flat::Span<char> part, uint8_t snap, uint8_t rot, uint8_t port) override {
@@ -293,17 +313,27 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void Redo() override { engine.builder().redo(); }
 
   // Sent all the time, and nothing to say about.
-  void Select(int32_t) override {}
   void Pick(float, float) override {}
   void SetGizmoMode(uint8_t) override {}
   void SetStudioLight(nprpc::flat::Boolean) override {}
   void SetWaterAging(nprpc::flat::Boolean) override {}
-  void SetSpringFlow(float) override {}
-  void SelectSpring(int32_t) override {}
   void AuditionClip(int32_t, nprpc::flat::Span<char>, float, uint8_t) override {}
-  void SetSculptBrush(nprpc::flat::Boolean active, uint8_t, uint8_t, float, uint8_t, float, float, float, uint8_t, float, float) override {
-    if (yes(active)) unable("Sculpting");
+
+  void Select(int32_t node) override { selected = node, sceneChanged(); }
+  void SetSculptBrush(nprpc::flat::Boolean active, uint8_t op, uint8_t shape, float radius, uint8_t material, float yaw, float pitch, float roll, uint8_t placement,
+                      float distance, float offset) override {
+    engine.brush().set({yes(active), Brush::Tool::Op(std::min<uint8_t>(op, 4)), Cut::Shape(std::min<uint8_t>(shape, 2)), radius, material, yaw, pitch, roll, placement == 1, distance, offset});
   }
+  void LoadSculptStamp(nprpc::flat::Span<char> path, int32_t resolution) override {
+    engine.brush().load(str(path), resolution, [this, path = str(path)](const std::string& error, float half) {
+      outbox->send("SculptStampLoaded", [=](idl::ForgeViewport& to) { to.SculptStampLoaded(path, error, half); });
+    });
+  }
+  void SculptUndo(int32_t) override { engine.brush().undo(); }
+  void SetSpringFlow(float flow) override { engine.brush().setFlow(flow); }
+  void SelectSpring(int32_t index) override { engine.brush().choose(index); }
+  void FocusSpring(int32_t index) override { engine.brush().focus(index); }
+  void RemoveSpring(int32_t index) override { engine.brush().remove(index); }
 
   // Of stages to come (docs/forge-cpp-rewrite.md).
   void SetTransform(int32_t, idl::flat::ForgeTransform_Direct) override { unable("Editing a scene"); }
@@ -331,10 +361,6 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetEnvironment(nprpc::flat::Span<char> path) override {
     if (path.size()) later("Another surrounding");
   }
-  void LoadSculptStamp(nprpc::flat::Span<char>, int32_t) override { unable("Sculpting"); }
-  void SculptUndo(int32_t) override { unable("Sculpting"); }
-  void FocusSpring(int32_t) override {}
-  void RemoveSpring(int32_t) override { unable("Editing a scene"); }
   void SetVoxelConfig(int32_t, uint32_t, float, int32_t) override { unable("Editing a scene"); }
   void SetVoxelLod(int32_t, int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, float) override { unable("Another level of detail"); }
   void SetVoxelDebug(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean) override {}

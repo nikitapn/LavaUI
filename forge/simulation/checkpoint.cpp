@@ -75,15 +75,6 @@ struct Saved {
     std::vector<Answer> answers;
   };
   /// Asked for, and not done when it was saved.
-  struct Dug {
-    DVec3 at;
-    float radius = 0;
-    bool add = false;
-  };
-  struct Poured {
-    DVec3 at;
-    float radius = 0;
-  };
   struct Built {
     TurbineSpec spec;
     bool on = true;
@@ -144,8 +135,6 @@ struct Saved {
     bool airless = false;
     std::optional<GroundFile> ground;
     std::optional<WaterFile> water;
-    std::vector<Dug> cuts;
-    std::vector<Poured> pours;
   };
 
   int version = 1;
@@ -279,7 +268,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   char why[256]{};
   for (const auto& in : lands) {
     const WorldSettings& w = in->settings;
-    Saved::Place& to = out.worlds.emplace_back(Saved::Place{w.name, w.gravity, w.planetRadius, w.node, w.airless, {}, {}, {}, {}});
+    Saved::Place& to = out.worlds.emplace_back(Saved::Place{w.name, w.gravity, w.planetRadius, w.node, w.airless, {}, {}});
     if (in->ground) {
       const GroundSpec& spec = in->ground->spec();
       to.ground = {from(folder, spec.recipe), from(folder, spec.planet), groundFile(serial, in->id), spec.extent, spec.depth, spec.seed};
@@ -295,8 +284,6 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       to.water->end = in->water->save((folder / to.water->file).string(), (folder / to.ground->edits).string(), error);
       if (!to.water->end) return error;
     }
-    for (const Cut& c : in->cuts) to.cuts.push_back({c.at, c.radius, c.add});
-    for (const auto& [at, radius] : in->pours) to.pours.push_back({at, radius});
   }
   const auto at = [this](entt::entity e) { return registry.get<On>(e).on; };
   for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, at(e), mesh});
@@ -517,8 +504,6 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   if (!good || !directory.whole()) return "world.json names something twice, or that cannot be";
   for (size_t i = 0; i < lands.size(); ++i) {
     const Saved::Place& w = in.worlds[i];
-    for (const auto& c : w.cuts) lands[i]->cuts.push_back({c.at, c.radius, c.add, WorldId(i)});
-    for (const auto& p : w.pours) lands[i]->pours.push_back({p.at, p.radius});
     if (!w.water) continue;
     const WaterSettings s{LateWater(w.water->late), w.water->giveUpSeconds, w.water->spacing, w.water->filmSeconds, w.water->sea};
     const Water::Restored saved{w.water->end, w.water->steps, w.water->heldCells, w.water->heldVolumes, w.water->rivers};

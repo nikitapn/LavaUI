@@ -52,7 +52,10 @@ void Simulation::World::rouseLapped(Land& in, bool flooded) {
 
 /// Where a step of the water is due, takes in the one that is out.
 void Simulation::World::takeWater(Land& in) {
-  if (!in.water || in.waterStopped || tick % kWaterEvery) return;
+  if (in.water && !in.waterStopped && tick % kWaterEvery == 0) receive(in);
+}
+
+void Simulation::World::receive(Land& in) {
   std::string failure;
   switch (in.water->collect(failure)) {
     case Water::Turn::Failed:
@@ -72,6 +75,18 @@ void Simulation::World::takeWater(Land& in) {
   rouseLapped(in, true);
 }
 
+/// Nothing may be reading the ground, and the lakes know of what was dug before.
+void Simulation::World::dig(Land& in) {
+  for (const Cut& cut : std::exchange(in.cuts, {})) {
+    const auto box = in.ground->cut(cut);
+    next.cuts.push_back(cut);
+    if (!box) continue;
+    rouseIn(in, *box);
+    if (in.water) in.water->disturbed(), in.water->opened(*box);
+    in.unfollowed = true;
+  }
+}
+
 /// Changes the ground while nothing reads it, and sends out the next step.
 void Simulation::World::giveWater(Land& in) {
   if (in.water && (tick % kWaterEvery || in.water->out())) return;
@@ -80,14 +95,7 @@ void Simulation::World::giveWater(Land& in) {
     if (!in.water->follow()) return;
     in.unfollowed = false;
   }
-  for (const Cut& cut : in.cuts) {
-    const Ground::Box box = in.ground->cut(cut.at, cut.radius, cut.add);
-    next.cuts.push_back(cut);
-    rouseIn(in, box);
-    if (in.water) in.water->disturbed(), in.water->opened(box);
-    in.unfollowed = true;
-  }
-  in.cuts.clear();
+  dig(in);
   if (!in.water || in.waterStopped) return;
   if (std::exchange(in.boxesChanged, false)) in.water->setSolids(solids(in)), in.unfollowed = true;
   if (in.unfollowed) {

@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "forge/simulation.hpp"
 #include "lava_forge_cms.h"
@@ -41,8 +42,10 @@ class Ground {
   void unpin(DVec3 at, double reach);
 
   using Box = Aabb;
-  /// Digs a ball out of it, or fills one in. Nobody may be reading the volume.
-  Box cut(DVec3 at, float radius, bool add);
+  /// Digs it out, or fills it in. Nobody may be reading the volume. What
+  /// changed, or nothing when it is only painted, or there is nothing to take
+  /// back.
+  std::optional<Box> cut(const Cut& cut);
   bool solid(DVec3 at) const;
   /// Where a ray from anywhere meets it.
   std::optional<DVec3> along(DVec3 origin, Vec3 direction) const;
@@ -70,6 +73,8 @@ class Ground {
   std::shared_ptr<const LFCmsPlanet> planet_;
   // In order, so that a world made again gives its bodies the same ids.
   std::map<Key, Block> blocks_;
+  /// What each that can be taken back changed; nothing where one painted.
+  std::vector<std::optional<Box>> dug_;
 };
 
 /// Boxes as triangles, seen from outside.

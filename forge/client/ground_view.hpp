@@ -23,7 +23,9 @@ class GroundView {
   GroundView(const GroundView&) = delete;
   GroundView& operator=(const GroundView&) = delete;
 
-  void cut(const Cut& cut);
+  /// False when it has to be made again: one was taken back that was dug
+  /// before anybody looked.
+  bool cut(const Cut& cut);
   /// Once a frame: takes in what is meshed, a part of it, and asks for what
   /// the eye needs next. `focal` in pixels.
   void advance(DVec3 eye, float focal);

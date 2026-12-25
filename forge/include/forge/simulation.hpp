@@ -414,6 +414,7 @@ class Simulation : public Shown {
   EntityId addLoose(const LooseSpec& spec, WorldId on = 0);
   EntityId addShip(const ShipSpec& spec, WorldId on = 0);
   EntityId addSpring(DVec3 at, float cubicMetresPerSecond, WorldId on = 0);
+  bool setSpring(EntityId spring, float cubicMetresPerSecond);
   EntityId addTurbine(const TurbineSpec& spec, WorldId on = 0);
   EntityId addLamp(const LampSpec& spec, WorldId on = 0);
   EntityId addPole(const PoleSpec& spec, WorldId on = 0);
@@ -444,6 +445,8 @@ class Simulation : public Shown {
   /// With the water's next step, as it must not run while the ground changes.
   void dig(DVec3 at, float radius, WorldId on = 0);
   void fill(DVec3 at, float radius, WorldId on = 0);
+  /// Any stroke, or one taken back.
+  void sculpt(const Cut& cut);
   void pour(DVec3 at, float radius, WorldId on = 0);
 
   /// What a player holds down from the next tick on. Older than what is known

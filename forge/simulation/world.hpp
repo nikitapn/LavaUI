@@ -395,7 +395,9 @@ struct Simulation::World {
 
   // flow.cpp
   void takeWater(Land& in);
+  void receive(Land& in);
   void giveWater(Land& in);
+  void dig(Land& in);
   Pipes pipes(const Land& in) const;
   void plumb(const Construct& in, const Land& land, Pipes& out) const;
   std::vector<LFCmsSolid> solids(const Land& in) const;

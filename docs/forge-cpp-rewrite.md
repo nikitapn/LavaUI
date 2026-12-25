@@ -63,6 +63,9 @@ it has in the Swift engine, nor can it clear what a program printed. The app's
 [build tool](../forge/engine/builder.hpp) works in all its modes, also for a
 guest and while the world stands still, with undo; what a machine was set to,
 its cables and its program do not come back with a part that was taken away.
+The [brush](../forge/engine/brush.hpp) digs, fills, paints, stamps models,
+pours water and sets springs, with undo of what it dug; only in a world of
+one's own, so stamps and undo are not sent to guests.
 [Saving](../forge/simulation/scene_save.cpp) writes the world back into the
 scene.json it came from, which both engines open: only what can have changed is
 replaced, and what is not known here stays as it was. It does not keep who is

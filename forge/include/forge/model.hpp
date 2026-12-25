@@ -3,6 +3,7 @@
 // what can be asked of it, and what it answers. Plain values: they are kept,
 // compared and, later, sent. No handle of a registry, a solver or a GPU.
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -261,12 +262,26 @@ struct ProgramState {
   friend bool operator==(const ProgramState&, const ProgramState&) = default;
 };
 
-/// A ball dug out of the ground, or filled in.
+class Stamp;
+/// A ball dug out of the ground, or filled in, or another shape.
 struct Cut {
+  enum class Shape : uint8_t { Ball, Box, Stamp };
   DVec3 at;
+  /// Half of a box's side, and of the longest of a stamp.
   float radius = 0;
   bool add = false;
   WorldId on = 0;
+  Shape shape = Shape::Ball;
+  /// What it is made of from then on: by slope and height, rock, dirt, snow
+  /// or ice.
+  uint8_t material = 1;
+  /// Only that, and nothing dug.
+  bool paint = false;
+  /// Takes back the last one instead.
+  bool undo = false;
+  Quat turn{};
+  /// Not sent to others.
+  std::shared_ptr<const Stamp> stamp{};
   friend constexpr bool operator==(const Cut&, const Cut&) = default;
 };
 

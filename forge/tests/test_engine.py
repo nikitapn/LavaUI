@@ -683,6 +683,77 @@ class TheBuildTool(unittest.TestCase):
                 self.assertEqual(engine.stop(), 0)
 
 
+class TheBrush(unittest.TestCase):
+    """What the ground is shaped with, over the picture as the build tool."""
+
+    def test_all_that_it_does(self):
+        onto = TheBuildTool.onto
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "scene.json"
+            scene.write_text(json.dumps({"version": 1, "nodes": [{"id": 1, "parent": -1, "name": "Ground", "voxel": {
+                "seed": 9, "extent": 16384, "brickDepth": 13, "procedural": str(ROOT / "Examples/ForgeWater/Flat.procedural")}}]}))
+            engine = Engine()
+            try:
+                engine("load_scene", path=str(scene))
+                engine("set_paused", paused=True)
+                engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+                point = lambda p, what="click": engine("pointer", action=what, **onto(p))
+
+                def height(x, z):
+                    # Where a crate comes to lie. It is taken away again.
+                    crate = engine("crate", at=[x, 6, z])["thing"]
+                    engine("tick", ticks=240)
+                    y = next(t["at"][1] for t in engine("things", kind="loose")["things"] if t["id"] == crate)
+                    engine("remove", thing=crate)
+                    return y - 0.3
+
+                engine("brush", mode="add", kind="box", radius=1.5)
+                point([0, 0, 0])
+                self.assertAlmostEqual(height(0, 0), 1.5, delta=0.15)
+                engine("brush_undo")
+                self.assertAlmostEqual(height(0, 0), 0, delta=0.15)
+
+                # Drawn along: strokes that overlap. A carved trench.
+                engine("brush", mode="carve", radius=1)
+                point([-3, 0, 0], "down")
+                for x in range(-2, 4):
+                    point([x, 0, 0], "move")
+                point([3, 0, 0], "up")
+                for x in (-3, 0, 3):
+                    self.assertLess(height(x, 0), -0.5)
+
+                engine("brush", kind="stamp", mode="add", radius=1, path=str(ROOT / "Examples/ForgeDemo/Assets/lamp.glb"))
+                engine("brush", active=False)  # its outline is no ground
+                before = engine.picture()
+                engine("brush", kind="stamp", mode="add", radius=1)
+                point([0, 0, -6])
+                engine("brush", active=False)
+                other = lambda: sum(a != b for x, y in zip(before[2], engine.picture()[2]) for a, b in zip(x, y))
+                self.assertGreater(other(), 1000)
+                engine("brush_undo")
+                self.assertLess(other(), 100)
+                with self.assertRaisesRegex(RuntimeError, "none.glb"):
+                    engine("brush", kind="stamp", path="none.glb")
+
+                engine("brush", mode="spring", flow=5)
+                point([4, 0, 4])
+                point([4, 0, 4])
+                springs = lambda: [t["flow"] for t in engine("things", kind="spring")["things"]]
+                self.assertEqual(springs(), [5], "clicked again it is chosen")
+                engine("brush", mode="spring", flow=9)
+                self.assertEqual(springs(), [9])
+                engine("tick", ticks=60)
+                self.assertGreater(engine("get_scene")["water"]["stored"], 3)
+                engine("brush", mode="water", radius=1.5)
+                had = engine("get_scene")["water"]["added"]
+                point([-4, 0, 4])
+                engine("tick", ticks=6)
+                self.assertGreater(engine("get_scene")["water"]["added"], had + 3)
+                engine("brush", active=False)
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+
 class InOneWorld(unittest.TestCase):
     """Two engines and a server, as three machines would have it."""
 

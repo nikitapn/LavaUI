@@ -3,6 +3,7 @@
 #include "forge/ship.hpp"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -241,8 +242,16 @@ void View::apply(const Changes& changes) {
   }
   for (const EntityId id : changes.screens) screens_->changed(id);
   for (const EntityId id : changes.readings) screens_->changed(id);
-  for (const Cut& cut : changes.cuts)
-    if (sides_[cut.on].ground) sides_[cut.on].ground->cut(cut);
+  std::set<WorldId> anew;
+  for (const Cut& cut : changes.cuts) {
+    Side& s = sides_[cut.on];
+    if (!s.ground || anew.contains(cut.on) || s.ground->cut(cut) || !cut.undo) continue;
+    // As it is now, with whatever comes after this one.
+    std::string error;
+    s.ground = GroundView::make(renderer_, *world_, cut.on, s.detailFrom, 1000, error);
+    if (!error.empty()) std::fprintf(stderr, "forge: the ground cannot be drawn: %s\n", error.c_str());
+    anew.insert(cut.on);
+  }
 }
 
 Pose View::poseOf(EntityId id, float t) const {

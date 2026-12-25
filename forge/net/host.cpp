@@ -460,7 +460,11 @@ double Host::farOff(const Observer& o, const Key& key) const {
 void Host::after(const Changes& changes) {
   const bool water = takeWater();
   std::vector<Bytes> all;
-  if (!changes.cuts.empty()) all.push_back(written(ToClient(Cuts{changes.cuts})));
+  // Stamps and what is taken back are for who has a world of their own: a
+  // server is not sculpted.
+  std::vector<Cut> cuts;
+  std::ranges::copy_if(changes.cuts, std::back_inserter(cuts), [](const Cut& c) { return !c.undo && !c.stamp; });
+  if (!cuts.empty()) all.push_back(written(ToClient(Cuts{std::move(cuts)})));
   if (changes.sky) all.push_back(written(ToClient(Heavens{world_.sky()})));
   for (const auto& l : changes.levels) all.push_back(written(ToClient(Levels{l.on, l.change})));
   if (changes.tick % kRivers == 0)

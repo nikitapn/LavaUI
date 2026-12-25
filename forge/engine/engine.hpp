@@ -7,6 +7,7 @@
 #include <set>
 #include <utility>
 
+#include "brush.hpp"
 #include "builder.hpp"
 #include "forge/client/view.hpp"
 #include "forge/net/remote.hpp"
@@ -105,6 +106,16 @@ class Engine {
     else std::fprintf(stderr, "%s\n", text.c_str());
   }
   Builder& builder() { return builder_; }
+  Brush& brush() { return brush_; }
+  /// Over the picture, 1 by 1 from the top left: for the tool in hand.
+  /// `moved`: so many points since it went down.
+  void hover(float x, float y);
+  void pointerDown(float x, float y);
+  void pointerMove(float x, float y);
+  void pointerUp(float x, float y, float moved);
+  /// Something was changed from here: one that stands still shows it, and the
+  /// app is told.
+  void changed();
   float aspect() const { return float(std::max(width_, 1u)) / float(std::max(height_, 1u)); }
   Vec3 upAt(DVec3 at, WorldId on) const;
   /// Somebody can do something with it by hand.
@@ -225,6 +236,7 @@ class Engine {
   std::deque<Done> saved_;
 
   Builder builder_{*this};
+  Brush brush_{*this};
   bool paused_ = false;
   double owed_ = 0;
 

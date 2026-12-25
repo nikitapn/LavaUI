@@ -1,5 +1,7 @@
 #include "ground.hpp"
 
+#include "forge/stamp.hpp"
+
 #include <algorithm>
 #include <vector>
 
@@ -125,17 +127,71 @@ void Ground::unpin(DVec3 at, double reach) {
   });
 }
 
-Ground::Box Ground::cut(DVec3 at, float radius, bool add) {
-  lf_cms_apply_sphere(volume_, float(at.x), float(at.y), float(at.z), radius, add, LF_CMS_MAT_ROCK, 0);
-  // The triangles reach a cell past what changed.
-  const double cell = lf_cms_collision_block_size(volume_) / 16, reach = radius + 2 * cell;
-  within(at, reach, [&](Key key) {
-    const auto it = blocks_.find(key);
-    if (it != blocks_.end()) fill(key, it->second);
-  });
-  const DVec3 r{reach, reach, reach};
-  return {at - r, at + r};
+bool apply(LFCmsVolume* to, const Cut& c) {
+  if (c.undo) return lf_cms_undo(to) != 0;
+  const Vec3 at(c.at), x = c.turn.turn({1, 0, 0}), y = c.turn.turn({0, 1, 0}), z = c.turn.turn({0, 0, 1});
+  const float axes[9] = {x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z};
+  switch (c.shape) {
+    case Cut::Shape::Ball: lf_cms_apply_sphere(to, at.x, at.y, at.z, c.radius, c.add, c.material, c.paint); break;
+    case Cut::Shape::Box: lf_cms_apply_box(to, at.x, at.y, at.z, c.radius, c.radius, c.radius, axes, c.add, c.material, c.paint); break;
+    case Cut::Shape::Stamp:
+      if (!c.stamp) return false;
+      lf_cms_apply_stamp(to, c.stamp->get(), at.x, at.y, at.z, axes, c.radius / c.stamp->half(), c.add, c.material, c.paint);
+      break;
+  }
+  return true;
 }
+
+std::optional<Ground::Box> Ground::cut(const Cut& c) {
+  if (c.undo && dug_.empty()) return std::nullopt;
+  if (!apply(volume_, c)) return std::nullopt;
+  std::optional<Box> box;
+  if (c.undo) {
+    box = dug_.back();
+    dug_.pop_back();
+  } else {
+    // The triangles reach a cell past what changed. A box and a stamp reach
+    // their corners, and a stamp's middle need not be that of its model.
+    const double cell = lf_cms_collision_block_size(volume_) / 16;
+    double reach = c.radius;
+    if (c.shape == Cut::Shape::Box) reach *= 1.7321;
+    if (c.shape == Cut::Shape::Stamp) {
+      const Vec3 far{std::max(-c.stamp->lo.x, c.stamp->hi.x), std::max(-c.stamp->lo.y, c.stamp->hi.y), std::max(-c.stamp->lo.z, c.stamp->hi.z)};
+      reach = length(far) * c.radius / c.stamp->half();
+    }
+    reach += 2 * cell;
+    const DVec3 r{reach, reach, reach};
+    if (!c.paint) box = Box{c.at - r, c.at + r};
+    dug_.push_back(box);
+  }
+  if (box)
+    within((box->lo + box->hi) * 0.5, (box->hi.x - box->lo.x) / 2, [&](Key key) {
+      const auto it = blocks_.find(key);
+      if (it != blocks_.end()) fill(key, it->second);
+    });
+  return box;
+}
+
+std::shared_ptr<const Stamp> Stamp::make(std::span<const Vec3> vertices, std::span<const uint32_t> triangles, int resolution, std::string& error) {
+  if (vertices.empty() || triangles.empty()) {
+    error = "the model has no triangles";
+    return nullptr;
+  }
+  std::shared_ptr<Stamp> out(new Stamp());
+  out->lo = out->hi = vertices[0];
+  for (const Vec3& v : vertices)
+    out->lo = {std::min(out->lo.x, v.x), std::min(out->lo.y, v.y), std::min(out->lo.z, v.z)}, out->hi = {std::max(out->hi.x, v.x), std::max(out->hi.y, v.y), std::max(out->hi.z, v.z)};
+  if (!(out->half() > 0) || !std::isfinite(out->half())) {
+    error = "the model has no size";
+    return nullptr;
+  }
+  char why[256]{};
+  out->stamp_ = lf_cms_stamp_bake(&vertices[0].x, uint32_t(vertices.size()), triangles.data(), uint32_t(triangles.size()), std::clamp(resolution, 16, 512), why, sizeof why);
+  if (out->stamp_) return out;
+  error = why;
+  return nullptr;
+}
+Stamp::~Stamp() { lf_cms_stamp_destroy(stamp_); }
 
 bool Ground::solid(DVec3 at) const {
   const float p[3] = {float(at.x), float(at.y), float(at.z)};

@@ -523,9 +523,11 @@ TEST_F(Net, TheGroundIsTheSame) {
   ASSERT_TRUE(all()) << c.world->failure();
   sim.fill({5, -1, 0}, 1);
   sim.dig({0, 0, 4}, 2.5f);
+  sim.sculpt({.at = {10, 0, 0}, .radius = 1, .add = true, .shape = Cut::Shape::Box, .material = 3, .turn = normalized(Quat{0, 0.4f, 0, 1})});
   run(60);
-  EXPECT_GE(c.cuts.size(), 2u);
-  for (const double x : {-5.0, 0.0, 5.0})
+  EXPECT_GE(c.cuts.size(), 3u);
+  EXPECT_NEAR(c.world->groundAlong({11.15, 20, 0}, {0, -1, 0})->y, 1, 0.1) << "a corner of it";
+  for (const double x : {-5.0, 0.0, 5.0, 10.0, 11.15})
     for (const double z : {0.0, 1.0, 4.0}) {
       const auto here = sim.groundAlong({x, 20, z}, {0, -1, 0}), there = c.world->groundAlong({x, 20, z}, {0, -1, 0});
       ASSERT_TRUE(here && there);

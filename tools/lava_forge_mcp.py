@@ -177,6 +177,16 @@ WORLD_TOOLS: dict[str, dict] = {
         "The pointer over the picture, 0 to 1 from the top left, with the build tool. Says what would be built, and whether it may.", ["x", "y"],
         x={"type": "number"}, y={"type": "number"}, action={"enum": ["hover", "down", "move", "up", "click"]}, moved={"type": "number"},
     ),
+    "brush": world_tool(
+        "Take the sculpt brush in hand, for `pointer`: mode carve, add, paint, water or spring; kind ball, box or stamp. `path` is the .glb "
+        "to stamp with, `height_over` how far over the ground, `distance` puts it so far from the camera instead, `flow` is of springs, m3/s.",
+        [],
+        active={"type": "boolean"}, mode={"type": "string"}, kind={"type": "string"}, radius={"type": "number"}, material={"type": "integer"},
+        yaw={"type": "number"}, pitch={"type": "number"}, roll={"type": "number"}, distance={"type": "number"}, height_over={"type": "number"},
+        flow={"type": "number"}, path={"type": "string"},
+    ),
+    "brush_undo": world_tool("Take back the last stroke of the brush."),
+    "remove": world_tool("Take a thing away for good.", ["thing"], thing={"type": "string"}),
     "undo": world_tool("Take back the last thing built or taken away with the tool.", []),
     "redo": world_tool("Do again what undo took back.", []),
     "mouse": world_tool(

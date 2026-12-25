@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "forge/simulation.hpp"
+#include "forge/stamp.hpp"
 
 namespace forge {
 namespace {
@@ -310,6 +311,59 @@ TEST_P(Flat, WhatIsDugIsToldOnce) {
     }
   }
   EXPECT_EQ(told, (std::vector<Cut>{{{0, 0, 0}, 3, false}, {{30, 0, 0}, 2, true}}));
+}
+
+/// Every shape, colours, and back again; all of it while the world stands
+/// still as well.
+TEST_P(Flat, IsSculpted) {
+  start();
+  run(5);
+  const auto high = [&](double x, double z) { return 5 + sim->ground({x, 5, z}).value(); };
+  const auto apply = [&](const Cut& cut, bool still) {
+    sim->sculpt(cut);
+    size_t told = 0;
+    if (still) return told = sim->catchUp().cuts.size();
+    for (int i = 0; i < 12; ++i) told += sim->step().cuts.size();
+    return told;
+  };
+  const Quat turned = normalized(Quat{0, std::sin(std::numbers::pi_v<float> / 8), 0, std::cos(std::numbers::pi_v<float> / 8)});
+  // A roof, half as high as it is long, on its middle.
+  const std::vector<Vec3> roof{{-2, 0, -1}, {2, 0, -1}, {2, 0, 1}, {-2, 0, 1}, {-2, 2, 0}, {2, 2, 0}};
+  const std::vector<uint32_t> sides{0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1, 2, 5, 4, 2, 4, 3, 0, 3, 4, 1, 5, 2};
+  const auto stamp = Stamp::make(roof, sides, 64, error);
+  ASSERT_TRUE(stamp) << error;
+  EXPECT_FLOAT_EQ(stamp->half(), 2);
+  EXPECT_FALSE(Stamp::make(roof, {}, 64, error));
+  EXPECT_NE(error, "");
+  for (const bool still : {true, false}) {
+    const double x = still ? 0 : 60;
+    EXPECT_EQ(apply({.at = {x, 0, 0}, .radius = 2, .add = true, .shape = Cut::Shape::Box, .turn = turned}, still), 1u);
+    EXPECT_NEAR(high(x, 0), 2, 0.1);
+    EXPECT_NEAR(high(x + 2.6, 0), 2, 0.1) << "turned, its corner is there";
+    EXPECT_NEAR(high(x + 1.9, 1.9), 0, 0.1);
+    EXPECT_EQ(apply({.at = {x + 20, 0, 0}, .radius = 4, .add = true, .shape = Cut::Shape::Stamp, .stamp = stamp}, still), 1u);
+    EXPECT_NEAR(high(x + 20, 0), 4, 0.4) << "twice as large as the model";
+    EXPECT_NEAR(high(x + 20, 1), 2, 0.3);
+    EXPECT_EQ(apply({.at = {x, 2, 0}, .radius = 1, .material = 3, .paint = true}, still), 1u);
+    EXPECT_NEAR(high(x, 0), 2, 0.1);
+    EXPECT_EQ(apply({.at = {}, .undo = true}, still), 1u);
+    EXPECT_NEAR(high(x + 20, 0), 4, 0.4) << "the paint";
+    EXPECT_EQ(apply({.at = {}, .undo = true}, still), 1u);
+    EXPECT_NEAR(high(x + 20, 0), 0, 0.1) << "the stamp";
+    EXPECT_NEAR(high(x, 0), 2, 0.1);
+    EXPECT_EQ(apply({.at = {}, .undo = true}, still), 1u);
+    EXPECT_NEAR(high(x, 0), 0, 0.1);
+    apply({.at = {}, .undo = true}, still);
+    EXPECT_NEAR(high(x, 0), 0, 0.1) << "there is no more";
+  }
+  // What stood on it falls when it is taken back.
+  apply({.at = {0, 0, 0}, .radius = 2, .add = true, .shape = Cut::Shape::Box}, false);
+  const EntityId crate = sim->addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, {0, 2.4, 0}));
+  run(120);
+  ASSERT_TRUE(sim->loose(crate)->asleep);
+  apply({.at = {}, .undo = true}, false);
+  run(120);
+  EXPECT_NEAR(sim->loose(crate)->pose.at.y, 0.3, 0.05);
 }
 
 /// What there is to draw is there, and the same after a save.

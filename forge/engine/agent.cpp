@@ -34,7 +34,7 @@ struct AgentAsk {
   std::optional<float> x, y, dx, dy;
   std::optional<bool> hold;
   std::optional<std::string> mode;
-  std::optional<float> moved;
+  std::optional<float> moved, flow, height_over;
   std::optional<uint32_t> button;
   std::optional<std::vector<int>> cell, to_cell;
   std::optional<uint32_t> construct, rot, material, port;
@@ -493,6 +493,9 @@ void Agent::handle(const std::string& line, Answer answer) {
       engine_.leave(idOf(need(ask.player, "player")));
     } else if (cmd == "crate") {
       reply.thing = name(engine_.crate(place(need(ask.at, "at")), ask.size.value_or(0.6f), ask.density.value_or(250), on()));
+    } else if (cmd == "remove") {
+      if (!world().remove(idOf(need(ask.thing, "thing")))) throw std::runtime_error("there is no such thing to take away");
+      engine_.changed();
     } else if (cmd == "ship") {
       const Vec3 heading = ask.heading ? Vec3(place(*ask.heading)) : engine_.camera().forward();
       reply.thing = name(engine_.ship(place(need(ask.at, "at")), heading, on()));
@@ -608,15 +611,16 @@ void Agent::handle(const std::string& line, Answer answer) {
                              uint8_t(ask.rot.value_or(0)), uint8_t(ask.port.value_or(0))});
     } else if (cmd == "pointer") {
       // Over the picture, 0 to 1 from the top left.
-      Builder& tool = engine_.builder();
       const float x = need(ask.x, "x"), y = need(ask.y, "y");
       const std::string what = ask.action.value_or("hover");
-      if (what == "hover") tool.hover(x, y);
-      else if (what == "down") tool.down(x, y);
-      else if (what == "move") tool.move(x, y);
-      else if (what == "up") tool.up(x, y, ask.moved.value_or(10));
-      else if (what == "click") tool.down(x, y), tool.up(x, y, 0);
+      if (what == "hover") engine_.hover(x, y);
+      else if (what == "down") engine_.pointerDown(x, y);
+      else if (what == "move") engine_.pointerMove(x, y);
+      else if (what == "up") engine_.pointerUp(x, y, ask.moved.value_or(10));
+      else if (what == "click") engine_.pointerDown(x, y), engine_.pointerUp(x, y, 0);
       else throw std::runtime_error("a pointer does hover, down, move, up or click");
+      Builder& tool = engine_.builder();
+      if (!tool.tool().active) return answer(text(reply));
       tool.frame();
       reply.fits = tool.fits();
       if (const auto part = tool.pointed()) reply.part = name(*part);
@@ -624,6 +628,20 @@ void Agent::handle(const std::string& line, Answer answer) {
         reply.pieces.emplace();
         for (const Piece& p : ghost->pieces) reply.pieces->push_back({"", p.kind, p.cell, p.rot});
       }
+    } else if (cmd == "brush") {
+      static const std::map<std::string, Brush::Tool::Op> ops{{"carve", Brush::Tool::Op::Carve}, {"add", Brush::Tool::Op::Add}, {"paint", Brush::Tool::Op::Paint},
+                                                             {"water", Brush::Tool::Op::Water}, {"spring", Brush::Tool::Op::Spring}};
+      static const std::map<std::string, Cut::Shape> shapes{{"ball", Cut::Shape::Ball}, {"box", Cut::Shape::Box}, {"stamp", Cut::Shape::Stamp}};
+      const auto op = ops.find(ask.mode.value_or("carve"));
+      const auto shape = shapes.find(ask.kind.value_or("ball"));
+      if (op == ops.end() || shape == shapes.end()) throw std::runtime_error("a brush does carve, add, paint, water or spring, with a ball, box or stamp");
+      if (ask.active.value_or(true)) engine_.builder().set({});
+      engine_.brush().set({ask.active.value_or(true), op->second, shape->second, ask.radius.value_or(3), uint8_t(ask.material.value_or(0)), ask.yaw.value_or(0),
+                           ask.pitch.value_or(0), ask.roll.value_or(0), ask.distance.has_value(), ask.distance.value_or(20), ask.height_over.value_or(0)});
+      if (ask.flow) engine_.brush().setFlow(*ask.flow);
+      if (ask.path) return engine_.brush().load(*ask.path, 64, [later](const std::string& error, float) { later(error); });
+    } else if (cmd == "brush_undo") {
+      engine_.brush().undo();
     } else if (cmd == "undo") {
       engine_.builder().undo();
     } else if (cmd == "redo") {

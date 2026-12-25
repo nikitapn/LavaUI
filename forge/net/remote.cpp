@@ -697,7 +697,7 @@ void Remote::flow(Copy& in) {
     in.unfollowed = false;
   }
   for (const Cut& c : in.digs) {
-    in.ground->cut(c.at, c.radius, c.add);
+    in.ground->cut(c);
     next_.cuts.push_back(c);
   }
   const bool dug = !std::exchange(in.digs, {}).empty();

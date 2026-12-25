@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "forge/stamp.hpp"
+
 namespace forge {
 
 namespace {
@@ -80,11 +82,11 @@ void GroundView::drop(Staging& staging) {
   staging = {};
 }
 
-void GroundView::cut(const Cut& cut) {
+bool GroundView::cut(const Cut& cut) {
   // What was on its way is of the ground before. Its chunks stay marked.
   drop(staging_);
   quiet_ = 0;
-  lf_cms_apply_sphere(volume_, float(cut.at.x), float(cut.at.y), float(cut.at.z), cut.radius, cut.add, LF_CMS_MAT_ROCK, 0);
+  return apply(volume_, cut);
 }
 
 void GroundView::advance(DVec3 eye, float focal) {
