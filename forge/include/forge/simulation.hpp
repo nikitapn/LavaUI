@@ -298,6 +298,26 @@ struct SceneFile {
   std::optional<Look> look{};
 };
 
+/// A world of a scene as it is to be: what is not said stays. Other ground
+/// than before is without what was dug there, and dry.
+struct Reworld {
+  /// Of the scene; none for one that is to be added.
+  std::optional<int32_t> node{};
+  /// It is taken away, and all that is on it.
+  bool gone = false;
+  std::optional<std::string> name{};
+  /// 9 is a planet and 10 a moon (LFCmsScene).
+  std::optional<uint32_t> seed{};
+  /// Half the side of the cube that it is in, m, and into how many bricks that is cut.
+  std::optional<float> extent{};
+  std::optional<int> depth{};
+  std::optional<float> gravity{};
+  std::optional<std::optional<double>> sea{};
+};
+/// Changes a scene's file, for it to be opened again. Why it could not, or
+/// nothing; and which node it is.
+std::string reworld(const std::filesystem::path& scene, const Reworld& how, int32_t& node);
+
 /// Counts of what the last tick touched: what lies still should not be in it.
 struct Work {
   uint32_t physicsSteps = 0;
@@ -570,6 +590,9 @@ class Simulation : public Shown {
   /// Another one, whose `time` is now, or none. The first world is its home, and
   /// the others that it does not know become moons. False when it cannot be.
   bool setSky(std::optional<Sky> sky, std::string& error);
+  /// How hard a planet pulls, m/s2, and with it how fast its moons go round.
+  /// Guests that are there already are not told.
+  bool setGravity(float gravity, WorldId on = 0);
   WaterLook waterLook(WorldId on = 0) override;
   /// What it was started with, when there is any.
   std::optional<WaterSettings> waterSettings(WorldId on = 0) const;

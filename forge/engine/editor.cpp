@@ -235,6 +235,11 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         const auto sea = engine.shown()->sea(on);
         s.voxelHasSea = sea.has_value(), s.voxelSeaLevel = float(sea.value_or(0));
       }
+      // As the sliders have it, while it is on its way.
+      if (const auto& how = engine.toCome(); how && how->node && how->node == engine.shown()->settings(on).node) {
+        s.voxelSeed = how->seed.value_or(s.voxelSeed), s.voxelExtent = how->extent.value_or(s.voxelExtent), s.voxelDepth = how->depth.value_or(s.voxelDepth);
+        if (how->sea) s.voxelHasSea = how->sea->has_value(), s.voxelSeaLevel = float(how->sea->value_or(0));
+      }
       // Of the one the camera is in: the brush is there.
       if (on == engine.camera().on) {
         for (const auto& spring : engine.brush().springs()) s.voxelSprings.push_back({float(spring.is.at.x), float(spring.is.at.y), float(spring.is.at.z), spring.is.flow});
@@ -273,8 +278,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     });
   }
   void NewScene() override {
-    engine.close();
-    sceneChanged();
+    tried([&] { engine.newScene(); });
   }
   /// The world as the scene has it.
   void ResetScene() override {
@@ -355,14 +359,19 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
       case 6: return engine.arranger().add(Item::Is::Light);
       case 8: return engine.arranger().add(Item::Is::Crate);
       case 10: return engine.arranger().add(Item::Is::Ship);
+      // They come when the scene is open again, and are chosen then.
+      case 7:
+        if (engine.shown() && engine.shown()->groundSpec()) return notice("There is ground already. Each world of a scene has one."), -1;
+        return tried([&] { engine.reworld({.name = "Voxel", .seed = 7, .extent = 32, .depth = 3}, "Add Voxel"); }), -1;
+      case 9: return tried([&] { engine.reworld({.name = "Moon", .seed = 10, .extent = 2560, .depth = 10, .gravity = 1.62f}, "Add Moon"); }), -1;
       default: return unable("Adding one of these"), -1;
     }
   }
-  void DeleteNode(int32_t node) override { engine.arranger().item(node) ? engine.arranger().remove(node) : unable("Taking a world away"); }
+  void DeleteNode(int32_t node) override { engine.arranger().item(node) ? engine.arranger().remove(node) : change(node, {.gone = true}, "Delete"); }
   int32_t DuplicateNode(int32_t node) override { return engine.arranger().item(node) ? engine.arranger().duplicate(node) : (unable("Another of a world"), -1); }
   void RenameNode(int32_t node, nprpc::flat::Span<char> name) override {
     if (auto is = engine.arranger().item(node)) is->name = str(name), engine.arranger().change(node, *is, "Rename");
-    else unable("Naming a world");
+    else change(node, {.name = str(name)}, "Rename");
   }
   void SetSculptBrush(nprpc::flat::Boolean active, uint8_t op, uint8_t shape, float radius, uint8_t material, float yaw, float pitch, float roll, uint8_t placement,
                       float distance, float offset) override {
@@ -414,12 +423,32 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetEnvironment(nprpc::flat::Span<char> path) override {
     if (path.size()) later("Another surrounding");
   }
-  void SetVoxelConfig(int32_t, uint32_t, float, int32_t) override { unable("Editing a scene"); }
+  void SetVoxelConfig(int32_t node, uint32_t seed, float extent, int32_t depth) override {
+    const bool round = seed == 9 || seed == 10;
+    if (!std::isfinite(extent)) return;
+    change(node, {.seed = seed, .extent = std::clamp(extent, 2.0f, round ? 32768.0f : 1024.0f), .depth = std::clamp(depth, 1, round ? 14 : 6)}, "Shape of");
+  }
   void SetVoxelLod(int32_t, int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, float) override { unable("Another level of detail"); }
   void SetVoxelDebug(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean, nprpc::flat::Boolean) override {}
   void SetVoxelMesher(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean) override { unable("Another mesher"); }
-  void SetVoxelSeaLevel(int32_t, nprpc::flat::Boolean, float) override { unable("Editing a scene"); }
-  void SetVoxelGravity(int32_t, float) override { unable("Editing a scene"); }
+  void SetVoxelSeaLevel(int32_t node, nprpc::flat::Boolean enabled, float level) override {
+    if (!std::isfinite(level)) return;
+    change(node, {.sea = yes(enabled) ? std::optional(double(std::clamp(level, -32768.0f, 32768.0f))) : std::nullopt}, "Sea of");
+  }
+  void SetVoxelGravity(int32_t node, float gravity) override {
+    if (std::isfinite(gravity)) engine.arranger().pull(node, std::clamp(gravity, 0.5f, 30.0f));
+  }
+  /// `node`: one of the worlds, as the app has them.
+  void change(int32_t node, Reworld how, const std::string& what) {
+    tried([&] {
+      Shown* shown = engine.shown();
+      if (!shown || node < 0 || size_t(node) >= shown->worlds()) return;
+      how.node = shown->settings(WorldId(node)).node;
+      if (!how.node) throw std::runtime_error("That is not a world of the scene.");
+      engine.reworld(how, what + " " + shown->settings(WorldId(node)).name);
+    });
+    sceneChanged();
+  }
   void SetSky(idl::flat::ForgeSky_Direct sky) override {
     tried([&] { engine.setSky(yes(sky.enabled()), {double(sky.dayMinutes()), double(sky.tiltDegrees()), double(sky.speed())}); });
   }

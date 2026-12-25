@@ -98,6 +98,17 @@ class Engine {
   const std::filesystem::path& path() const { return path_; }
   /// What of the scene is not in the world.
   const std::vector<std::string>& skipped() const { return skipped_; }
+  /// Changes the worlds of the scene that is open: it is put away, changed and
+  /// opened again, with all that is in it. What it was can be had back.
+  /// Several to one world that come soon after each other are one.
+  void reworld(const Reworld& how, const std::string& what);
+  /// As it will be, while it is on its way.
+  const std::optional<Reworld>& toCome() const { return toCome_; }
+  std::shared_ptr<Shelf> putAway();
+  /// Opens that instead of what is open. `then` is told before the app is.
+  void takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then);
+  /// An empty floor.
+  void newScene();
   bool opening() const { return opening_.valid() || joining_ || coming_.valid(); }
 
   /// By whoever sits here: at once where the world is ours, and else as who
@@ -207,6 +218,8 @@ class Engine {
   void begin(std::function<Opened()> open, Done done);
   void adopt(Opened opened);
   void goThere();
+  void change();
+  void remake(std::shared_ptr<Shelf> before, std::shared_ptr<Shelf> after, const Reworld& how, const std::string& what);
   void step();
   void answer(const Changes& changes);
   Simulation& own();
@@ -238,6 +251,11 @@ class Engine {
   std::future<Opened> opening_;
   Done opened_;
   Road road_;
+  std::optional<Reworld> toCome_;
+  std::string toComeIs_;
+  double toComeIn_ = 0;
+  /// What the open world still has files in.
+  std::shared_ptr<Shelf> shelf_;
   std::future<Way> coming_;
   /// It gets the world it is going to; the one there is goes on until then.
   std::unique_ptr<net::Remote> joining_;

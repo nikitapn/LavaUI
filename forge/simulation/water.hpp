@@ -110,6 +110,8 @@ class Water {
   std::span<const Ground::Box> awake() const { return awake_; }
   WaterReport report() const;
   const WaterSettings& settings() const { return settings_; }
+  /// From its next step on.
+  void setGravity(float gravity) { gravity_ = gravity; }
 
   /// Between steps. Where in the file it ends, 0 when it failed.
   uint64_t save(const std::string& file, const std::string& edits, std::string& error) const;
@@ -136,6 +138,7 @@ class Water {
   Ground& ground_;
   std::shared_ptr<Compute> compute_;
   WaterSettings settings_;
+  std::optional<float> gravity_;
   std::unique_ptr<Lakes> lakes_;
   LFCmsFlood* flood_ = nullptr;
   bool copy_ = false;

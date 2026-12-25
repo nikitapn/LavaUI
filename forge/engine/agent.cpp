@@ -31,6 +31,9 @@ struct AgentAsk {
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
   std::optional<std::vector<float>> color;
+  std::optional<float> gravity, sea;
+  std::optional<uint32_t> seed;
+  std::optional<int> depth;
   std::optional<std::string> widget;
   std::optional<float> x, y, dx, dy;
   std::optional<bool> hold;
@@ -413,7 +416,7 @@ void Agent::handle(const std::string& line, Answer answer) {
     const std::string& cmd = ask.cmd;
     if (cmd == "ping") {
       if (engine_.view()) reply.device = engine_.view()->device();
-      reply.world = engine_.name(), reply.opening = engine_.opening(), reply.paused = engine_.paused();
+      reply.world = engine_.name(), reply.opening = engine_.opening() || engine_.toCome(), reply.paused = engine_.paused();
       if (engine_.shown()) reply.tick = engine_.shown()->tick();
 
     } else if (cmd == "load_scene") {
@@ -645,6 +648,26 @@ void Agent::handle(const std::string& line, Answer answer) {
                            ask.pitch.value_or(0), ask.roll.value_or(0), ask.distance.has_value(), ask.distance.value_or(20), ask.height_over.value_or(0)});
       if (ask.flow) engine_.brush().setFlow(*ask.flow);
       if (ask.path) return engine_.brush().load(*ask.path, 64, [later](const std::string& error, float) { later(error); });
+    } else if (cmd == "world") {
+      // One of the scene, by the number the app has for it: added, taken away,
+      // or made another.
+      const std::string what = ask.action.value_or("change");
+      Reworld how{.gone = what == "delete", .name = ask.name, .gravity = ask.gravity};
+      if (ask.seed) how.seed = uint32_t(*ask.seed);
+      if (ask.size) how.extent = *ask.size;
+      if (ask.depth) how.depth = *ask.depth;
+      if (ask.sea) how.sea = std::optional<double>(*ask.sea);
+      if (what != "add") {
+        const Shown* shown = engine_.shown();
+        const size_t on = size_t(ask.world.value_or(engine_.camera().on));
+        if (!shown || on >= shown->worlds() || !shown->settings(WorldId(on)).node) throw std::runtime_error("the scene has no such world");
+        how.node = shown->settings(WorldId(on)).node;
+        // That needs no other ground.
+        if (ask.gravity) engine_.arranger().pull(int(on), *ask.gravity), how.gravity.reset();
+      }
+      if (!how.node || how.gone || how.name || how.seed || how.extent || how.depth || how.sea) engine_.reworld(how, what == "add" ? "Add world" : what == "delete" ? "Delete world" : "Change world");
+    } else if (cmd == "new_scene") {
+      engine_.newScene();
     } else if (cmd == "studio") {
       engine_.setStudio(ask.on.value_or(!engine_.studio()));
     } else if (cmd == "arrange") {

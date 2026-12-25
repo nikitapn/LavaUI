@@ -3,6 +3,7 @@
 #include "forge/ship.hpp"
 #include "forge/snap.hpp"
 
+#include <stdlib.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -184,6 +185,7 @@ void Engine::close() {
   world_.reset(), remote_.reset();
   builder_.reset(), brush_.reset(), arranger_.reset(), toldOf_.reset();
   name_.clear(), path_.clear(), skipped_.clear();
+  toCome_.reset(), shelf_.reset();
   owed_ = 0;
 }
 
@@ -222,6 +224,104 @@ void Engine::saveScene(const std::filesystem::path& scene) {
   if (!answer || !answer->empty()) throw std::runtime_error("The scene could not be saved: " + answer.value_or("the water takes too long"));
   path_ = scene, name_ = scene.parent_path().filename().string();
   if (display_) display_->sceneChanged();
+}
+
+// MARK: Other worlds in the scene
+
+Shelf::~Shelf() {
+  std::error_code failed;
+  std::filesystem::remove_all(folder, failed);
+}
+
+std::shared_ptr<Shelf> Engine::putAway() {
+  std::string at = (std::filesystem::temp_directory_path() / "forge-scene-XXXXXX").string();
+  if (!mkdtemp(at.data())) throw std::runtime_error("There is no room for a copy of the scene.");
+  auto shelf = std::make_shared<Shelf>(at);
+  const std::filesystem::path path = path_;
+  const std::string name = name_;
+  saveScene(shelf->folder / "scene.json");
+  path_ = path, name_ = name;
+  return shelf;
+}
+
+void Engine::takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then) {
+  const std::filesystem::path path = path_;
+  const std::string name = name_;
+  openScene(shelf->folder / "scene.json", [this, shelf, path, name, then = std::move(then)](const std::string& error) {
+    if (!error.empty()) return say("It is as it was: " + error);
+    path_ = path, name_ = name, shelf_ = shelf;
+    then();
+    changed();
+  });
+}
+
+void Engine::reworld(const Reworld& how, const std::string& what) {
+  own();
+  if (walking()) throw std::runtime_error("Nobody may walk there while a world changes.");
+  if (path_.empty() || !std::filesystem::is_regular_file(path_)) {
+    if (!shelf_) throw std::runtime_error("Only the worlds of a scene can be changed.");
+  }
+  // What came before to another is done first.
+  if (toCome_ && (toCome_->node != how.node || how.gone || toCome_->gone || !how.node)) throw std::runtime_error("Another world is being changed.");
+  if (opening() && !how.node) throw std::runtime_error("Another world is being opened.");
+  if (!toCome_) toCome_ = Reworld{.node = how.node, .gone = how.gone};
+  const auto over = [](auto& to, const auto& from) {
+    if (from) to = from;
+  };
+  Reworld& to = *toCome_;
+  over(to.name, how.name), over(to.seed, how.seed), over(to.extent, how.extent), over(to.depth, how.depth), over(to.gravity, how.gravity), over(to.sea, how.sea);
+  toComeIs_ = what;
+  toComeIn_ = how.node && !how.gone ? 0.35 : 0;
+}
+
+/// What was asked for, once no more of it comes.
+void Engine::change() {
+  const Reworld how = *std::exchange(toCome_, std::nullopt);
+  const std::string what = toComeIs_;
+  std::shared_ptr<Shelf> before;
+  bool harmed = false;
+  try {
+    before = putAway();
+    // Another one is no use without a way there.
+    if (!how.node && !own().sky() && own().settings().planetRadius > 0) harmed = true, setSky(true, {});
+    // Things of no parent are on a world by where they are.
+    if (how.gone)
+      for (const EntityId id : world_->everything())
+        if (const auto is = world_->item(id); is && world_->settings(is->on).node == how.node) harmed = true, world_->remove(id);
+    remake(before, putAway(), how, what);
+  } catch (const std::exception& e) {
+    say(e.what());
+    if (harmed && !opening()) takeOut(before, [] {});
+    changed();
+  }
+}
+
+void Engine::remake(std::shared_ptr<Shelf> before, std::shared_ptr<Shelf> after, const Reworld& how, const std::string& what) {
+  int32_t node = -1;
+  if (const std::string wrong = forge::reworld(after->folder / "scene.json", how, node); !wrong.empty()) throw std::runtime_error("It is as it was: " + wrong);
+  // A moon that is added is chosen, and one stays where one is.
+  const bool look = !how.gone && (how.seed || how.extent) && (how.node || !world_->groundSpec());
+  takeOut(after, [this, before, node, what, look] {
+    arranger_.remade(before, what);
+    for (size_t i = 0; i < world_->worlds(); ++i)
+      if (world_->settings(WorldId(i)).node == node) {
+        arranger_.choose(int(i));
+        // From where all of it is seen, if it is another.
+        if (const double radius = world_->settings(WorldId(i)).planetRadius; look && radius > 0)
+          camera_.on = WorldId(i), camera_.target = {}, camera_.distance = float(radius * 3.4);
+      }
+  });
+}
+
+void Engine::newScene() {
+  if (opening()) throw std::runtime_error("Another world is being opened.");
+  std::string at = (std::filesystem::temp_directory_path() / "forge-scene-XXXXXX").string();
+  if (!mkdtemp(at.data())) throw std::runtime_error("There is no room for a scene.");
+  const auto shelf = std::make_shared<Shelf>(at);
+  std::ofstream(shelf->folder / "scene.json") << R"({"version": 1, "camera": {"target": [0, 0.5, 0], "yaw": 0.6, "pitch": 0.35, "distance": 9}, "nodes": [
+    {"id": 1, "parent": -1, "name": "Ground", "position": [0, -0.1, 0], "rotation": [0, 0, 0, 1], "scale": [12, 0.2, 12],
+     "color": [0.32, 0.34, 0.38, 1], "checker": 12, "mesh": {"primitive": {"_0": "cube"}}}]})";
+  takeOut(shelf, [this] { path_.clear(), name_ = "New scene"; });
 }
 
 // MARK: Others' worlds
@@ -474,6 +574,7 @@ void Engine::frame(double delta) {
   const auto began = std::chrono::steady_clock::now();
   if (opening_.valid() && opening_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) adopt(opening_.get());
   if (coming_.valid() || joining_) goThere();
+  if (toCome_ && !opening() && (toComeIn_ -= delta) <= 0) change();
   if (shown() && !paused_) {
     // On a display of about that rate every frame has one tick, not now and
     // then none or two.

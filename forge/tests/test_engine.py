@@ -71,13 +71,13 @@ STATE = tempfile.TemporaryDirectory()
 
 
 class Engine:
-    def __init__(self, *args):
+    def __init__(self, *args, env=None):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         self.log = tempfile.TemporaryFile("w+")
         self.process = subprocess.Popen([ENGINE, "--headless", "--size", "480x270", *args], stderr=self.log,
-                                        env={**os.environ, "LAVA_FORGE_AGENT_PORT": str(self.port), "XDG_STATE_HOME": STATE.name})
+                                        env={**os.environ, "LAVA_FORGE_AGENT_PORT": str(self.port), "XDG_STATE_HOME": STATE.name, **(env or {})})
         for _ in range(200):
             try:
                 self.connect().close()
@@ -870,6 +870,102 @@ class Arranging(unittest.TestCase):
                 self.assertEqual(names, {"Ground", "Cube", "Cube 2", "Ship", "Ship 2", "Sphere"})
             finally:
                 self.assertEqual(engine.stop(), 0)
+
+
+class TheWorldsOfAScene(unittest.TestCase):
+    """Added, changed and taken away, with what is in the others left alone."""
+
+    def test_they_come_and_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shelves = pathlib.Path(folder) / "shelves"
+            shelves.mkdir()
+            engine = Engine(env={"TMPDIR": str(shelves)})
+
+            def done():
+                end = time.monotonic() + 90
+                while engine("ping")["opening"]:
+                    self.assertLess(time.monotonic(), end)
+                    time.sleep(0.05)
+                return engine("get_scene")
+
+            def nodes():
+                engine("save_scene", path=str(pathlib.Path(folder) / "scene.json"))
+                return json.loads((pathlib.Path(folder) / "scene.json").read_text())
+
+            try:
+                with self.assertRaisesRegex(RuntimeError, "no world open"):
+                    engine("world", action="add", name="Moon")
+                engine("new_scene")
+                self.assertEqual([w["planet_radius"] for w in done()["worlds"]], [0])
+                self.assertGreater(len({p for row in engine.picture()[2][::9] for p in row[::9]}), 5)
+                engine("arrange", action="add", kind="cube")
+                engine("world", action="add", name="Home", seed=9, size=4096, depth=11)
+                home = done()
+                self.assertEqual([w["name"] for w in home["worlds"]], ["Home"])
+                radius = home["worlds"][0]["planet_radius"]
+                self.assertAlmostEqual(radius, 2500, delta=1)
+
+                # On its ground, something to find again.
+                def crate():
+                    return next(t["at"] for t in engine("things", kind="loose", world=0)["things"])
+
+                engine("set_orbit_camera", look_from=[60, radius + 80, 60], target=[0, radius, 0])
+                engine("arrange", action="add", kind="crate")
+                engine("arrange", name="Tea")
+                time.sleep(3)
+                was = crate()
+                engine("dig", at=[was[0] + 20, was[1], was[2]], radius=4)
+
+                # A second one, and with it a way there.
+                engine("world", action="add", name="Moon", seed=10, size=2560, depth=10)
+                both = done()
+                self.assertEqual([(w["name"], round(w["gravity"], 2)) for w in both["worlds"]], [("Home", 9.81), ("Moon", 1.62)])
+                self.assertTrue(both["worlds"][1]["body"], "it goes round the first")
+                self.assertLess(math.dist(crate(), was), 0.1)
+                saved = nodes()
+                self.assertEqual({n["name"] for n in saved["nodes"]}, {"Ground", "Cube", "Home", "Tea", "Moon"})
+                moon = next(n["id"] for n in saved["nodes"] if n["name"] == "Moon")
+                body = next(b for b in saved["sky"]["bodies"] if b.get("node") == moon)
+
+                # Sliders: only the last of them counts.
+                for pull in (3, 5, 8):
+                    engine("world", world=1, gravity=pull)
+                    self.assertFalse(engine("ping")["opening"], "that needs no other ground")
+                self.assertEqual(done()["worlds"][1]["gravity"], 8)
+                engine("undo")
+                self.assertAlmostEqual(done()["worlds"][1]["gravity"], 1.62, places=5)
+                engine("redo")
+                now = next(b for b in nodes()["sky"]["bodies"] if b.get("node") == moon)
+                self.assertAlmostEqual(now["mu"] / body["mu"], 8 / 1.62, delta=0.01)
+                engine("world", world=0, sea=-20)
+                self.assertEqual(done()["worlds"][0]["sea"], -20)
+                self.assertLess(math.dist(crate(), was), 0.1)
+
+                # Back, one after the other.
+                engine("undo")
+                self.assertIsNone(done()["worlds"][0].get("sea"))
+                engine("redo")
+                self.assertEqual(done()["worlds"][0]["sea"], -20)
+
+                engine("crate", at=[0, 1700, 0], world=1)
+                self.assertEqual(len(engine("things", kind="loose", world=1)["things"]), 1)
+                engine("world", action="delete", world=1)
+                self.assertEqual([w["name"] for w in done()["worlds"]], ["Home"])
+                self.assertFalse(any(b.get("node") == moon for b in nodes()["sky"]["bodies"]))
+                self.assertLess(math.dist(crate(), was), 0.1)
+                self.assertEqual(len(engine("things", kind="loose", world=0)["things"]), 1, "what was on it is gone")
+                engine("undo")
+                self.assertEqual(len(done()["worlds"]), 2)
+                self.assertEqual(len(engine("things", kind="loose", world=1)["things"]), 1)
+
+                # Half as large: its ground is another.
+                engine("world", world=0, size=2048, depth=10)
+                small = done()
+                self.assertAlmostEqual(small["worlds"][0]["planet_radius"], radius / 2, delta=1)
+                engine("load_scene", path=str(pathlib.Path(folder) / "scene.json"))
+            finally:
+                self.assertEqual(engine.stop(), 0)
+            self.assertEqual(list(shelves.iterdir()), [])
 
 
 class InOneWorld(unittest.TestCase):

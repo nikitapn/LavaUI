@@ -5,7 +5,10 @@
 #include <charconv>
 #include <cmath>
 #include <glaze/glaze.hpp>
+#include <fstream>
 #include <random>
+#include <set>
+#include <sstream>
 
 #include "world.hpp"
 
@@ -208,6 +211,11 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
           put("waterHeldCells", lakes->heldCells()), put("waterHeldVolumes", lakes->heldVolumes()), put("waterRivers", lakes->liveRivers());
         }
       }
+    }
+    const float usual = whole(under(*v, "seed")) == 10 ? 1.62f : 9.81f, pulls = in.settings.gravity;
+    if (const Json* was = under(*v, "gravity"); std::abs((was && !was->holds<std::nullptr_t>() ? was->as<float>() : usual) - pulls) > 1e-5f) {
+      if (pulls == usual) drop(*v, "gravity");
+      else (*v)["gravity"] = number(pulls);
     }
     drop(*v, "springs");
     std::map<EntityId, SpringSpec> springs;  // as they came
@@ -415,7 +423,20 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
   }
 
   // MARK: The rest
-  if (Json* was = under(scene, "sky"); was && sky) (*was)["time"] = sky->at(double(tick));
+  if (sky) {
+    // Its time is counted from when the scene is opened.
+    Sky now = *sky;
+    now.time = sky->at(double(tick));
+    std::string written;
+    Json j;
+    if (glz::write_json(now, written) || glz::read_json(j, written)) return undo("the sky could not be written down");
+    drop(j, "since");
+    Json& is = scene["sky"];
+    if (!is.holds<Object>()) is.data = Object{};
+    for (auto& [key, value] : j.get<Object>()) is[key] = std::move(value);
+  } else if (lands[0]->settings.planetRadius > 0) {
+    drop(scene, "sky");
+  }
   if (to.look) {
     const SceneFile::Look& look = *to.look;
     const Pose at = inScene(look.on, {look.target, look.turn});
@@ -437,6 +458,100 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
     for (const fs::path& f : authored.files) fs::remove(f, failed);
   authored.text = std::move(out), authored.folder = folder, authored.saved = path, authored.files = std::move(files), authored.things = std::move(things);
   return {};
+}
+
+// MARK: Worlds of a scene that is not open
+
+std::string reworld(const std::filesystem::path& file, const Reworld& how, int32_t& node) {
+  std::ostringstream was;
+  was << std::ifstream(file, std::ios::binary).rdbuf();
+  Json scene;
+  if (glz::read_json(scene, was.str())) return "the scene is not understood";
+  constexpr int64_t kPlanet = 9, kMoon = 10;
+  List& nodes = all(scene, "nodes");
+  const auto isWorld = [](const Json& n) { return under(n, "voxel") || under(n, "terrain"); };
+  Json* bodies = under(scene, "sky") ? under(scene["sky"], "bodies") : nullptr;
+  if (bodies && !bodies->holds<List>()) bodies = nullptr;
+
+  if (how.gone) {
+    // With what is on it.
+    std::set<int64_t> gone{*how.node};
+    for (bool more = true; more;) {
+      more = false;
+      for (const Json& n : nodes)
+        if (gone.contains(whole(under(n, "parent"))) && gone.insert(whole(under(n, "id"))).second) more = true;
+    }
+    std::erase_if(nodes, [&](const Json& n) { return gone.contains(whole(under(n, "id"))); });
+    std::set<int64_t> fallen;
+    std::erase_if(all(scene, "constructs"), [&](const Json& c) { return gone.contains(whole(under(c, "hostNodeId"))) && fallen.insert(whole(under(c, "id"))).second; });
+    std::erase_if(all(scene, "cables"), [&](const Json& c) {
+      const auto ends = [&](const char* end) { return under(c, end) && fallen.contains(whole(under(*under(c, end), "construct"))); };
+      return ends("a") || ends("b");
+    });
+    // The body it was goes on round, as one that is only seen.
+    if (bodies)
+      for (Json& b : bodies->get<List>())
+        if (whole(under(b, "node")) == *how.node) drop(b, "node");
+  } else {
+    Json* is = nullptr;
+    if (how.node) {
+      const auto it = std::ranges::find_if(nodes, [&](const Json& n) { return whole(under(n, "id")) == *how.node && isWorld(n); });
+      if (it == nodes.end()) return "the scene has no such world";
+      is = &*it;
+    } else {
+      // Apart from the others, as far as floats hold.
+      int64_t last = 0;
+      double along = -60000;
+      std::set<std::string> taken;
+      for (const Json& n : nodes) {
+        last = std::max(last, whole(under(n, "id"), 0)), taken.insert(text(under(n, "name")));
+        if (const auto p = numbers(under(n, "position")); isWorld(n) && p.size() == 3) along = std::max(along, p[0]);
+      }
+      Json n;
+      const std::string base = how.name.value_or("World");
+      std::string name = base;
+      for (int i = 2; taken.contains(name); ++i) name = base + " " + std::to_string(i);
+      n["id"] = last + 1, n["parent"] = int64_t(-1), n["name"] = name;
+      n["position"] = list(std::max(0.0, along + 60000), 0.0, 0.0), n["rotation"] = list(Quat{}), n["scale"] = list(1.0, 1.0, 1.0);
+      n["color"] = list(1.0, 1.0, 1.0, 1.0), n["roughness"] = number(0.88f);
+      n["voxel"]["seed"] = kPlanet, n["voxel"]["extent"] = 16384.0, n["voxel"]["brickDepth"] = int64_t(13);
+      nodes.push_back(std::move(n));
+      is = &nodes.back();
+    }
+    node = int32_t(whole(under(*is, "id")));
+    if (how.name) (*is)["name"] = how.node ? *how.name : text(under(*is, "name"));
+    Json& v = under(*is, "voxel") ? (*is)["voxel"] : (*is)["terrain"];
+    const int64_t seed = whole(under(v, "seed"), 0);
+    const double extent = under(v, "extent") ? v["extent"].as<double>() : 32;
+    const bool baked = !text(under(v, "planet")).empty(), recipe = !text(under(v, "procedural")).empty();
+    const auto pulls = [&] { return under(v, "gravity") && !v["gravity"].holds<std::nullptr_t>() ? v["gravity"].as<double>() : whole(under(v, "seed"), 0) == kMoon ? 1.62 : 9.81; };
+    const double pulled = pulls();
+    const bool other = (how.seed && int64_t(*how.seed) != seed) || (how.extent && *how.extent != extent) || (how.depth && *how.depth != whole(under(v, "brickDepth")));
+    if (how.seed && int64_t(*how.seed) != seed) {
+      if (baked || recipe) return "it is made from a file, and stays what it is";
+      v["seed"] = int64_t(*how.seed);
+      drop(v, "gravity");
+      if (*how.seed != kPlanet) drop(v, "seaLevel");
+    }
+    if (how.extent) v["extent"] = double(*how.extent);
+    if (how.depth) v["brickDepth"] = int64_t(*how.depth);
+    // What was dug, and the water, is of the ground as it was.
+    if (other)
+      for (const char* key : {"file", "waterFile", "waterEnd", "waterHeldCells", "waterHeldVolumes", "waterRivers", "springs"}) drop(v, key);
+    if (how.gravity) v["gravity"] = number(*how.gravity);
+    if (how.sea && *how.sea) v["seaLevel"] = **how.sea;
+    else if (how.sea) drop(v, "seaLevel");
+    if (bodies)
+      for (Json& b : bodies->get<List>()) {
+        if (whole(under(b, "node")) != node || !under(b, "radius") || !under(b, "mu")) continue;
+        const double had = b["radius"].as<double>(), now = how.extent && !baked ? had * *how.extent / extent : had;
+        b["radius"] = now;
+        b["mu"] = b["mu"].as<double>() * (pulls() / pulled) * (now / had) * (now / had);
+      }
+  }
+  std::string out;
+  if (glz::write<glz::opts{.prettify = true}>(scene, out)) return "the scene could not be written down";
+  return replaceFile(file, out);
 }
 
 }  // namespace forge

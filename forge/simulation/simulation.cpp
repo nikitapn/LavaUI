@@ -681,6 +681,19 @@ std::optional<std::vector<uint8_t>> Simulation::sharedRivers(uint64_t& since, Wo
 
 const std::optional<Sky>& Simulation::sky() const { return world_->sky; }
 double Simulation::skyTime(double between) const { return world_->sky ? world_->sky->at(double(world_->tick) - 1 + between) : 0; }
+bool Simulation::setGravity(float gravity, WorldId on) {
+  Land* in = world_->land(on);
+  if (!in || !(gravity >= 0.1f && gravity <= 100)) return false;
+  if (auto& sky = world_->sky; sky && in->settings.body) {
+    CelestialBody& body = sky->bodies[size_t(*in->settings.body)];
+    body.mu = double(gravity) * body.radius * body.radius;
+    world_->next.sky = true;
+  }
+  in->settings.gravity = gravity;
+  if (in->water) in->water->setGravity(gravity);
+  return true;
+}
+
 bool Simulation::setSky(std::optional<Sky> sky, std::string& error) {
   if (sky && !(settings().planetRadius > 0)) error = "only a planet has a sky";
   else if (sky) error = sky->problem();

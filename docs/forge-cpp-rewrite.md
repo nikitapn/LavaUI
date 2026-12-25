@@ -70,7 +70,12 @@ Boxes, crates, spheres, planes, lights and ships are
 [arranged](../forge/engine/arranger.hpp) by the handles, the scene's list and
 its properties, with undo. Their colours, metal, glass and glow are part of the
 world, so guests see them too. Not yet groups, imported models, lava lamps,
-scripts and cameras, nor another world in a scene that is open.
+scripts and cameras.
+Worlds are added, taken away and given other ground by
+[putting the scene away](../forge/engine/engine.cpp), changing its file and
+opening that: a second or so, eight for the rivers example in a debug build.
+The folder it was put away in is what undo goes back to, and what was arranged
+before that can then not be undone. Gravity changes at once.
 [Saving](../forge/simulation/scene_save.cpp) writes the world back into the
 scene.json it came from, which both engines open: only what can have changed is
 replaced, and what is not known here stays as it was. It does not keep who is

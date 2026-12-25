@@ -161,6 +161,68 @@ TEST_F(Scene, SavedForTheEditor) {
   EXPECT_LT(nearest, 0.01) << "under a table that is turned and scaled";
 }
 
+/// Things fall as hard as it says, now and in the scene that is saved; and a
+/// sky that was not there when it was opened is in it.
+TEST_F(Scene, GravityAndSkyAreChanged) {
+  ASSERT_TRUE(open(R"({"version": 1, "nodes": [{"id": 1, "parent": -1, "name": "Ground", "position": [0, 0, 0], "rotation": [0, 0, 0, 1],
+      "scale": [1, 1, 1], "color": [1, 1, 1, 1], "voxel": {"seed": 9, "extent": 4096, "brickDepth": 11}}]})")) << error;
+  const auto fallen = [&] {
+    const EntityId id = sim->addLoose(LooseSpec::box({1, 1, 1}, 300, {0, 2700, 0}));
+    run(60);
+    const double fell = 2700 - sim->loose(id)->pose.at.y;
+    sim->remove(id);
+    return fell;
+  };
+  EXPECT_NEAR(fallen(), 9.81 / 2, 0.15);
+  ASSERT_TRUE(sim->setSky(Sky::round(sim->settings().planetRadius, 9.81), error)) << error;
+  const double mu = sim->sky()->bodies[1].mu;
+  EXPECT_FALSE(sim->setGravity(0));
+  EXPECT_FALSE(sim->setGravity(3, 7));
+  ASSERT_TRUE(sim->setGravity(3));
+  EXPECT_NEAR(fallen(), 1.5, 0.05);
+  EXPECT_NEAR(sim->sky()->bodies[1].mu / mu, 3 / 9.81, 1e-3);
+  auto sky = *sim->sky();
+  sky.dayLength = 600, sky.time = 1234;
+  ASSERT_TRUE(sim->setSky(sky, error));
+  const auto again = [&] {
+    sim->save(SceneFile{folder / "scene.json"});
+    std::string answer = "never";
+    for (int i = 0; i < 60 && answer == "never"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    EXPECT_EQ(answer, "");
+    const double time = sim->skyTime();
+    sim = Simulation::open({folder / "scene.json", kParts}, nullptr, skipped, error);
+    ASSERT_TRUE(sim) << error;
+    if (sim->sky()) {
+      EXPECT_NEAR(sim->skyTime(), time, 0.1);
+    }
+  };
+  again();
+  EXPECT_EQ(sim->settings().gravity, 3);
+  ASSERT_TRUE(sim->sky());
+  EXPECT_EQ(sim->sky()->dayLength, 600);
+  ASSERT_TRUE(sim->setGravity(9.81f) && sim->setSky(std::nullopt, error));
+  again();
+  EXPECT_EQ(sim->settings().gravity, 9.81f);
+  EXPECT_FALSE(sim->sky());
+}
+
+/// A heap of water runs apart, and dries where it is thin, the faster the
+/// heavier it is.
+TEST_F(Scene, WaterFeelsAnotherGravity) {
+  double left[2];
+  for (const int light : {0, 1}) {
+    ASSERT_TRUE(open(R"({"version": 1, "nodes": [)" + kFlat + "]}")) << error;
+    run(6);
+    sim->setGravity(light ? 0.5f : 9.81f);
+    sim->pour({0, 0, 0}, 2);
+    run(600);
+    left[light] = sim->water().stored / sim->water().added;
+  }
+  std::printf("[scene] of the water %.2f is left, and %.2f where it is light\n", left[0], left[1]);
+  EXPECT_GT(left[1], left[0] + 0.1);
+}
+
 /// Put down, taken elsewhere, made larger, fixed and let loose, by name, and
 /// all of it in the scene that is saved.
 TEST_F(Scene, ThingsAreArranged) {

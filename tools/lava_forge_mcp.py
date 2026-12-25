@@ -192,6 +192,14 @@ WORLD_TOOLS: dict[str, dict] = {
         action={"type": "string"}, kind={"type": "string"}, mode={"type": "string"}, thing={"type": "string"}, at={"type": "array"},
         size={"type": "number"}, density={"type": "number"}, name={"type": "string"}, color={"type": "array"},
     ),
+    "world": world_tool(
+        "Add a planet or moon to the scene, take one away or change it (action add, delete or change; world: its number). seed 9 is a planet, "
+        "10 a moon; size is half the side of its cube, m; depth 1 to 14. Other ground loses what was dug. `ping` says when it is open again; undo works.",
+        [],
+        action={"type": "string"}, world={"type": "integer"}, name={"type": "string"}, seed={"type": "integer"}, size={"type": "number"},
+        depth={"type": "integer"}, gravity={"type": "number"}, sea={"type": "number"},
+    ),
+    "new_scene": world_tool("Close what is open and begin with an empty floor.", []),
     "studio": world_tool("The light there is to see by over flat ground, on or off.", [], on={"type": "boolean"}),
     "brush_undo": world_tool("Take back the last stroke of the brush."),
     "remove": world_tool("Take a thing away for good.", ["thing"], thing={"type": "string"}),

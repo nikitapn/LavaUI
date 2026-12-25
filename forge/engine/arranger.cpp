@@ -77,6 +77,7 @@ std::vector<Arranger::Node> Arranger::nodes() {
   const Shown* shown = engine_.shown();
   if (!shown) return out;
   for (size_t i = 0; i < shown->worlds(); ++i) {
+    if (!shown->groundSpec(WorldId(i))) continue;  // only the space things are in
     const std::string& name = shown->settings(WorldId(i)).name;
     out.push_back({int(i), name.empty() ? engine_.name() : name});
   }
@@ -132,7 +133,7 @@ bool Arranger::make(int node, const std::optional<Item>& is) {
 }
 
 void Arranger::record(Step step) {
-  if (step.was == step.is) return;
+  if (step.was == step.is && !step.pull) return;
   if (undo_.size() >= kMostSteps) undo_.erase(undo_.begin());
   undo_.push_back(std::move(step)), redo_.clear();
 }
@@ -148,6 +149,17 @@ bool Arranger::change(int node, const Item& to, const char* what) {
   open_ = true;
   engine_.changed();
   return true;
+}
+
+void Arranger::pull(int world, float gravity) {
+  Simulation* in = engine_.world();
+  if (!in || world < 0 || size_t(world) >= in->worlds()) return;
+  const float was = in->settings(WorldId(world)).gravity;
+  if (was == gravity || !in->setGravity(gravity, WorldId(world))) return;
+  if (open_ && !undo_.empty() && undo_.back().pull && undo_.back().node == world) undo_.back().pull->second = gravity, redo_.clear();
+  else record({world, {}, {}, "Gravity of " + in->settings(WorldId(world)).name, {}, std::pair{was, gravity}});
+  open_ = true;
+  engine_.changed();
 }
 
 int Arranger::add(Item::Is what) {
@@ -216,8 +228,24 @@ void Arranger::remove(int node) {
 
 void Arranger::goBack(std::vector<Step>& from, std::vector<Step>& to) {
   if (from.empty()) return;
+  if (from.back().scene) {
+    // Things have other ids in there, so what was done to them before is lost.
+    try {
+      const Step step = from.back();
+      engine_.takeOut(step.scene, [&to, now = engine_.putAway(), what = step.what] { to.push_back({-1, {}, {}, what, now}); });
+    } catch (const std::exception& e) {
+      engine_.say(e.what());
+    }
+    return;
+  }
   Step step = std::move(from.back());
   from.pop_back(), open_ = false, drag_.reset();
+  if (step.pull) {
+    if (engine_.world()) engine_.world()->setGravity(step.pull->first, WorldId(step.node));
+    std::swap(step.pull->first, step.pull->second);
+    to.push_back(std::move(step));
+    return engine_.changed();
+  }
   if (!make(step.node, step.was)) return engine_.changed();
   if (step.was) chosen_ = step.node;
   std::swap(step.was, step.is);

@@ -1,6 +1,7 @@
 #include "water.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace forge {
 
@@ -299,6 +300,7 @@ void Water::launch(bool still) {
     ++report_.steps;  // its time goes on
     return;
   }
+  if (gravity_) lf_cms_flood_set_gravity(flood_, *std::exchange(gravity_, std::nullopt));
   const int32_t sent = lf_cms_flood_step(flood_, still_ ? 0 : 1, float(eye_.x), float(eye_.y), float(eye_.z));
   if (sent >= 0) seenFrom_ = eye_, newLakes_ = false;
   out_ = sent == 1;

@@ -2,7 +2,9 @@
 // What a scene is arranged with while no other tool is in hand: things are
 // picked, put down, moved, turned and scaled by the handles on the one that is
 // chosen, and all of it can be taken back.
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -12,6 +14,15 @@
 namespace forge {
 
 class Engine;
+
+/// A scene that was put away, in a folder of its own that goes with it.
+struct Shelf {
+  std::filesystem::path folder;
+  explicit Shelf(std::filesystem::path at) : folder(std::move(at)) {}
+  ~Shelf();
+  Shelf(const Shelf&) = delete;
+  Shelf& operator=(const Shelf&) = delete;
+};
 
 class Arranger {
  public:
@@ -41,6 +52,7 @@ class Arranger {
   /// Changes one as it is told, in one step with the last change of that sort
   /// to it. False when it cannot be so.
   bool change(int node, const Item& to, const char* what);
+  void pull(int world, float gravity);
 
   /// Named, for a menu; empty when there is nothing.
   std::string undone() const { return undo_.empty() ? "" : undo_.back().what; }
@@ -61,6 +73,8 @@ class Arranger {
   /// Before each picture.
   void frame();
   void reset();
+  /// The scene is another one now, made from what is in there.
+  void remade(std::shared_ptr<Shelf> before, const std::string& what) { undo_.push_back({-1, {}, {}, what, std::move(before)}); }
   const View::Ghost* ghost() const { return ghost_.lines.empty() && ghost_.over.empty() ? nullptr : &ghost_; }
 
  private:
@@ -82,6 +96,10 @@ class Arranger {
     int node = -1;
     std::optional<Item> was, is;
     std::string what;
+    /// Or all that there was.
+    std::shared_ptr<Shelf> scene{};
+    /// Or how hard a world pulls: `node` is its number.
+    std::optional<std::pair<float, float>> pull{};
   };
   Frame frameOf(const Item& item) const;
   int handleAt(const Frame& frame, float x, float y) const;
