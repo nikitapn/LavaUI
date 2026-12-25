@@ -11,6 +11,7 @@
 
 #include "agent.hpp"
 #include "editor.hpp"
+#include "player.hpp"
 #include "forge/net/key.hpp"
 #include "forge/net/quic.hpp"
 #include <nprpc/nprpc.hpp>
@@ -22,6 +23,7 @@ volatile std::sig_atomic_t over = 0;
 int usage() {
   std::fprintf(stderr,
                "LavaForgeEngine --viewport <reference>        for LavaForge\n"
+               "LavaForgeEngine --play --viewport <reference> for a program with a scene in it\n"
                "LavaForgeEngine --headless [--scene <scene.json>] [--world <saved folder>]\n"
                "                [--gpu /dev/dri/renderD128] [--size 1280x720] [--paused]\n"
                "Asked by text on 127.0.0.1:$LAVA_FORGE_AGENT_PORT (9877; 0 for nobody).\n");
@@ -34,12 +36,13 @@ int main(int argc, char** argv) {
   using namespace forge;
   std::string viewport, scene, saved, gpu;
   unsigned width = 1280, height = 720;
-  bool headless = false, paused = false;
+  bool headless = false, paused = false, play = false;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     const auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (arg == "--viewport") viewport = value();
     else if (arg == "--headless") headless = true;
+    else if (arg == "--play") play = true;
     else if (arg == "--scene") scene = value();
     else if (arg == "--world") saved = value();
     else if (arg == "--gpu") gpu = value();
@@ -48,7 +51,7 @@ int main(int argc, char** argv) {
       if (std::sscanf(value().c_str(), "%ux%u", &width, &height) != 2 || !width || !height || width > 8192 || height > 8192) return usage();
     } else return usage();
   }
-  if (viewport.empty() != headless) return usage();
+  if (viewport.empty() != headless || (play && headless)) return usage();
   const pid_t parent = getppid();
   // The app goes, and nobody would say so.
   if (!headless && lf_die_with_parent(parent, SIGTERM) != 1) return 0;
@@ -56,6 +59,14 @@ int main(int argc, char** argv) {
 
   const char* parts = std::getenv("LAVA_FORGE_PARTS");
   Loop loop;
+  if (play) {
+    const auto going = [&] { return !over && getppid() == parent; };
+    std::string error;
+    const auto player = Player::connect(loop, parts ? parts : FORGE_PARTS, viewport, error);
+    if (!player) return std::fprintf(stderr, "LavaForgeEngine: %s\n", error.c_str()), 1;
+    player->run(going);
+    return 0;
+  }
   Engine engine(parts ? parts : FORGE_PARTS);
 
   std::string error;

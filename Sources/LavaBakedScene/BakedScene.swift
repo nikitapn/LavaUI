@@ -70,9 +70,9 @@ public final class BakedSceneController: @unchecked Sendable {
             Self.log("no compositor VideoFrameHost available")
             return false
         }
-        let engineBin = Self.enginePath()
+        let engineBin = EngineProgram.path()
         guard FileManager.default.isExecutableFile(atPath: engineBin) else {
-            Self.log("LavaForgeEngine not found at \(engineBin)")
+            Self.log(EngineProgram.missing(engineBin))
             return false
         }
 
@@ -102,7 +102,7 @@ public final class BakedSceneController: @unchecked Sendable {
 
         guard let child = spawn(engineBin, arguments: ["--play", "--viewport", reference]) else {
             poa?.deactivateObject(oid)
-            Self.log("could not spawn \(engineBin)")
+            Self.log(EngineProgram.missing(engineBin))
             return false
         }
 
@@ -366,14 +366,6 @@ public final class BakedSceneController: @unchecked Sendable {
 
     // MARK: - Process spawn
 
-    private static func enginePath() -> String {
-        if let explicit = ProcessInfo.processInfo.environment["LAVA_FORGE_ENGINE"], !explicit.isEmpty {
-            return explicit
-        }
-        let me = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
-            ?? CommandLine.arguments[0]
-        return (me as NSString).deletingLastPathComponent + "/LavaForgeEngine"
-    }
 
     private func spawn(_ path: String, arguments: [String]) -> pid_t? {
         let args = [path] + arguments

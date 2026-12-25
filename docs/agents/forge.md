@@ -3,12 +3,19 @@
 LavaForge is a 3D editor that runs in client mode. The app and engine are
 separate NPRPC processes with a shared [Forge IDL](../../idl/forge.npidl).
 
-The [C++ runtime rewrite](../forge-cpp-rewrite.md) sets the migration
-order, compatibility tests and target ownership. The paths below describe
-the current Swift engine and its native libraries. The editor stays in Swift.
-New gameplay waits for it: the Swift engine only gets fixes.
+The engine is the C++ one in [forge](../../forge), and the editor is in Swift.
+`./run-forge-cpp.sh <project>` builds both and starts them. The editor and the
+lock screen's lamp ([LavaBakedScene](../../Sources/LavaBakedScene)) take the
+newest of `build-forge` and `build-release`, or `LAVA_FORGE_ENGINE`
+([EngineProgram](../../Sources/LavaForgeCore/EngineProgram.swift)). SwiftPM does
+not build it: after a change of `forge/` or the IDL, run Ninja.
 
-The C++ runtime is in [forge](../../forge): `include/forge/model.hpp` (ids,
+The Swift engine (`Sources/LavaForgeEngine`) is only started by
+`LAVA_FORGE_ENGINE=.build/debug-only/debug/LavaForgeEngine`, and is to be
+deleted ([the rewrite](../forge-cpp-rewrite.md)). Paths below that lead there
+describe it.
+
+The C++ runtime: `include/forge/model.hpp` (ids,
 requests, changes) and `simulation.hpp` (the world), with EnTT, Box3D and
 handles kept inside `simulation/`. Its tests need no window or Swift, and
 skip what wants a GPU without one:
@@ -27,6 +34,7 @@ the app:
 LAVA_FORGE_AGENT_PORT=9897 build/forge/LavaForgeEngine --headless \
   --scene Examples/ForgeRivers/scene.json
 LAVA_FORGE_ENGINE=$PWD/build/forge/LavaForgeEngine .build/release/LavaForge <project>
+build/forge/forge_player_tests    # `--play`, a scene in another program's window
 ```
 
 Several play in one world with `forge/server`, a program without a window.
@@ -107,8 +115,7 @@ Run from the repo root. Start a compositor with NPRPC for the demo. See
 ```bash
 ./test-debug.sh --filter LavaForgeCoreTests
 meson test -C build cms_tests
-./build-debug.sh --product LavaForgeEngine
-LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
+LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
 ```
 
 - After editing the Forge IDL, run [scripts/gen_stubs.sh](../../scripts/gen_stubs.sh)

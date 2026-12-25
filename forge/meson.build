@@ -143,7 +143,7 @@ if libdrm_dep.found() and nprpc_peers
     cpp_args: ['-w'], dependencies: nprpc_dep,
   )
   forge_engine_lib = static_library(
-    'forge_engine', 'engine/agent.cpp', 'engine/arranger.cpp', 'engine/brush.cpp', 'engine/builder.cpp', 'engine/desk.cpp', 'engine/editor.cpp', 'engine/engine.cpp', 'engine/scripts.cpp',
+    'forge_engine', 'engine/agent.cpp', 'engine/arranger.cpp', 'engine/brush.cpp', 'engine/builder.cpp', 'engine/desk.cpp', 'engine/editor.cpp', 'engine/engine.cpp', 'engine/player.cpp', 'engine/scripts.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include'],
     include_directories: include_directories('../ForgeSDK/Sources/CLavaForgeScriptABI/include'),
     link_with: forge_peers_lib,
@@ -183,6 +183,16 @@ if libdrm_dep.found() and nprpc_peers
   endif
   # By its agent, as anybody would. It needs a GPU, and none that is looked at.
   test('forge_engine_tests', find_program('tests/test_engine.py'), args: [forge_engine_exe], timeout: 300)
+  # As a program would that has a scene in its window.
+  if forge_gtest_dep.found()
+    test('forge_player_tests', executable(
+      'forge_player_tests', 'tests/test_player.cpp',
+      cpp_args: ['-DFORGE_ENGINE="' + forge_engine_exe.full_path() + '"', '-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"'],
+      include_directories: include_directories('..'),
+      link_with: forge_peers_lib,
+      dependencies: [nprpc_dep, libdrm_dep, forge_gtest_dep],
+    ), depends: forge_engine_exe, timeout: 120)
+  endif
 endif
 
 if forge_gtest_dep.found()

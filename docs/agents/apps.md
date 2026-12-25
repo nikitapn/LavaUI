@@ -19,7 +19,7 @@ Keep pure logic in the corresponding core targets so their tests can run headles
 | LavaSpotify | [App](../../Sources/SpotifyApp), [core](../../Sources/SpotifyCore) | [Spotify setup](../lavaspotify.md) |
 | LavaWeather | [App](../../Sources/WeatherApp), [core](../../Sources/WeatherCore) | Open-Meteo, with no API key. |
 | TraceLoom | [App](../../Sources/TraceLoomApp), [core](../../Sources/TraceLoomCore) | [Rule assistant](../rule-assistant.md) |
-| LavaForge | [App](../../Sources/LavaForgeApp), [core](../../Sources/LavaForgeCore), [engine](../../Sources/LavaForgeEngine) | [Forge](forge.md) |
+| LavaForge | [App](../../Sources/LavaForgeApp), [core](../../Sources/LavaForgeCore), [engine](../../forge) | [Forge](forge.md) |
 | LavaEditor | [App](../../Sources/LavaEditorApp), [text engine](../../Sources/LavaText) | [Editor](editor.md) |
 
 ## Source entry points

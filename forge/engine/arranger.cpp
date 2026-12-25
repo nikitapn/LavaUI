@@ -79,18 +79,6 @@ std::optional<double> meets(const Item& item, const Glb::Mesh& mesh, DVec3 from,
   return best;
 }
 
-/// Where one is that hangs on what was here and is there now.
-Item hung(const Item& is, const Item& was, const Item& to) {
-  const Vec3 k{to.sides.x / was.sides.x, to.sides.y / was.sides.y, to.sides.z / was.sides.z};
-  const Quat back = was.pose.turn.inverse();
-  const Vec3 at = back.turn(Vec3(is.pose.at - was.pose.at));
-  Item out = is;
-  out.pose = {to.pose.at + DVec3(to.pose.turn.turn({at.x * k.x, at.y * k.y, at.z * k.z})), normalized(to.pose.turn * back * is.pose.turn)};
-  // What is turned aside in there is stretched along its own sides.
-  if (is.is != Item::Is::Ship && is.is != Item::Is::Light && is.is != Item::Is::Camera) out.sides = {is.sides.x * k.x, is.sides.y * k.y, is.sides.z * k.z};
-  return out;
-}
-
 /// How far a line passes a point, before the eye only.
 double passes(DVec3 from, Vec3 ray, DVec3 at) {
   const DVec3 w = at - from;

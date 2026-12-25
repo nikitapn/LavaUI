@@ -1,13 +1,12 @@
 #include "editor.hpp"
 
 #include "desk.hpp"
+#include "line.hpp"
 
 #include <sys/resource.h>
 #include <unistd.h>
 
-#include <condition_variable>
 #include <cstdio>
-#include <deque>
 #include <nprpc/nprpc.hpp>
 #include <set>
 #include <string_view>
@@ -20,76 +19,6 @@ namespace idl = lava::forge;
 
 namespace {
 
-/// The calls to the app, in order, on a thread of their own: a frame is only
-/// answered once the compositor has it, and the next one is drawn meanwhile.
-class Outbox {
- public:
-  using Call = std::function<void(idl::ForgeViewport&)>;
-  explicit Outbox(nprpc::ObjectPtr<idl::ForgeViewport> to) : to_(std::move(to)), thread_([this] { run(); }) {}
-  ~Outbox() {
-    {
-      std::lock_guard lock(mutex_);
-      over_ = true;
-    }
-    came_.notify_one();
-    thread_.join();
-  }
-
-  /// `then`, however it went.
-  void send(const char* what, Call call, std::function<void()> then = {}) {
-    {
-      std::lock_guard lock(mutex_);
-      calls_.push_back([this, what, call = std::move(call), then = std::move(then)] {
-        try {
-          call(*to_.get());
-        } catch (const std::exception& wrong) {
-          std::fprintf(stderr, "LavaForgeEngine: %s: %s\n", what, wrong.what());
-        }
-        if (then) then();
-      });
-    }
-    came_.notify_one();
-  }
-  /// After all before it, and only then goes on. What it throws comes out.
-  void ask(Call call) {
-    std::promise<void> done;
-    {
-      std::lock_guard lock(mutex_);
-      calls_.push_back([this, &call, &done] {
-        try {
-          call(*to_.get());
-          done.set_value();
-        } catch (...) {
-          done.set_exception(std::current_exception());
-        }
-      });
-    }
-    came_.notify_one();
-    done.get_future().get();
-  }
-
- private:
-  void run() {
-    for (;;) {
-      std::function<void()> next;
-      {
-        std::unique_lock lock(mutex_);
-        came_.wait(lock, [this] { return over_ || !calls_.empty(); });
-        if (over_) return;
-        next = std::move(calls_.front());
-        calls_.pop_front();
-      }
-      next();
-    }
-  }
-  nprpc::ObjectPtr<idl::ForgeViewport> to_;
-  std::mutex mutex_;
-  std::condition_variable came_;
-  std::deque<std::function<void()>> calls_;
-  bool over_ = false;
-  std::thread thread_;
-};
-
 std::string str(nprpc::flat::Span<char> s) { return {s.begin(), s.end()}; }
 bool yes(nprpc::flat::Boolean b) { return b.get(); }
 
@@ -101,7 +30,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   Loop& loop;
   Engine& engine;
   nprpc::Rpc* rpc = nullptr;
-  std::unique_ptr<Outbox> outbox;
+  std::unique_ptr<Outbox<idl::ForgeViewport>> outbox;
   bool rayTracing = std::getenv("LAVA_FORGE_NO_RT") == nullptr;
   double slowest = 0, passed = 0, cpuBefore = 0;
   bool told = false;
@@ -591,34 +520,9 @@ Editor::~Editor() {
 std::unique_ptr<Editor> Editor::connect(Loop& loop, Engine& engine, const std::string& viewport, std::string& error) {
   try {
     auto line = std::make_unique<Line>(loop, engine);
-    line->rpc = nprpc::RpcBuilder().set_log_level(nprpc::LogLevel::warn).build();
-    line->rpc->start_thread_pool(2);
-    nprpc::DispatchExecutor executor{};
-    executor.ctx = &loop;
-    executor.post = [](void* to, nprpc::DispatchExecutor::WorkFn work, void* arg) { static_cast<Loop*>(to)->post([work, arg] { work(arg); }); };
-    executor.is_running_on = [](void* on) { return static_cast<Loop*>(on)->here(); };
-    nprpc::Poa* poa = line->rpc->create_poa()
-                          .with_max_objects(1)
-                          .with_lifespan(nprpc::PoaPolicy::Lifespan::Persistent)
-                          .with_dispatch_executor(executor)
-                          .build();
-    const nprpc::ObjectId self = poa->activate_object(line.get(), nprpc::ObjectActivationFlags::shm);
-
-    nprpc::Object* app = nprpc::Object::from_string(viewport);
-    if (!app || !app->select_endpoint()) {
-      error = "the app's viewport cannot be reached";
-      return nullptr;
-    }
-    // Longer than a call takes: the first frame waits for the compositor.
-    app->set_timeout(5000);
-    nprpc::ObjectPtr<idl::ForgeViewport> to(nprpc::narrow<idl::ForgeViewport>(app));
-    if (!to) {
-      error = "that is no viewport of this version";
-      return nullptr;
-    }
-    line->outbox = std::make_unique<Outbox>(std::move(to));
+    const std::string self = connectTo<idl::ForgeViewport>(loop, *line, viewport, line->rpc, line->outbox);
     engine.setDisplay(line.get());
-    line->outbox->send("Hello", [reference = self.to_string()](idl::ForgeViewport& v) { v.Hello(reference); });
+    line->outbox->send("Hello", [reference = self](idl::ForgeViewport& v) { v.Hello(reference); });
     return std::unique_ptr<Editor>(new Editor(std::move(line)));
   } catch (const std::exception& wrong) {
     error = wrong.what();

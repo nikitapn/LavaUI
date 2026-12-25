@@ -106,13 +106,9 @@ final class ForgeSession: @unchecked Sendable {
     @ObservationIgnored private var lastPlcPollAt: Double = 0
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
-    /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 or
-    /// LAVA_FORGE_HYBRID_WATER=1 also Water, which pours volumetric water where
-    /// the brush lands (the engine reads the same variables).
-    /// Hybrid water adds Spring, which places a steady source.
-    static let sculptOps: UInt8 =
-        ProcessInfo.processInfo.environment["LAVA_FORGE_HYBRID_WATER"] == "1" ? 5
-            : ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1" ? 4 : 3
+    /// Carve, Add, Paint, Water, which is poured where the brush lands, and
+    /// Spring, which places a steady source.
+    static let sculptOps: UInt8 = 5
     static let sculptOpLabels = ["Carve", "Add", "Paint", "Water", "Spring"]
     static let springOp: UInt8 = 4
     var springBrush: Bool { sculptOp == Self.springOp }

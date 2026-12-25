@@ -375,7 +375,7 @@ func findLampScene() -> String? {
     let exe = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
         ?? CommandLine.arguments[0]
     var dir = (exe as NSString).deletingLastPathComponent
-    for _ in 0..<5 {
+    for _ in 0..<8 {
         candidates.append(dir + "/Examples/ForgeDemo/lock_lamp.json")
         let parent = (dir as NSString).deletingLastPathComponent
         if parent == dir { break }

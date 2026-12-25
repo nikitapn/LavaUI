@@ -139,10 +139,10 @@ final class EngineLink: @unchecked Sendable {
             return
         }
 
-        let engine = Self.enginePath()
+        let engine = EngineProgram.path()
         guard let child = spawn(engine, arguments: ["--viewport", reference]) else {
             poa?.deactivateObject(oid)
-            post(.stopped("Could not start \(engine)."))
+            post(.stopped(EngineProgram.missing(engine)))
             return
         }
         lock.lock()
@@ -180,14 +180,6 @@ final class EngineLink: @unchecked Sendable {
 
     private var restartWhenStopped = false
 
-    private static func enginePath() -> String {
-        if let explicit = ProcessInfo.processInfo.environment["LAVA_FORGE_ENGINE"] {
-            return explicit
-        }
-        let me = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
-            ?? CommandLine.arguments[0]
-        return (me as NSString).deletingLastPathComponent + "/LavaForgeEngine"
-    }
 
     /// Starts the engine with its stderr on a pipe of ours, so that what a
     /// dying script said reaches the window (`lastWords`). Everything is

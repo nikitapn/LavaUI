@@ -3,8 +3,8 @@
 **Decision.** Move the simulation, game client, dedicated server and editor
 engine to C++23. Keep the editor and application UI in Swift. Preserve
 existing projects and the Swift script SDK. Finish the rewrite before
-adding gameplay: new features wait, and the Swift engine only gets fixes
-until the C++ one replaces it behind the existing process boundary.
+adding gameplay: new features wait. The C++ engine has replaced the Swift one
+behind the existing process boundary; what is left is to delete that.
 
 **First deliverable.** Run two players and a crate on a floor in a
 headless C++ test. Both ask for the crate on the same tick. The first
@@ -41,7 +41,7 @@ does. Nobody can walk about in one that flies, nor board it by a jump. What is
 left of stage 5 are physical orbits, as a mode of their own.
 
 [run-forge-cpp.sh](../run-forge-cpp.sh) builds it optimised and starts the
-editor on it.
+editor, which takes it by itself.
 
 Stage 6 has begun with [building](../forge/simulation/building.cpp): parts go
 up and come down while the world runs, by its owner or by a player's hands, and
@@ -323,11 +323,11 @@ download throughput.
 
 ## Compatibility during the rewrite
 
-Build the C++ engine as a binary of its own and start it with
-`LAVA_FORGE_ENGINE`, which [EngineLink](../Sources/LavaForgeApp/EngineLink.swift)
-and [LavaBakedScene](../Sources/LavaBakedScene/BakedScene.swift) already
-read. The Swift engine stays the default until cutover. Work on copies of
-projects until saving is finished, and never let both write the same one.
+The C++ engine is what the editor and the lock screen's lamp
+([player](../forge/engine/player.cpp)) start, from Meson's build folders
+([EngineProgram](../Sources/LavaForgeCore/EngineProgram.swift)). Until it is
+deleted the Swift one can be started with `LAVA_FORGE_ENGINE`; never let both
+write the same project.
 
 | Contract | What the C++ engine must preserve |
 |---|---|

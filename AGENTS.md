@@ -14,7 +14,7 @@ for the module graph.
 | Client lifecycle and RPC | [Client and NPRPC](docs/agents/client.md) | [LavaHost](Sources/LavaHost), [LavaClient](Sources/LavaClient), [IDL](idl/lava.npidl) |
 | Windows, input, capture and direct scanout | [Compositor](docs/agents/compositor.md) | [Compositor loop](compositor/src/main.cpp), [control plane](compositor/src/control_plane.cpp) |
 | Panel, dock, context menu and settings | [Desktop shell](docs/agents/desktop.md) | [LavaPanel](Sources/LavaPanel), [LavaDock](Sources/LavaDock), [LavaSettings](Sources/LavaSettings) |
-| Forge editor, engine and game scripts | [Forge](docs/agents/forge.md) | [App](Sources/LavaForgeApp), [engine](Sources/LavaForgeEngine), [renderer](Sources/CLavaForgeRender), [SDK](ForgeSDK) |
+| Forge editor, engine and game scripts | [Forge](docs/agents/forge.md) | [App](Sources/LavaForgeApp), [engine](forge), [renderer](Sources/CLavaForgeRender), [SDK](ForgeSDK) |
 | Editor, LSP, git, remote workspaces and agents | [LavaEditor](docs/agents/editor.md) | [Editor](Sources/LavaEditorApp), [remote host](Sources/LavaEditorRemote) |
 | WASI portability and extensions | [WASM guests](docs/agents/wasm.md) | [UI guest](Sources/LavaUIGuest), [model guest](Sources/LavaModelGuest), [view runtime](Sources/LavaGuestRuntime) |
 | Other desktop apps and demos | [Application index](docs/agents/apps.md) | [Sources](Sources), [targets](Package.swift) |
