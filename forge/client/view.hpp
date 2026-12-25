@@ -12,6 +12,7 @@
 
 #include "forge/client/ground_view.hpp"
 #include "forge/client/part_models.hpp"
+#include "forge/client/screen_view.hpp"
 #include "forge/client/ship_model.hpp"
 #include "forge/client/water_view.hpp"
 
@@ -44,6 +45,7 @@ class View {
     /// Whose eyes these are: not drawn.
     EntityId self;
     uint32_t width = 0, height = 0;
+    ScreenView::Touch touch{};
   };
   /// Into a buffer of a target of the renderer. What lf_renderer_draw_target
   /// gives back: a sync_file, -1 when it waited, -2 when it failed.
@@ -60,7 +62,7 @@ class View {
   uint32_t worldPictures() const { return pictured_; }
 
  private:
-  explicit View(LFRenderer* renderer) : renderer_(renderer) {}
+  explicit View(LFRenderer* renderer) : renderer_(renderer), screens_(std::make_unique<ScreenView>(renderer)) {}
   /// One of the worlds. What stands still there the renderer keeps.
   struct Side {
     std::unique_ptr<GroundView> ground;
@@ -128,6 +130,7 @@ class View {
 
   LFRenderer* renderer_;
   std::shared_ptr<Compute> compute_;
+  std::unique_ptr<ScreenView> screens_;
   uint32_t cube_ = 0;
   std::array<uint32_t, kShipPieces> ship_{};
 
@@ -178,7 +181,7 @@ class View {
   void learn(const std::shared_ptr<const Parts>& parts);
   void unlearn();
   void build(EntityId id, const PiecesSpec& pieces, WorldId on);
-  void work(DVec3 eye, WorldId on, double now, std::vector<LFInstance>& into);
+  void work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touch, std::vector<LFInstance>& into);
   static LFInstance instance(const Drawn& piece, const Pose& part, DVec3 eye);
   std::shared_ptr<const Parts> learned_;
   std::map<std::string, Model, std::less<>> models_;

@@ -83,6 +83,7 @@ class Remote : public Shown {
   std::optional<LooseState> loose(EntityId id) const override;
   std::optional<PlayerState> player(EntityId id) const override;
   std::optional<MachineState> machine(EntityId id) const override;
+  std::optional<ScreenState> screen(EntityId id) const override;
   std::optional<ShipState> ship(EntityId id) const override;
   std::optional<ProgramState> program(EntityId id) const override;
   std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
@@ -179,6 +180,11 @@ class Remote : public Shown {
   std::set<EntityId> moving_;
   std::map<EntityId, Track<PlayerState>> players_;
   std::map<EntityId, std::pair<Tick, MachineState>> machines_;
+  struct Screen {
+    Tick at = 0;
+    ScreenState is;
+  };
+  std::map<EntityId, Screen> screens_;
   std::map<EntityId, std::pair<Tick, ShipState>> ships_;
   Changes changes_, next_;
   Tick ticks_ = 0;

@@ -47,6 +47,23 @@ int along(const Cell& a, const Cell& b) { return a[0] * b[0] + a[1] * b[1] + a[2
 Cell times(const Cell& c, int n) { return {c[0] * n, c[1] * n, c[2] * n}; }
 int down(int v, int step) { return step < 2 ? v : (v >= 0 ? v / step : -((step - 1 - v) / step)) * step; }
 
+/// What a ray meets first, so many metres off and on which side.
+struct Hit {
+  const Built* on = nullptr;
+  double far = 0;
+  Way side = 0;
+};
+Hit firstOf(const std::vector<Built>& built, DVec3 from, Vec3 ray, double reach) {
+  Hit first{nullptr, reach, 0};
+  for (const Built& b : built) {
+    const Line line(*b.grid, from, ray);
+    if (!line.into(b.bounds)) continue;
+    for (const CellBox& box : b.def->takes)
+      if (const auto in = line.into(b.piece->on(box)); in && in->first < first.far) first = {&b, in->first, in->second};
+  }
+  return first;
+}
+
 struct Snapper {
   const Parts& parts;
   const Pointing& at;
@@ -61,22 +78,7 @@ struct Snapper {
     return {{on.construct, {}, wish.kind, cell, rot, wish.material}, by, {on.construct, on.piece->part}, *on.grid, site.fits(on.construct, piece, def)};
   }
 
-  /// What the ray meets first.
-  struct Hit {
-    const Built* on = nullptr;
-    double far = 0;
-    Way side = 0;
-  };
-  Hit hit() const {
-    Hit first{nullptr, at.reach, 0};
-    for (const Built& b : built) {
-      const Line line(*b.grid, at.from, ray);
-      if (!line.into(b.bounds)) continue;
-      for (const CellBox& box : b.def->takes)
-        if (const auto in = line.into(b.piece->on(box)); in && in->first < first.far) first = {&b, in->first, in->second};
-    }
-    return first;
-  }
+  Hit hit() const { return firstOf(built, at.from, ray, at.reach); }
 
   /// Not to one that is behind something by more than `most`.
   std::optional<Placing> toPort(double most) const {
@@ -183,12 +185,21 @@ std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& 
   // Nothing behind the ground matters, but what is in it a little.
   const double far = ground ? length(*ground - at.from) + 1 : at.reach;
   const Snapper s{*parts, at, wish, *def, ray, {world, *parts, at.from, at.from + DVec3(ray) * far, kJoins, at.on}};
-  const Snapper::Hit hit = s.hit();
+  const Hit hit = s.hit();
   if (!def->ports.empty())
     if (auto p = s.toPort(std::min(hit.far, far) + kBehind)) return p;
   if (auto p = s.toPart(hit, ground)) return p;
   if (ground) return s.toGround(*ground, world.settings(at.on));
   return std::nullopt;
+}
+
+std::optional<PartSpot> partAt(const Shown& world, DVec3 from, Vec3 ray, WorldId on) {
+  const auto& parts = world.parts();
+  const float reach = length(ray);
+  if (!parts || !(reach > 0) || on >= world.worlds()) return std::nullopt;
+  const Site site(world, *parts, from, from + DVec3(ray), 1, on);
+  const Hit hit = firstOf(site.built, from, normalized(ray), double(reach));
+  return hit.on ? std::optional(PartSpot{{hit.on->construct, hit.on->piece->part}, hit.on->piece->kind, float(hit.far)}) : std::nullopt;
 }
 
 }  // namespace forge

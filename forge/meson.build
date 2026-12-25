@@ -75,7 +75,7 @@ endif
 forge_simulation_lib = static_library(
   'forge_simulation',
   'simulation/building.cpp', 'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/flying.cpp', 'simulation/ground.cpp', 'simulation/lakes.cpp', 'simulation/lay.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp', 'simulation/ships.cpp',
-  'simulation/controller.cpp', 'simulation/players.cpp', 'simulation/programs.cpp', 'simulation/snap.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp',
+  'simulation/controller.cpp', 'simulation/players.cpp', 'simulation/programs.cpp', 'simulation/snap.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp', 'simulation/screens.cpp',
   'simulation/simulation.cpp', 'simulation/water.cpp',
   cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include',
              '-DFORGE_STC="' + (forge_root / 'third-party/llvm-opt-prebuilt/out/bin/stc') + '"'],
@@ -98,30 +98,32 @@ forge_net_dep = declare_dependency(link_with: forge_net_lib, include_directories
 executable('forge_net_bench', 'tests/bench_net.cpp', dependencies: forge_net_dep, build_by_default: false, override_options: ['warning_level=3'])
 
 # What is seen of a world. The renderer is the one the Swift engine has
-# (CLavaForgeRender in Package.swift), without the canvas for panels: that
-# comes with the game's own interface.
+# (CLavaForgeRender in Package.swift), with the canvas for touchscreens where
+# that is built.
 libdrm_dep = dependency('libdrm', required: false)
 nprpc_peers = nprpc_dep.found() and import('fs').exists('engine/gen/forge.cpp')
 if libdrm_dep.found() and nprpc_peers
   render_src = '../Sources/CLavaForgeRender'
+  forge_canvas = is_variable('canvas_dep') ? [canvas_dep] : []
   forge_render_lib = static_library(
     'forge_render',
-    'client/no_canvas.cpp',
+    # Canvas has its own reader of pictures.
+    forge_canvas.length() > 0 ? [render_src / 'canvas_bridge.cpp'] : ['client/no_canvas.cpp', render_src / 'stb_image_impl.cpp'],
     render_src / 'frame.cpp', render_src / 'gpu.cpp', render_src / 'groups.cpp', render_src / 'hot_reload.cpp',
     render_src / 'lods.cpp', render_src / 'materials.cpp', render_src / 'meshes.cpp', render_src / 'pipelines.cpp',
     render_src / 'post.cpp', render_src / 'renderer.cpp', render_src / 'shaders.cpp', render_src / 'shadows.cpp',
-    render_src / 'simplify.cpp', render_src / 'skies.cpp', render_src / 'stb_image_impl.cpp', render_src / 'targets.cpp',
+    render_src / 'simplify.cpp', render_src / 'skies.cpp', render_src / 'targets.cpp',
     render_src / 'textures.cpp', render_src / 'volumes.cpp', render_src / 'tests/meshoptimizer.cpp',
     cpp_args: [
       '-isystem', forge_root / 'third-party/vma/include', '-isystem', forge_root / 'third-party/stb',
       '-isystem', forge_root / 'third-party/hlslpp/include', '-isystem', forge_root / 'third-party/meshoptimizer/src',
     ],
     include_directories: include_directories(render_src, render_src / 'include'),
-    dependencies: [vulkan_dep, libdrm_dep, xxhash_dep, dependency('threads')],
+    dependencies: [vulkan_dep, libdrm_dep, xxhash_dep, dependency('threads')] + forge_canvas,
     override_options: ['optimization=2'],
   )
   forge_client_lib = static_library(
-    'forge_client', 'client/glb.cpp', 'client/ground_view.cpp', 'client/part_models.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
+    'forge_client', 'client/glb.cpp', 'client/ground_view.cpp', 'client/part_models.cpp', 'client/screen_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
                '-DFORGE_MODELS="' + (forge_root / 'Sources/LavaForgeEngine/Resources/Parts') + '"'],
     include_directories: include_directories('..', render_src / 'include'),
@@ -141,7 +143,7 @@ if libdrm_dep.found() and nprpc_peers
     cpp_args: ['-w'], dependencies: nprpc_dep,
   )
   forge_engine_lib = static_library(
-    'forge_engine', 'engine/agent.cpp', 'engine/editor.cpp', 'engine/engine.cpp',
+    'forge_engine', 'engine/agent.cpp', 'engine/desk.cpp', 'engine/editor.cpp', 'engine/engine.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include'],
     link_with: forge_peers_lib,
     dependencies: [forge_client_dep, forge_net_dep, nprpc_dep],

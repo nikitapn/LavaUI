@@ -369,6 +369,7 @@ void Remote::add(const Added& added) {
     }
     if (one.player) players_[one.id].hear(added.tick, *one.player);
     if (one.machine) machines_[one.id] = {added.tick, *one.machine};
+    if (one.screen) screens_[one.id] = {added.tick, *one.screen};
     if (one.ship) ships_[one.id] = {added.tick, *one.ship};
     embody(one.id);
   }
@@ -379,7 +380,7 @@ void Remote::take(EntityId id) {
   if (known == things_.end()) return;
   if (const auto it = named_.find(known->second.part); it != named_.end() && it->second == id) named_.erase(it);
   things_.erase(known);
-  moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id), ships_.erase(id), programs_.erase(id);
+  moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id), ships_.erase(id), programs_.erase(id), screens_.erase(id);
   for (auto& copy : copies_) {
     if (const auto it = copy->solids.find(id); it != copy->solids.end()) {
       lf_physics_remove(copy->physics, it->second.body);
@@ -434,6 +435,8 @@ void Remote::sure(const Bytes& bytes) {
     in(rivers->on).rivers = std::move(rivers->changes);
   } else if (auto* shows = std::get_if<Shows>(&*message)) {
     if (things_.contains(shows->machine)) programs_[shows->machine] = std::move(shows->program);
+  } else if (auto* screen = std::get_if<Screens>(&*message)) {
+    if (things_.contains(screen->machine)) screens_[screen->machine].is.layout = std::move(screen->layout), next_.screens.push_back(screen->machine);
   } else if (const auto* m = std::get_if<You>(&*message)) {
     you_ = m->player;
     me_ = std::make_unique<Me>();
@@ -489,6 +492,15 @@ void Remote::fresh(const Bytes& bytes) {
       it->second = {head.tick, s};
       next_.machines.push_back({id, s});
       moveGate(id);
+    } else if (kind == Kind::Screen) {
+      std::vector<Reading> readings;
+      io(r, readings);
+      // They may be here before what they are the readings of.
+      if (!r.good || !machines_.contains(id)) continue;
+      Screen& screen = screens_[id];
+      if (screen.at >= head.tick) continue;
+      screen.at = head.tick, screen.is.readings = std::move(readings);
+      next_.readings.push_back(id);
     } else if (kind == Kind::Ship) {
       ShipState s;
       io(r, s);
@@ -882,6 +894,10 @@ std::optional<PlayerState> Remote::player(EntityId id) const {
   const auto it = players_.find(id);
   if (it == players_.end() || it->second.heard.empty()) return std::nullopt;
   return it->second.seen ? it->second.out : ashore(it->second.heard.back().state);
+}
+std::optional<ScreenState> Remote::screen(EntityId id) const {
+  const auto it = screens_.find(id);
+  return it == screens_.end() ? std::nullopt : std::optional(it->second.is);
 }
 std::optional<MachineState> Remote::machine(EntityId id) const {
   const auto it = machines_.find(id);

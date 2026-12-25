@@ -361,6 +361,21 @@ TEST_F(Net, TheyBuildTogether) {
   run(60);
   agree(*a.world), agree(*b.world);
 
+  // A touchscreen shows both the same, and either may change it. Without power
+  // nobody presses anything on it.
+  const Result screen = ask(a, Build{.construct = gate.part.construct, .kind = "logic.hmi", .cell = {4, 0, -4}});
+  ASSERT_EQ(screen.outcome, Outcome::Done);
+  run(60);
+  const auto shows = [&](const Shown& w) { return w.screen(w.part(screen.part)).value_or(ScreenState{}).layout; };
+  EXPECT_EQ(shows(sim), ScreenLayout::ready(gate.part, {}));
+  for (Client* c : {&a, &b}) EXPECT_EQ(shows(*c->world), shows(sim));
+  ScreenLayout own{"Ours", {{.id = "w", .title = "Hello"}}};
+  EXPECT_EQ(ask(b, Design{b.world->part(screen.part), own}).outcome, Outcome::Done);
+  run(60);
+  EXPECT_EQ(shows(sim).title, "Ours");
+  EXPECT_EQ(shows(*a.world), shows(sim));
+  EXPECT_EQ(ask(b, Press{b.world->part(screen.part), 100, 280}).outcome, Outcome::NoPower);
+  EXPECT_EQ(ask(b, Unbuild{screen.part}).outcome, Outcome::Done);
   // A pipe that a guest lays by what they see of it.
   const Result pump = ask(b, Build{.construct = gate.part.construct, .kind = "pipe.pump", .cell = {20, 0, -8}});
   ASSERT_EQ(pump.outcome, Outcome::Done);
@@ -1174,7 +1189,7 @@ TEST_F(Net, NonsenseHurtsNobody) {
   far.newest = 0x7ffffff0, far.got = ~uint64_t(0);
   const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me", {}})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
                                   written(steps), written(far),
-                                  written(ToServer(Ask{2, Build{0, {}, "struct.cement.1", {1, 2, 3}, 4, 1}})), written(ToServer(Ask{3, Unbuild{{1, 1}}})), written(ToServer(Ask{7, Assemble{1, {}, {1, 2}, {{0, "pipe.tee", {1, 2, 3}, 4, 0}}}})),
+                                  written(ToServer(Ask{2, Build{0, {}, "struct.cement.1", {1, 2, 3}, 4, 1}})), written(ToServer(Ask{3, Unbuild{{1, 1}}})), written(ToServer(Ask{8, Press{{1, 1}, 3, 4}})), written(ToServer(Ask{9, Design{{1, 1}, ScreenLayout::ready({1, 2}, {1, 3})}})), written(ToServer(Ask{7, Assemble{1, {}, {1, 2}, {{0, "pipe.tee", {1, 2, 3}, 4, 0}}}})),
                                   written(ToServer(Ask{4, Tie{{1, 1}, {2, 1}, 0, 1, true}})), written(ToServer(Ask{5, Set{{1, 1}, 0.5f}})),
                                   written(ToServer(Look{{1, 1}})), written(ToServer(Ask{6, Program{{1, 1}, true, "PROGRAM Main END_PROGRAM", "x"}}))};
   Welcome w;
@@ -1187,7 +1202,7 @@ TEST_F(Net, NonsenseHurtsNobody) {
   const std::vector<Bytes> downs = {written(ToClient(two)), written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
                                     written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{{}, 1, false, 1}}})), written(ToClient(Removed{1, {{5, 1}}})),
                                     written(Fresh{1, 5, 0, 0, Gait{}}), written(Fresh{2, 6, 0, 0, elsewhere}), written(ToClient(Levels{1, Bytes(9)})), written(ToClient(Rivers{1, Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)})),
-                                    written(ToClient(Shows{{9, 1}, {ProgramState::Is::Running, "a", "b", {"c"}, 5, "d"}})),
+                                    written(ToClient(Screens{{9, 1}, ScreenLayout::ready({1, 2}, {1, 3})})), written(ToClient(Shows{{9, 1}, {ProgramState::Is::Running, "a", "b", {"c"}, 5, "d"}})),
                                     written(ToClient(Added{1, {{{7, 1}, 0, PiecesSpec{1, {}, {{1, "struct.cement.1", {0, 0, 0}, 0, 0}, {2, "no.such", {9, 0, 0}, 23, 9}}}, {}, {}, {}},
                                                                {{8, 1}, 0, GateSpec{{}, {1, 1, 1}, {0, 2, 0}}, {}, {}, MachineState{}},
                                                                {{9, 1}, 0, PlumbingSpec{}, {}, {}, MachineState{}, {}, {1, 2}}}}))};

@@ -1,6 +1,7 @@
 #include "engine.hpp"
 
 #include "forge/ship.hpp"
+#include "forge/snap.hpp"
 
 #include <unistd.h>
 
@@ -174,7 +175,7 @@ void Engine::close() {
   joining_.reset();
   if (opened_ && !opening_.valid()) std::exchange(opened_, {})("the world was closed");
   setAiming(false);
-  me_ = followed_ = aimedThing_ = {};
+  me_ = followed_ = aimedThing_ = {}, touch_ = {};
   steered_.clear(), requests_.clear(), waiting_.clear();
   for (const Done& done : std::exchange(saved_, {})) done("the world was closed");
   std::string ignored;
@@ -407,6 +408,7 @@ void Engine::frame(double delta) {
     }
   }
   sinceLast_ += delta;
+  if (touch_.down && (pressed_ -= delta) <= 0) touch_.down = false;
   moveCamera(float(delta));
   for (Wanted& w : pictures_) w.patience -= delta;
   if (view_ && width_ && (display_ || !pictures_.empty())) draw();
@@ -505,6 +507,7 @@ void Engine::turn(float dx, float dy) {
   Input& input = steered_[me_].input;
   const auto state = shown()->player(me_);
   if (!state) return;
+  if (touch_.cursor) return moveCursor(dx, dy);
   if (state->helm) {
     const auto ship = shown()->ship(state->aboard);
     constexpr float kTurn = 0.0022f;
@@ -524,7 +527,7 @@ void Engine::turn(float dx, float dy) {
 /// Once, when they change: between that, an agent may steer whom the app walks.
 void Engine::setKeys(uint16_t keys) {
   keys_ = keys;
-  if (me_) steered_[me_].input.keys = keys;
+  if (me_ && !touch_.cursor) steered_[me_].input.keys = keys;
 }
 
 void Engine::orbit(float dx, float dy) {
@@ -663,6 +666,7 @@ EntityId Engine::helmAhead(const PlayerState& state) {
 
 void Engine::setAiming(bool aiming) {
   aiming_ = aiming;
+  if (!aiming) leaveScreen(), touch_ = {};
   if (!aiming && std::exchange(aimedAt_, 0) && display_) display_->aimed(0);
 }
 
@@ -671,8 +675,13 @@ void Engine::aim() {
   Shown* const world = shown();
   const auto state = world->player(me_);
   uint8_t at = 0;
-  aimedThing_ = {};
-  if (state->helm) {
+  aimedThing_ = {}, aimedProgram_ = false;
+  // They go on with it from where they stand, as long as it is there.
+  if (touch_.cursor && (state->helm || state->holding || !world->screen(touch_.screen))) leaveScreen();
+  if (!touch_.cursor) touch_ = {};
+  if (touch_.cursor) {
+    at = 2;
+  } else if (state->helm) {
     const auto ship = world->ship(state->aboard);
     at = !ship || !ship->engines ? 6 : ship->landing ? 8 : 7;
   } else if (state->holding) {
@@ -682,14 +691,22 @@ void Engine::aim() {
     const Vec3 ray = camera_.forward() * (room_ + kArms);
     const auto hit = world->cast(eye, ray, state->on);
     const DVec3 point = eye + DVec3(ray * hit.far);
-    if (hit.loose && !world->ship(hit.loose) && length(point - head) < kArms) {
+    const auto spot = screenAt(*world, eye, ray, state->on);
+    // The glass is a little inside of what is solid.
+    if (spot && spot->far < hit.far * length(ray) + 0.15f && length(eye + DVec3(normalized(ray) * spot->far) - head) < kArms) {
+      at = 1, touch_ = {.screen = spot->machine, .x = spot->x, .y = spot->y}, touchFar_ = spot->far;
+    } else if (hit.loose && !world->ship(hit.loose) && length(point - head) < kArms) {
       at = 4, aimedThing_ = hit.loose;
-    } else if (hit.far < 1) {
-      // A machine by where it stands: what of it is solid does not say whose.
+    } else {
+      // What is built says which part it is. Another machine goes by where it
+      // stands: what of it is solid does not say whose.
+      if (const auto part = partAt(*world, eye, ray, state->on); part && part->far < hit.far * length(ray) + 0.3f && length(eye + DVec3(normalized(ray) * part->far) - head) < kArms)
+        use(part->part, part->kind);
+      at = aimedThing_ ? 1 : 0;
       double best = 3;
       for (const EntityId id : world->machines()) {
         const auto thing = world->thing(id);
-        if (!thing || world->on(id) != state->on) continue;
+        if (at || hit.far >= 1 || !thing || world->on(id) != state->on || world->partOf(id).construct) continue;
         const auto* turbine = std::get_if<TurbineSpec>(&*thing);
         const auto* lamp = std::get_if<LampSpec>(&*thing);
         if (!turbine && !lamp) continue;
@@ -702,15 +719,68 @@ void Engine::aim() {
   if (std::exchange(aimedAt_, at) != at && display_) display_->aimed(at);
 }
 
+/// Machines that somebody can do something with by hand.
+void Engine::use(PartRef part, const std::string& kind) {
+  const PartDef* def = shown()->parts()->find(kind);
+  if (!def || def->screen) return;
+  const bool plumbing = std::holds_alternative<PartDef::Pump>(def->plumbing) || std::holds_alternative<PartDef::Valve>(def->plumbing);
+  if (def->controller || def->turbine || def->load || def->panel || plumbing) aimedThing_ = shown()->part(part), aimedProgram_ = def->controller;
+}
+
 void Engine::button(uint8_t which, bool pressed) {
   if (!me_ || !aiming_ || !pressed) return;
   if (aimedAt_ == 3) return ask(me_, LetGo{which == 1});
   if (which == 0 && aimedAt_ == 6) return ask(me_, LeaveHelm{});
   if (which == 0 && aimedAt_ > 6) return ask(me_, SetDown{aimedAt_ == 7});
+  if (touch_.cursor && which == 1) return leaveScreen();
+  if (touch_.cursor && which == 0) {
+    pressed_ = 0.16, touch_.down = true;
+    const auto screen = shown()->screen(touch_.screen);
+    const auto* button = screen && shown()->machine(touch_.screen)->level >= 0.5f ? screen->layout.button(touch_.x, touch_.y) : nullptr;
+    if (button && button->does == ScreenLayout::Widget::Does::Edit && display_) return display_->designing(shown()->partOf(touch_.screen));
+    if (button) ask(me_, Press{touch_.screen, touch_.x, touch_.y});
+    return;
+  }
+  if (which == 0 && touch_.screen) {
+    touch_.cursor = true, steered_[me_].input.keys = 0;
+    return;
+  }
   if (which != 0 || !aimedThing_) return;
   if (aimedAt_ == 5) return ask(me_, Helm{aimedThing_});
   if (aimedAt_ == 4) return ask(me_, Lift{aimedThing_});
-  if (const auto machine = shown()->machine(aimedThing_)) ask(me_, Switch{aimedThing_, !machine->on});
+  if (aimedProgram_) return display_ ? display_->programming(shown()->partOf(aimedThing_)) : void();
+  const auto machine = shown()->machine(aimedThing_);
+  const auto thing = shown()->thing(aimedThing_);
+  if (!machine || !thing) return;
+  const auto* plumbing = std::get_if<PlumbingSpec>(&*thing);
+  if (std::holds_alternative<GateSpec>(*thing) || (plumbing && plumbing->is == PlumbingSpec::Is::Valve)) ask(me_, Set{aimedThing_, machine->set > 0 ? 0.0f : 1.0f});
+  else ask(me_, Switch{aimedThing_, !machine->on});
+}
+
+/// The mouse moves the cursor as fast across the view as a pointer would go.
+void Engine::moveCursor(float dx, float dy) {
+  constexpr ScreenGlass g;
+  const float metresPerPixel = 2 * touchFar_ * std::tan(camera_.fovY / 2) / float(std::max(height_, 1u));
+  const float speed = std::clamp(metresPerPixel * ScreenLayout::kWidth / ((g.right - g.left) * Grid{}.cell), 0.4f, 3.0f);
+  touch_.x = std::clamp(touch_.x + dx * speed, 0.0f, ScreenLayout::kWidth - 1), touch_.y = std::clamp(touch_.y + dy * speed, 0.0f, ScreenLayout::kHeight - 1);
+}
+
+void Engine::program(PartRef part, bool run, std::string source) {
+  Program how{shown() ? shown()->part(part) : EntityId{}, run, std::move(source)};
+  if (me_) return ask(me_, std::move(how));
+  if (own().program(how) != Outcome::Done) throw std::runtime_error("There is no such controller, or no program in it.");
+}
+
+void Engine::design(PartRef part, std::optional<ScreenLayout> layout) {
+  Design how{shown() ? shown()->part(part) : EntityId{}, std::move(layout)};
+  if (me_) return ask(me_, std::move(how));
+  if (own().design(how) != Outcome::Done) throw std::runtime_error("There is no such touchscreen.");
+}
+
+void Engine::leaveScreen() {
+  if (!touch_.cursor) return;
+  touch_ = {};
+  if (me_) steered_[me_].input.keys = keys_;
 }
 
 // MARK: Pictures
@@ -718,7 +788,7 @@ void Engine::button(uint8_t which, bool pressed) {
 void Engine::draw() {
   const auto slot = freeSlot();
   if (!slot) return;
-  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_};
+  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_};
   if (followed_ && room_ < 0.6f) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);

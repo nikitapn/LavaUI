@@ -1,0 +1,88 @@
+#pragma once
+// What a touchscreen shows and does: words, readings and buttons on 512 x 384
+// points, from the top left. The world works out the readings and does what a
+// button says; who looks at one only draws it.
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "forge/parts.hpp"
+
+namespace forge {
+
+struct ScreenLayout {
+  static constexpr float kWidth = 512, kHeight = 384;
+  static constexpr size_t kMost = 64, kLongest = 128;
+
+  struct Widget {
+    enum class Is : uint8_t { Label, Readout, Gauge, Button };
+    /// Of the world: what is made and used, kW. Of `part`: how far the water
+    /// falls, m, what goes through, m3/s, and how far it is open, in hundredths.
+    /// Or what is sent on `path`, as a program names it.
+    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal };
+    /// Opens `part` by `value`, or by so much more, turns it on or off, sends
+    /// on a channel, or has the screen itself changed, which is for the app.
+    enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit };
+
+    std::string id{};
+    Is is = Is::Label;
+    float x = 0, y = 0, w = 0, h = 0;
+    std::string title{};
+    Reads reads = Reads::Nothing;
+    PartRef shows{};
+    std::string path{};
+    Does does = Does::Nothing;
+    PartRef works{};
+    int32_t channel = 0;
+    float value = 0;
+    float lo = 0, hi = 100;
+    std::string unit{};
+    /// Red in its low byte.
+    std::optional<uint32_t> color{};
+
+    bool under(float px, float py) const { return px >= x && px <= x + w && py >= y && py <= y + h; }
+    friend bool operator==(const Widget&, const Widget&) = default;
+  };
+
+  std::string title = "PLANT CONTROL HMI";
+  std::vector<Widget> widgets{};
+
+  /// The button there: the last one that was put there, but EDIT before any.
+  const Widget* button(float px, float py) const;
+  /// Nothing in it is too long, nor no number.
+  bool sound() const;
+  /// With a way to change it again: without one it would stay as it is.
+  ScreenLayout editable() &&;
+  /// What one shows that nobody changed yet, for the first of the gates and
+  /// turbines there are.
+  static ScreenLayout ready(PartRef gate, PartRef turbine);
+
+  /// As the editor keeps it (Sources/LavaForgeCore/HMILayout.swift).
+  static std::optional<ScreenLayout> read(std::string_view json);
+  std::string written() const;
+
+  friend bool operator==(const ScreenLayout&, const ScreenLayout&) = default;
+};
+
+/// What a widget shows now.
+struct Reading {
+  enum class Is : uint8_t { Good, Offline, Nothing };
+  float value = 0;
+  Is is = Is::Good;
+  friend constexpr bool operator==(const Reading&, const Reading&) = default;
+};
+
+struct ScreenState {
+  ScreenLayout layout;
+  /// One for each widget; fewer when they are not known yet.
+  std::vector<Reading> readings;
+};
+
+/// Where the glass is, of a part whose first cell is at the origin, in cells.
+struct ScreenGlass {
+  float left = -0.28f, right = 3.28f, low = -0.28f, high = 2.28f, z = 0.46f;
+};
+
+}  // namespace forge

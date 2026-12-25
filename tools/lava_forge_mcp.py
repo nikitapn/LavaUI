@@ -137,10 +137,10 @@ WORLD_TOOLS: dict[str, dict] = {
         "Have a player do something, and learn how it went: done, taken, too far...",
         ["player", "action"],
         player=PLAYER,
-        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie", "pipe", "row", "program"]},
+        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie", "pipe", "row", "program", "press", "design"]},
         thing={"type": "string", "description": "What to lift or switch, or the ship whose helm to take, standing in it, or the gate or valve to set"},
         on={"type": "boolean"},
-        **BUILDING, **TYING, open=OPEN, source=PROGRAM, to_cell=BUILDING["cell"], **{"from": PLACE},
+        **BUILDING, **TYING, open=OPEN, source=PROGRAM, widget={"type": "string"}, x={"type": "number"}, y={"type": "number"}, to_cell=BUILDING["cell"], **{"from": PLACE},
     ),
     "crate": world_tool(
         "Put a loose crate somewhere.",
@@ -167,6 +167,19 @@ WORLD_TOOLS: dict[str, dict] = {
         ["kind", "look_from", "target"], world=WORLD, **{k: BUILDING[k] for k in ("kind", "rot", "material", "look_from", "target", "step")},
         port={"type": "integer", "description": "Which of its ports to join by"},
     ),
+    "mouse": world_tool(
+        "The mouse of who walks here, while the app would hold the pointer: moves by dx, dy points, then presses button 0 or 1. Says what the "
+        "middle is on (0 nothing, 1 something to use, 2 a touchscreen being worked, 3 carrying, 4 to pick up, 5 a helm) and where on a screen.",
+        [], hold={"type": "boolean"}, dx={"type": "number"}, dy={"type": "number"}, button={"enum": [0, 1]},
+    ),
+    "press": world_tool(
+        "Press a button of a touchscreen, by its id or at a point of its 512 x 384. It needs power.", [], part=BUILDING["part"], widget={"type": "string"}, x={"type": "number"}, y={"type": "number"},
+    ),
+    "design": world_tool(
+        "Give a touchscreen a layout (an HMILayout as JSON in source, see get_screen), or without one what it shows by itself.",
+        ["part"], part=BUILDING["part"], source={"type": "string"},
+    ),
+    "get_screen": world_tool("What a touchscreen shows: its layout as JSON, and what it reads.", ["part"], part=BUILDING["part"]),
     "pipe": world_tool(
         "Lay a pipe from one place to another, round what is built: from the open port that is there (its face, within 0.3 m) or from the open.",
         ["from", "target"], world=WORLD, target=PLACE, **{"from": PLACE},

@@ -1,0 +1,350 @@
+// Touchscreens: what one shows, how it is written down, and what its buttons do.
+#include <algorithm>
+#include <cmath>
+#include <glaze/glaze.hpp>
+
+#include "forge/snap.hpp"
+#include "world.hpp"
+
+namespace forge {
+
+using Widget = ScreenLayout::Widget;
+
+// MARK: As the editor writes it
+
+/// The names of an enum with values that Swift makes up.
+namespace screenfile {
+struct Ref {
+  uint32_t construct = 0, part = 0;
+};
+struct Nothing {};
+struct Of {
+  Ref part;
+};
+struct Path {
+  std::string path;
+};
+struct Binding {
+  std::optional<Nothing> powerMadeKw, powerUsedKw;
+  std::optional<Of> turbineHead, turbineFlow, gateOpen;
+  std::optional<Path> plcSignal;
+};
+struct SetGate {
+  Ref part;
+  float opening = 0;
+};
+struct StepGate {
+  Ref part;
+  float delta = 0;
+};
+struct SendBool {
+  int32_t channel = 0;
+  bool value = false;
+};
+struct SendReal {
+  int32_t channel = 0;
+  float value = 0;
+};
+struct Action {
+  std::optional<SetGate> setGate;
+  std::optional<StepGate> stepGate;
+  std::optional<Of> toggleTurbine;
+  std::optional<SendBool> publishBool;
+  std::optional<SendReal> publishReal;
+  std::optional<Nothing> openBuilder;
+};
+struct Widget {
+  std::string id, kind;
+  float x = 0, y = 0, w = 0, h = 0;
+  std::string title;
+  std::optional<Binding> binding;
+  std::optional<Action> action;
+  float minValue = 0, maxValue = 100;
+  std::string unit;
+  std::optional<uint32_t> color;
+};
+struct Layout {
+  std::string title;
+  std::vector<Widget> widgets;
+};
+constexpr std::array<const char*, 4> kKinds{"label", "readout", "gauge", "button"};
+}  // namespace screenfile
+
+std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
+  screenfile::Layout in;
+  constexpr glz::opts kLoose{.error_on_unknown_keys = false};
+  // It is read past its end by a word.
+  const std::string text(json);
+  if (glz::read<kLoose>(in, text)) return std::nullopt;
+  ScreenLayout out{in.title, {}};
+  const auto ref = [](const screenfile::Ref& r) { return PartRef{r.construct, r.part}; };
+  using Reads = Widget::Reads;
+  using Does = Widget::Does;
+  for (auto& w : in.widgets) {
+    const auto kind = std::ranges::find(screenfile::kKinds, w.kind);
+    if (kind == screenfile::kKinds.end()) return std::nullopt;
+    Widget& to = out.widgets.emplace_back();
+    to.id = w.id, to.is = Widget::Is(kind - screenfile::kKinds.begin()), to.title = w.title;
+    to.x = w.x, to.y = w.y, to.w = w.w, to.h = w.h, to.lo = w.minValue, to.hi = w.maxValue, to.unit = w.unit, to.color = w.color;
+    if (const auto& b = w.binding) {
+      if (b->powerMadeKw) to.reads = Reads::Made;
+      else if (b->powerUsedKw) to.reads = Reads::Used;
+      else if (b->turbineHead) to.reads = Reads::Head, to.shows = ref(b->turbineHead->part);
+      else if (b->turbineFlow) to.reads = Reads::Flow, to.shows = ref(b->turbineFlow->part);
+      else if (b->gateOpen) to.reads = Reads::Open, to.shows = ref(b->gateOpen->part);
+      else if (b->plcSignal) to.reads = Reads::Signal, to.path = b->plcSignal->path;
+    }
+    if (const auto& a = w.action) {
+      if (a->setGate) to.does = Does::Open, to.works = ref(a->setGate->part), to.value = a->setGate->opening;
+      else if (a->stepGate) to.does = Does::Step, to.works = ref(a->stepGate->part), to.value = a->stepGate->delta;
+      else if (a->toggleTurbine) to.does = Does::Toggle, to.works = ref(a->toggleTurbine->part);
+      else if (a->publishBool) to.does = Does::SendBool, to.channel = a->publishBool->channel, to.value = a->publishBool->value;
+      else if (a->publishReal) to.does = Does::SendReal, to.channel = a->publishReal->channel, to.value = a->publishReal->value;
+      else if (a->openBuilder) to.does = Does::Edit;
+    }
+  }
+  return out.sound() ? std::optional(std::move(out)) : std::nullopt;
+}
+
+std::string ScreenLayout::written() const {
+  screenfile::Layout out{title, {}};
+  using Reads = Widget::Reads;
+  using Does = Widget::Does;
+  for (const Widget& w : widgets) {
+    screenfile::Widget& to = out.widgets.emplace_back();
+    to.id = w.id, to.kind = screenfile::kKinds[size_t(w.is)], to.title = w.title;
+    to.x = w.x, to.y = w.y, to.w = w.w, to.h = w.h, to.minValue = w.lo, to.maxValue = w.hi, to.unit = w.unit, to.color = w.color;
+    const screenfile::Ref shows{w.shows.construct, w.shows.part}, works{w.works.construct, w.works.part};
+    screenfile::Binding b;
+    switch (w.reads) {
+      case Reads::Nothing: break;
+      case Reads::Made: b.powerMadeKw.emplace(); break;
+      case Reads::Used: b.powerUsedKw.emplace(); break;
+      case Reads::Head: b.turbineHead = {shows}; break;
+      case Reads::Flow: b.turbineFlow = {shows}; break;
+      case Reads::Open: b.gateOpen = {shows}; break;
+      case Reads::Signal: b.plcSignal = {w.path}; break;
+    }
+    if (w.reads != Reads::Nothing) to.binding = std::move(b);
+    screenfile::Action a;
+    switch (w.does) {
+      case Does::Nothing: break;
+      case Does::Open: a.setGate = {works, w.value}; break;
+      case Does::Step: a.stepGate = {works, w.value}; break;
+      case Does::Toggle: a.toggleTurbine = {works}; break;
+      case Does::SendBool: a.publishBool = {w.channel, w.value != 0}; break;
+      case Does::SendReal: a.publishReal = {w.channel, w.value}; break;
+      case Does::Edit: a.openBuilder.emplace(); break;
+    }
+    if (w.does != Does::Nothing) to.action = std::move(a);
+  }
+  std::string text;
+  if (glz::write_json(out, text)) return {};
+  return text;
+}
+
+// MARK: One by itself
+
+bool ScreenLayout::sound() const {
+  return title.size() <= kLongest && widgets.size() <= kMost && std::ranges::all_of(widgets, [](const Widget& w) {
+    const auto real = [](std::initializer_list<float> all) { return std::ranges::all_of(all, [](float v) { return std::isfinite(v); }); };
+    return w.is <= Widget::Is::Button && w.reads <= Widget::Reads::Signal && w.does <= Widget::Does::Edit && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
+           std::max({w.id.size(), w.title.size(), w.path.size(), w.unit.size()}) <= kLongest;
+  });
+}
+
+const Widget* ScreenLayout::button(float px, float py) const {
+  const Widget* found = nullptr;
+  for (const Widget& w : widgets) {
+    if (w.is != Widget::Is::Button || !w.under(px, py)) continue;
+    if (w.does == Widget::Does::Edit) return &w;
+    found = &w;
+  }
+  return found;
+}
+
+namespace {
+constexpr uint32_t rgb(uint32_t hex) { return 0xff000000u | (hex & 0xff) << 16 | (hex & 0xff00) | (hex >> 16 & 0xff); }
+
+Widget edit() {
+  return {.id = "btn-edit", .is = Widget::Is::Button, .x = 432, .y = 10, .w = 68, .h = 32, .title = "EDIT", .does = Widget::Does::Edit, .color = rgb(0x3E4C63)};
+}
+std::string named(PartRef part) { return std::to_string(part.construct) + ":" + std::to_string(part.part); }
+}  // namespace
+
+ScreenLayout ScreenLayout::editable() && {
+  if (std::ranges::none_of(widgets, [](const Widget& w) { return w.is == Widget::Is::Button && w.does == Widget::Does::Edit; })) {
+    if (widgets.size() >= kMost) widgets.pop_back();
+    widgets.push_back(edit());
+  }
+  return std::move(*this);
+}
+
+ScreenLayout ScreenLayout::ready(PartRef gate, PartRef turbine) {
+  using Is = Widget::Is;
+  using Reads = Widget::Reads;
+  using Does = Widget::Does;
+  ScreenLayout out;
+  auto& w = out.widgets;
+  w.push_back(edit());
+  w.push_back({.id = "pwr-made", .is = Is::Readout, .x = 16, .y = 60, .w = 234, .h = 72, .title = "POWER MADE", .reads = Reads::Made, .unit = "kW", .color = rgb(0x36D37C)});
+  w.push_back({.id = "pwr-used", .is = Is::Readout, .x = 262, .y = 60, .w = 234, .h = 72, .title = "POWER USED", .reads = Reads::Used, .unit = "kW", .color = rgb(0xF2B649)});
+  if (turbine.construct)
+    w.push_back({.id = "turb-head", .is = Is::Gauge, .x = 16, .y = 146, .w = 234, .h = 92, .title = "TURBINE #" + named(turbine) + " HEAD", .reads = Reads::Head, .shows = turbine, .hi = 10, .unit = "m", .color = rgb(0xE8A438)});
+  else
+    w.push_back({.id = "plc-ch1", .is = Is::Readout, .x = 16, .y = 146, .w = 234, .h = 92, .title = "PLC SIGNAL CH1", .reads = Reads::Signal, .path = "ch1", .color = rgb(0xE8A438)});
+  if (gate.construct) {
+    w.push_back({.id = "gate-open", .is = Is::Gauge, .x = 262, .y = 146, .w = 234, .h = 92, .title = "GATE #" + named(gate) + " OPENING", .reads = Reads::Open, .shows = gate, .unit = "%", .color = rgb(0xEB9B34)});
+    w.push_back({.id = "btn-gate-open", .is = Is::Button, .x = 16, .y = 256, .w = 150, .h = 52, .title = "OPEN GATE", .does = Does::Open, .works = gate, .value = 1, .color = rgb(0x28A85A)});
+    w.push_back({.id = "btn-gate-half", .is = Is::Button, .x = 181, .y = 256, .w = 150, .h = 52, .title = "50% GATE", .does = Does::Open, .works = gate, .value = 0.5f, .color = rgb(0xCC8A26)});
+    w.push_back({.id = "btn-gate-close", .is = Is::Button, .x = 346, .y = 256, .w = 150, .h = 52, .title = "CLOSE GATE", .does = Does::Open, .works = gate, .value = 0, .color = rgb(0xCC3B3B)});
+  } else {
+    w.push_back({.id = "plc-ch2", .is = Is::Readout, .x = 262, .y = 146, .w = 234, .h = 92, .title = "PLC SIGNAL CH2", .reads = Reads::Signal, .path = "ch2", .color = rgb(0xEB9B34)});
+    w.push_back({.id = "btn-ch1-on", .is = Is::Button, .x = 16, .y = 256, .w = 234, .h = 52, .title = "SEND CH1 = ON", .does = Does::SendBool, .channel = 1, .value = 1, .color = rgb(0x28A85A)});
+    w.push_back({.id = "btn-ch1-off", .is = Is::Button, .x = 262, .y = 256, .w = 234, .h = 52, .title = "SEND CH1 = OFF", .does = Does::SendBool, .channel = 1, .value = 0, .color = rgb(0xCC3B3B)});
+  }
+  if (turbine.construct)
+    w.push_back({.id = "btn-turb-toggle", .is = Is::Button, .x = 16, .y = 320, .w = 480, .h = 48, .title = "TOGGLE TURBINE #" + named(turbine), .does = Does::Toggle, .works = turbine, .color = rgb(0x3474C4)});
+  else
+    w.push_back({.id = "lbl-hint", .is = Is::Label, .x = 16, .y = 326, .w = 480, .h = 36, .title = "Click EDIT (top-right) to customize widgets & bindings"});
+  return out;
+}
+
+// MARK: In the world
+
+/// The one pressed last first, so that of two for the same thing the last press
+/// counts. What one sent stays when it has no power, and is not to be trusted.
+void Simulation::World::hear(Signals& signals) const {
+  std::vector<std::pair<const Touchscreen*, const Machine*>> sent;
+  for (const auto [e, screen, machine] : registry.view<Touchscreen, Machine>().each())
+    if (!screen.sent.empty()) sent.push_back({&screen, &machine});
+  std::ranges::sort(sent, std::greater{}, [](const auto& s) { return s.first->pressed; });
+  for (const auto& [s, m] : sent) signals.add({named(m->part)}, m->state.level >= kEnough, s->sent);
+}
+
+void Simulation::World::readScreens(const Signals& signals) {
+  const auto view = registry.view<Touchscreen, Machine>();
+  if (view.begin() == view.end()) return;
+  // Of each world, for those that nobody changed.
+  std::vector<std::pair<PartRef, PartRef>> firsts(lands.size());
+  const auto first = [&](entt::entity e, PartRef& of) {
+    const PartRef part = registry.get<Machine>(e).part;
+    if (part.construct && (!of.construct || std::pair(part.construct, part.part) < std::pair(of.construct, of.part))) of = part;
+  };
+  for (const entt::entity e : registry.view<Gate, Machine>()) first(e, firsts[registry.get<On>(e).on].first);
+  for (const entt::entity e : registry.view<Turbine, Machine>()) first(e, firsts[registry.get<On>(e).on].second);
+
+  for (const auto [e, screen, machine] : view.each()) {
+    const Land& in = on(e);
+    const auto& [gate, turbine] = firsts[in.id];
+    bool fresh = false;
+    if (!screen.own && (screen.layout.widgets.empty() || screen.gate != gate || screen.turbine != turbine)) {
+      screen.gate = gate, screen.turbine = turbine;
+      screen.layout = ScreenLayout::ready(gate, turbine);
+      fresh = true;
+    }
+    if (std::exchange(screen.changed, false)) fresh = true;
+    if (fresh) next.screens.push_back(id(e));
+
+    std::vector<Reading> now;
+    now.reserve(screen.layout.widgets.size());
+    for (const Widget& w : screen.layout.widgets) {
+      const Construct::Part* part = w.shows.construct ? find(w.shows) : nullptr;
+      const Machine* shows = part && part->machine != entt::null ? &registry.get<Machine>(part->machine) : nullptr;
+      using Reads = Widget::Reads;
+      Reading r{0, Reading::Is::Good};
+      switch (w.reads) {
+        case Reads::Nothing: break;
+        case Reads::Made: r.value = in.made / 1000; break;
+        case Reads::Used: r.value = in.used / 1000; break;
+        case Reads::Head:
+        case Reads::Flow:
+        case Reads::Open:
+          if (!shows) r.is = Reading::Is::Nothing;
+          else r.value = w.reads == Reads::Head ? shows->state.head : w.reads == Reads::Flow ? shows->state.flow : shows->state.open * 100;
+          break;
+        case Reads::Signal:
+          if (const auto* s = signals.find(w.path)) r = {s->value.number, s->online ? Reading::Is::Good : Reading::Is::Offline};
+          else r.is = Reading::Is::Nothing;
+          break;
+      }
+      // As fine as it is shown: nobody is told of less.
+      r.value = std::isfinite(r.value) ? std::round(r.value * 100) / 100 : 0;
+      now.push_back(r);
+    }
+    // One without power shows nothing.
+    if (machine.state.level < kEnough) continue;
+    if (now != screen.readings) screen.readings = std::move(now), next.readings.push_back(id(e));
+  }
+}
+
+std::optional<ScreenState> Simulation::World::screen(EntityId id) const {
+  const Touchscreen* s = find<Touchscreen>(id);
+  return s ? std::optional(ScreenState{s->layout, s->readings}) : std::nullopt;
+}
+
+Outcome Simulation::World::design(const Design& how) {
+  Touchscreen* s = find<Touchscreen>(how.machine);
+  if (!s || (how.layout && !how.layout->sound())) return Outcome::NoSuchThing;
+  s->own = how.layout.has_value();
+  // One nobody made comes with the next scan.
+  s->layout = how.layout ? ScreenLayout(*how.layout).editable() : ScreenLayout{};
+  s->changed = true;
+  return Outcome::Done;
+}
+
+Outcome Simulation::World::press(const Press& how) {
+  Touchscreen* s = find<Touchscreen>(how.machine);
+  if (!s) return Outcome::NoSuchThing;
+  if (find<Machine>(how.machine)->state.level < kEnough) return Outcome::NoPower;
+  const Widget* w = s->layout.button(how.x, how.y);
+  if (!w) return Outcome::NoSuchThing;
+  const Construct::Part* part = w->works.construct ? find(w->works) : nullptr;
+  const entt::entity works = part ? part->machine : entt::entity(entt::null);
+  using Does = Widget::Does;
+  switch (w->does) {
+    case Does::Nothing:
+    case Does::Edit: return Outcome::Done;
+    case Does::Open:
+    case Does::Step:
+      if (works == entt::null || !registry.all_of<Gate>(works)) return Outcome::NoSuchThing;
+      return set(id(works), std::clamp(w->value + (w->does == Does::Step ? registry.get<Machine>(works).state.set : 0), 0.0f, 1.0f));
+    case Does::Toggle: {
+      if (works == entt::null || !registry.all_of<Turbine>(works)) return Outcome::NoSuchThing;
+      bool& on = registry.get<Machine>(works).state.on;
+      on = !on, this->on(works).pipesChanged = true;
+      return Outcome::Done;
+    }
+    case Does::SendBool:
+    case Does::SendReal:
+      s->sent.insert_or_assign(w->channel, Signals::Value{w->does == Does::SendReal, w->value});
+      s->pressed = ++presses;
+      return Outcome::Done;
+  }
+  return Outcome::NoSuchThing;
+}
+
+std::optional<ScreenSpot> screenAt(const Shown& world, DVec3 from, Vec3 ray, WorldId on) {
+  const Parts* parts = world.parts().get();
+  const float far = length(ray);
+  if (!parts || !(far > 0)) return std::nullopt;
+  std::optional<ScreenSpot> best;
+  constexpr ScreenGlass g;
+  for (const PiecesSpec& all : world.built(from, from + DVec3(ray), 1, on))
+    for (const Piece& p : all.pieces) {
+      const PartDef* def = parts->find(p.kind);
+      if (!def || !def->screen) continue;
+      // Into the part's own space, in cells, from the middle of its first one.
+      const Quat back = all.grid.turnOf(p).inverse();
+      const Vec3 eye = back.turn(Vec3(from - all.grid.out(all.grid.middle(p.cell)))) / all.grid.cell, way = back.turn(ray) / all.grid.cell;
+      if (way.z > -1e-6f) continue;  // from behind
+      const float t = (g.z - eye.z) / way.z;
+      if (!(t > 0) || t > 1 || (best && t * far >= best->far)) continue;
+      const float u = (eye.x + way.x * t - g.left) / (g.right - g.left), v = (g.high - eye.y - way.y * t) / (g.high - g.low);
+      if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+      if (const EntityId id = world.part({all.construct, p.part})) best = {id, u * ScreenLayout::kWidth, v * ScreenLayout::kHeight, t * far};
+    }
+  return best;
+}
+
+}  // namespace forge

@@ -386,6 +386,9 @@ Outcome Simulation::unbuild(PartRef part) { return world_->unbuild(part); }
 Outcome Simulation::tie(const Tie& how) { return world_->tie(how); }
 Simulation::Made Simulation::build(const Assemble& how, WorldId on) { return world_->build(how, on); }
 Outcome Simulation::program(const Program& how) { return world_->program(how); }
+Outcome Simulation::design(const Design& how) { return world_->design(how); }
+Outcome Simulation::press(const Press& how) { return world_->press(how); }
+std::optional<ScreenState> Simulation::screen(EntityId id) const { return world_->screen(id); }
 std::optional<ProgramState> Simulation::program(EntityId id) const { return world_->program(id); }
 Outcome Simulation::set(const Set& how) { return world_->set(how.machine, how.open); }
 

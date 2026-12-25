@@ -670,5 +670,146 @@ TEST_F(Programmed, ABadProgramHurtsNobody) {
   EXPECT_FALSE(sim->program(machine(plc))->console.empty());
 }
 
+
+/// A touchscreen by the dam of the programs.
+struct Touched : Programmed {
+  PartRef screen;
+  void SetUp() override {
+    Programmed::SetUp();
+    screen = put("logic.hmi", {18, 0, 12}, c).part;
+    ASSERT_EQ(sim->tie({machine(other), machine(screen)}), Outcome::Done);
+    run(30);
+    ASSERT_GT(sim->machine(machine(screen))->level, 0.9f);
+  }
+  ScreenState shows() { return *sim->screen(machine(screen)); }
+  Reading reads(const std::string& id) {
+    const ScreenState s = shows();
+    for (size_t i = 0; i < s.layout.widgets.size(); ++i)
+      if (s.layout.widgets[i].id == id) return s.readings.at(i);
+    ADD_FAILURE() << "there is no " << id;
+    return {};
+  }
+  Outcome press(const std::string& id) {
+    for (const auto& w : shows().layout.widgets)
+      if (w.id == id) return sim->press({machine(screen), w.x + w.w / 2, w.y + w.h / 2});
+    return Outcome::NoSuchThing;
+  }
+  static ScreenLayout::Widget sends(const std::string& id, float y, int channel, float value) {
+    return {.id = id, .is = ScreenLayout::Widget::Is::Button, .x = 10, .y = y, .w = 100, .h = 40, .does = ScreenLayout::Widget::Does::SendReal, .channel = channel, .value = value};
+  }
+};
+
+TEST_F(Touched, ItShowsAndWorksTheFirstGateAndTurbine) {
+  const MachineState t = *sim->machine(machine(turbine));
+  EXPECT_NEAR(reads("turb-head").value, t.head, 0.02f);
+  EXPECT_NEAR(reads("pwr-made").value, t.watts / 1000, 0.02f);
+  EXPECT_GT(reads("pwr-made").value, 0.05f);
+  EXPECT_EQ(press("btn-gate-half"), Outcome::Done);
+  run(600);
+  EXPECT_EQ(sim->machine(machine(gate))->open, 0.5f);
+  EXPECT_EQ(reads("gate-open").value, 50);
+  EXPECT_EQ(press("btn-edit"), Outcome::Done) << "that is for the app";
+  EXPECT_EQ(sim->press({machine(screen), 5, 5}), Outcome::NoSuchThing);
+  EXPECT_EQ(sim->press({machine(plc), 5, 5}), Outcome::NoSuchThing);
+  // It switches off what it lives from, and then nobody can switch it on there.
+  EXPECT_EQ(press("btn-turb-toggle"), Outcome::Done);
+  run(120);
+  EXPECT_FALSE(sim->machine(machine(turbine))->on);
+  for (int i = 0; i < 4; ++i) { const auto m = *sim->machine(machine(screen)), u = *sim->machine(machine(turbine)); printf("lvl %g tw %g tl %g on %d\n", m.level, u.watts, u.level, u.on); run(60); }
+  EXPECT_EQ(press("btn-turb-toggle"), Outcome::NoPower);
+  // Another gate that is before it, and none any more.
+  EXPECT_EQ(sim->unbuild(gate), Outcome::Done);
+  run(12);
+  EXPECT_EQ(shows().layout, ScreenLayout::ready({}, turbine));
+}
+
+TEST_F(Touched, WhatIsSentReachesProgramsAndScreens) {
+  const PartRef second = put("logic.hmi", {24, 0, 12}, c).part;
+  ASSERT_EQ(sim->tie({machine(screen), machine(second)}), Outcome::Done);
+  ScreenLayout own{"Two", {sends("a", 60, 7, 3), {.id = "r", .is = ScreenLayout::Widget::Is::Readout, .reads = ScreenLayout::Widget::Reads::Signal, .path = "ch7"}}};
+  ASSERT_EQ(sim->design({machine(screen), own}), Outcome::Done);
+  EXPECT_EQ(shows().layout.widgets.back().does, ScreenLayout::Widget::Does::Edit) << "there is a way to change it again";
+  own.widgets[0].value = 4;
+  ASSERT_EQ(sim->design({machine(second), own}), Outcome::Done);
+  run(12);
+  EXPECT_EQ(reads("r").is, Reading::Is::Nothing);
+  EXPECT_EQ(sim->press({machine(second), 20, 70}), Outcome::Done);
+  run(12);
+  EXPECT_EQ(reads("r"), (Reading{4, Reading::Is::Good}));
+  EXPECT_EQ(press("a"), Outcome::Done);
+  start(plc, "VAR_EXTERNAL\n heard : REAL QUALIFIED := REMOTE('" + std::to_string(screen.construct) + ":" + std::to_string(screen.part) +
+                 ".ch7');\nEND_VAR\nPROGRAM Main\n IF VALUE_OR(heard, 0.0) > 2.5 THEN SET_GATE(" + std::to_string(gate.part) + ", 0.25); END_IF;\nEND_PROGRAM\n");
+  run(12);
+  EXPECT_EQ(reads("r").value, 3) << "the last press counts";
+  EXPECT_EQ(sim->machine(machine(gate))->set, 0.25f) << sim->program(machine(plc))->why;
+
+  // All of it is there again after a save, also who was pressed last.
+  const ScreenLayout before = shows().layout;
+  again();
+  run(12);
+  EXPECT_EQ(shows().layout, before);
+  EXPECT_EQ(reads("r"), (Reading{3, Reading::Is::Good}));
+
+  // Without power what it sent is still there, and marked.
+  ASSERT_EQ(sim->unbuild(screen), Outcome::Done);
+  run(12);
+  EXPECT_EQ(sim->screen(machine(second))->readings[1].value, 3) << "that went dark with the cable";
+}
+
+TEST_F(Touched, TheEditorsFileIsReadAndWritten) {
+  const std::string json = R"({"title":"T","widgets":[
+    {"id":"1","kind":"gauge","x":1,"y":2,"w":3,"h":4,"title":"Head","binding":{"turbineHead":{"part":{"construct":5,"part":3}}},"minValue":0,"maxValue":8,"unit":"m","color":4294901760},
+    {"id":"2","kind":"readout","x":1,"y":2,"w":3,"h":4,"title":"","binding":{"powerMadeKw":{}},"minValue":0,"maxValue":100,"unit":""},
+    {"id":"3","kind":"button","x":1,"y":2,"w":3,"h":4,"title":"","action":{"publishBool":{"channel":2,"value":true}},"minValue":0,"maxValue":100,"unit":""},
+    {"id":"4","kind":"button","x":1,"y":2,"w":3,"h":4,"title":"","action":{"stepGate":{"part":{"construct":1,"part":2},"delta":-0.1}},"minValue":0,"maxValue":100,"unit":""},
+    {"id":"5","kind":"button","x":1,"y":2,"w":3,"h":4,"title":"","action":{"openBuilder":{}},"minValue":0,"maxValue":100,"unit":""}]})";
+  const auto in = ScreenLayout::read(json);
+  ASSERT_TRUE(in);
+  using W = ScreenLayout::Widget;
+  EXPECT_EQ(in->widgets[0].shows, (PartRef{5, 3}));
+  EXPECT_EQ(in->widgets[0].reads, W::Reads::Head);
+  EXPECT_EQ(in->widgets[0].color, 0xffff0000u);
+  EXPECT_EQ(in->widgets[1].reads, W::Reads::Made);
+  EXPECT_EQ(in->widgets[2].value, 1);
+  EXPECT_EQ(in->widgets[3].value, -0.1f);
+  EXPECT_EQ(in->widgets[4].does, W::Does::Edit);
+  EXPECT_EQ(ScreenLayout::read(in->written()), in);
+  const ScreenLayout ready = ScreenLayout::ready({1, 2}, {1, 3});
+  EXPECT_EQ(ScreenLayout::read(ready.written()), ready);
+  EXPECT_FALSE(ScreenLayout::read("{"));
+  EXPECT_FALSE(ScreenLayout::read(R"({"title":"","widgets":[{"id":"1","kind":"door"}]})"));
+  ScreenLayout over = ready;
+  over.widgets.push_back({.id = "over", .is = W::Is::Button, .w = 512, .h = 384});
+  EXPECT_EQ(over.button(460, 20)->id, "btn-edit") << "nothing can hide it";
+  EXPECT_EQ(over.button(20, 270)->id, "over");
+  ScreenLayout much;
+  much.widgets.resize(ScreenLayout::kMost + 1);
+  EXPECT_FALSE(much.sound());
+  EXPECT_EQ(sim->design({machine(screen), much}), Outcome::NoSuchThing);
+}
+
+TEST_F(Touched, ByWhoIsNear) {
+  // Its middle, a little to the right of it, from the front.
+  const auto spot = screenAt(*sim, DVec3{-1.5, 0, 6} + DVec3{20.5 * 0.25 , 1.5 * 0.25 , 6}, {0, 0, -5}, 0);
+  ASSERT_TRUE(spot);
+  EXPECT_EQ(spot->machine, machine(screen));
+  EXPECT_NEAR(spot->x, 256 + 512 / 3.56 * 0.5, 0.5);
+  EXPECT_NEAR(spot->y, 192, 0.5);
+  EXPECT_FALSE(screenAt(*sim, DVec3{-1.5, 0, 6} + DVec3{20.5 * 0.25, 1.5 * 0.25, 1}, {0, 0, 5}, 0)) << "from behind";
+  EXPECT_FALSE(screenAt(*sim, DVec3{-1.5, 0, 6} + DVec3{22.5 * 0.25, 1.5 * 0.25, 6}, {0, 0, -5}, 0)) << "beside it";
+  const EntityId near = sim->join({4, 0.1, 11}), far = sim->join({4, 0.1, 30});
+  run(30);
+  EXPECT_EQ(ask(far, Press{machine(screen), 90, 280}).outcome, Outcome::TooFar);
+  EXPECT_EQ(ask(near, Press{machine(screen), 90, 280}).outcome, Outcome::Done);
+  EXPECT_EQ(sim->machine(machine(gate))->set, 1);
+  EXPECT_EQ(ask(far, Design{machine(screen), ScreenLayout{}}).outcome, Outcome::TooFar);
+  EXPECT_EQ(ask(near, Design{machine(screen), ScreenLayout{}}).outcome, Outcome::Done);
+  EXPECT_EQ(shows().layout.widgets.size(), 1u);
+  EXPECT_EQ(ask(near, Design{machine(screen)}).outcome, Outcome::Done);
+  run(6);
+  EXPECT_EQ(shows().layout.widgets.size(), 9u);
+  EXPECT_EQ(ask(near, Switch{machine(screen), false}).outcome, Outcome::NoSuchThing);
+}
+
 }  // namespace
 }  // namespace forge

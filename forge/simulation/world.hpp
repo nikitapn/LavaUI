@@ -127,6 +127,19 @@ struct Lamp {
 struct Pole {
   PoleSpec spec;
 };
+/// Under half its volts a controller is off, and so is a screen.
+constexpr float kEnough = 0.5f;
+struct Touchscreen {
+  /// Somebody made it: otherwise it is for the first gate and turbine there.
+  bool own = false;
+  ScreenLayout layout;
+  PartRef gate{}, turbine{};
+  bool changed = false;
+  std::vector<Reading> readings;
+  /// What its buttons sent last, by channel, and when, counted in presses.
+  std::map<int32_t, Signals::Value> sent;
+  uint64_t pressed = 0;
+};
 struct Transformer {
   TransformerSpec spec;
 };
@@ -307,6 +320,13 @@ struct Simulation::World {
   Outcome program(const Program& how);
   std::optional<ProgramState> program(EntityId id) const;
   void scan();
+  // screens.cpp
+  void hear(Signals& signals) const;
+  void readScreens(const Signals& signals);
+  std::optional<ScreenState> screen(EntityId id) const;
+  Outcome design(const Design& how);
+  Outcome press(const Press& how);
+  uint64_t presses = 0;
   /// What a program means by a number: construct times 100000 and the part, or
   /// a part alone, of its own construct before the others.
   entt::entity device(int32_t number, uint32_t own, bool gate) const;
@@ -327,6 +347,8 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Unbuild& how);
   Outcome act(entt::entity player, const Tie& how);
   Outcome act(entt::entity player, const Program& how);
+  Outcome act(entt::entity player, const Press& how);
+  Outcome act(entt::entity player, const Design& how);
   bool within(entt::entity player, DVec3 at, double far) const;
   void answer(const Request& request);
   void walk(entt::entity player);

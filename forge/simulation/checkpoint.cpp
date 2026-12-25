@@ -111,6 +111,12 @@ struct Saved {
         Controller::Kept program;
       };
       std::optional<Does> does{};
+      struct Screen {
+        std::optional<ScreenLayout> own{};
+        std::vector<Controller::Kept::Channel> sent{};
+        uint64_t pressed = 0;
+      };
+      std::optional<Screen> screen{};
     };
     std::vector<One> parts;
     struct Chunk {
@@ -319,6 +325,12 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       one.machine = id(part.machine), one.running = s.on, one.open = s.open, one.set = s.set;
       if (const Plumbing* p = registry.try_get<Plumbing>(part.machine)) one.head = p->spec.head, one.oneWay = p->spec.oneWay;
       if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
+      if (const Touchscreen* t = registry.try_get<Touchscreen>(part.machine)) {
+        auto& kept = one.screen.emplace();
+        if (t->own) kept.own = t->layout;
+        for (const auto& [channel, value] : t->sent) kept.sent.push_back({channel, value.real, value.number});
+        kept.pressed = t->pressed;
+      }
     }
     for (const auto& [at, chunk] : c.chunks)
       if (chunk.pieces != entt::null) to.chunks.push_back({at, id(chunk.pieces)});
@@ -427,6 +439,11 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       if (c && one.does) {
         if (!c->restore(one.does->program)) return "world.json: a program cannot be run any more";
         c->name = one.does->name, registry.get<Machine>(machine).state.on = one.running;
+      }
+      if (Touchscreen* t = machine == entt::null ? nullptr : registry.try_get<Touchscreen>(machine); t && one.screen) {
+        if (design({one.machine, one.screen->own}) != Outcome::Done) return "world.json: a touchscreen makes no sense";
+        for (const auto& s : one.screen->sent) t->sent.insert_or_assign(s.number, Signals::Value{s.real, s.value});
+        t->pressed = one.screen->pressed, presses = std::max(presses, t->pressed);
       }
     }
     made->next = std::max(made->next, c.next);

@@ -387,6 +387,21 @@ void io(A& a, Assemble& m) {
   needs(a, m.away.size() <= kMostAtOnce && m.put.size() <= kMostAtOnce);
 }
 template <class A>
+void io(A& a, ScreenLayout::Widget& w) {
+  io(a, w.id), io(a, w.is), io(a, w.x), io(a, w.y), io(a, w.w), io(a, w.h), io(a, w.title), io(a, w.reads), io(a, w.shows), io(a, w.path);
+  io(a, w.does), io(a, w.works), io(a, w.channel), io(a, w.value), io(a, w.lo), io(a, w.hi), io(a, w.unit), io(a, w.color);
+}
+template <class A>
+void io(A& a, ScreenLayout& l) { io(a, l.title), io(a, l.widgets), needs(a, l.sound()); }
+template <class A>
+void io(A& a, Reading& r) { io(a, r.value), io(a, r.is), needs(a, r.is <= Reading::Is::Nothing); }
+template <class A>
+void io(A& a, ScreenState& s) { io(a, s.layout), io(a, s.readings), needs(a, s.readings.size() <= ScreenLayout::kMost); }
+template <class A>
+void io(A& a, Press& p) { io(a, p.machine), io(a, p.x), io(a, p.y); }
+template <class A>
+void io(A& a, Design& d) { io(a, d.machine), io(a, d.layout); }
+template <class A>
 void io(A& a, Program& p) { io(a, p.machine), io(a, p.run), io(a, p.source), io(a, p.name), needs(a, p.source.size() <= kLongestProgram && (!p.name || p.name->size() <= 64)); }
 template <class A>
 void io(A& a, ProgramState& s) {

@@ -10,6 +10,7 @@
 
 #include "forge/math.hpp"
 #include "forge/parts.hpp"
+#include "forge/screen.hpp"
 
 namespace forge {
 
@@ -34,13 +35,6 @@ struct EntityId {
   friend constexpr auto operator<=>(EntityId, EntityId) = default;
 };
 
-/// A part the way scenes and the editor name it: by its construct, and by its
-/// number in there.
-struct PartRef {
-  uint32_t construct = 0;
-  uint32_t part = 0;
-  friend constexpr auto operator<=>(PartRef, PartRef) = default;
-};
 
 /// What a player holds down.
 enum Keys : uint16_t {
@@ -135,7 +129,17 @@ struct Program {
   std::optional<std::string> name{};
 };
 constexpr size_t kLongestProgram = 64 << 10;
-using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program>;
+/// Touches a screen, at a point of it.
+struct Press {
+  EntityId machine;
+  float x = 0, y = 0;
+};
+/// What a screen shows from now on, or without it what one shows by itself.
+struct Design {
+  EntityId machine;
+  std::optional<ScreenLayout> layout{};
+};
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program, Press, Design>;
 
 struct Request {
   EntityId player;
@@ -167,8 +171,10 @@ enum class Outcome : uint8_t {
   /// Only a transformer goes between two voltages.
   WrongVolts,
   CableTooLong,
+  /// It has too little of it to work.
+  NoPower,
 };
-constexpr Outcome kLastOutcome = Outcome::CableTooLong;
+constexpr Outcome kLastOutcome = Outcome::NoPower;
 
 struct Result {
   EntityId player;
@@ -288,6 +294,9 @@ struct Changes {
   std::vector<Of<PlayerState>> players;
   std::vector<Of<MachineState>> machines;
   std::vector<Of<ShipState>> ships;
+  /// Touchscreens that show something else now, and those of which only the
+  /// readings are others.
+  std::vector<EntityId> screens, readings;
   /// In the order they were made in: another one makes another ground.
   std::vector<Cut> cuts;
   /// How high the lakes stand now, packed for who was told before.
@@ -305,7 +314,7 @@ struct Changes {
   std::string waterFailure;
 
   void clear() {
-    added.clear(), removed.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
+    added.clear(), removed.clear(), screens.clear(), readings.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
     machines.clear(), ships.clear(), cuts.clear(), levels.clear(), sky = false, saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;

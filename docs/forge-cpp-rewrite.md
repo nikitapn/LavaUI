@@ -55,7 +55,11 @@ program does rather than being told all the time. [Where a part goes](../forge/i
 that somebody points at is worked out from what is shown, alike for a guest,
 the owner and the agent. [Pipes](../forge/include/forge/lay.hpp) are laid from
 one place to another round what is there, and walls in rows, all of it or none.
-Still to come is what touchscreens show. [Parts look](../forge/client/part_models.hpp)
+[Touchscreens](../forge/include/forge/screen.hpp)
+show what the world works out for them and do what their buttons say, alike for
+everybody; the app's builder changes them, and its laptop the programs
+([desk](../forge/engine/desk.hpp)). The laptop has no controller of its own, as
+it has in the Swift engine, nor can it clear what a program printed. [Parts look](../forge/client/part_models.hpp)
 as they do in the editor: shapes made by the names in parts.json, the .glb
 models, and walls of one piece of the grid as one mesh. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
@@ -150,7 +154,7 @@ One owner for each rule, so that none is written twice.
 | Grid, snapping, pipe routing, pipe networks, power, signals, sky, scene records | C++. The Swift versions go with the Swift engine. |
 | Part definitions: size, ports, hydraulics, power | [parts.json](../Sources/LavaForgeCore/Resources/parts.json), which both read: compiled into the Swift programs, a file for C++. |
 | Parts list, search, thumbnails, inventory | Swift, for the editor and the game UI. Quantities and permissions come from the world. |
-| HMI layout editing, lamp clip editing | Swift. The layout and clip formats are shared; C++ reads, hit-tests and plays them. |
+| HMI layout editing, lamp clip editing | Swift. The layout and clip formats are shared; C++ reads, hit-tests, draws and plays them. |
 
 Move a file only with its last Swift user, and leave the app without
 rules of its own about what can be built or connected.

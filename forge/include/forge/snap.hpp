@@ -44,4 +44,21 @@ struct Placing {
 /// None when it is pointed at nothing, or there is no such kind.
 std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& wish);
 
+/// The part a ray meets first, m off, as far as it is long.
+struct PartSpot {
+  PartRef part;
+  std::string kind;
+  float far = 0;
+};
+std::optional<PartSpot> partAt(const Shown& world, DVec3 from, Vec3 ray, WorldId on);
+
+/// The point of a touchscreen that a ray meets, m off. What stands before it
+/// is not looked for.
+struct ScreenSpot {
+  EntityId machine;
+  float x = 0, y = 0;
+  float far = 0;
+};
+std::optional<ScreenSpot> screenAt(const Shown& world, DVec3 from, Vec3 ray, WorldId on);
+
 }  // namespace forge

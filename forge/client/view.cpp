@@ -82,7 +82,7 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
 View::~View() {
   clear();
   unlearn();
-  compute_.reset();
+  screens_.reset(), compute_.reset();
   lf_renderer_destroy(renderer_);
 }
 
@@ -92,6 +92,7 @@ void View::clear() {
   for (const auto& [id, meshes] : merged_)
     for (const uint32_t mesh : meshes) lf_renderer_destroy_mesh(renderer_, mesh);
   sides_.clear();  // waits for what reads the old world
+  screens_->clear();
   merged_.clear(), working_.clear(), rotors_.clear(), gates_.clear();
   loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
   world_ = nullptr;
@@ -220,6 +221,7 @@ void View::forget(EntityId id) {
   }
   working_.erase(id);
   loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id);
+  screens_->forget(id);
 }
 
 void View::apply(const Changes& changes) {
@@ -237,6 +239,8 @@ void View::apply(const Changes& changes) {
     if (const auto gate = gates_.find(id); gate != gates_.end()) gate->second.open = state.open;
     if (const auto it = lamps_.find(id); it != lamps_.end()) it->second.level = state.level, it->second.lit = state.on;
   }
+  for (const EntityId id : changes.screens) screens_->changed(id);
+  for (const EntityId id : changes.readings) screens_->changed(id);
   for (const Cut& cut : changes.cuts)
     if (sides_[cut.on].ground) sides_[cut.on].ground->cut(cut);
 }
@@ -364,8 +368,8 @@ void View::build(EntityId id, const PiecesSpec& spec, WorldId on) {
 }
 
 /// What of the parts moves or shines, by how their machines are.
-void View::work(DVec3 eye, WorldId on, double now, std::vector<LFInstance>& into) {
-  constexpr double kFar = 1500, kSmall = 250;
+void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touch, std::vector<LFInstance>& into) {
+  constexpr double kFar = 1500, kSmall = 250, kRead = 40;
   using Moves = ModelPiece::Moves;
   for (const auto& [id, all] : working_)
     for (const Working& w : all) {
@@ -396,8 +400,9 @@ void View::work(DVec3 eye, WorldId on, double now, std::vector<LFInstance>& into
           if (s.level < 0.5f) shine({0.14f, 0.15f, 0.18f}, 0);
           else if (s.on) shine({0.16f, 0.94f, 0.4f}, 1);
           else shine({0.95f, 0.68f, 0.14f}, 0.85f);
-        } else if (d.moves == Moves::Screen && s.on && s.level >= 0.5f) {
-          shine({0.1f, 0.22f, 0.3f}, 0.8f);
+        } else if (d.moves == Moves::Screen) {
+          i.material = machine && far < kRead ? screens_->material(*world_, machine, s.level, touch) : 0;
+          if (!i.material && s.level >= 0.5f) shine({0.1f, 0.22f, 0.3f}, 0.8f);
         }
       }
     }
@@ -683,7 +688,8 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   for (const auto& [id, who] : people_)
     if (id != shot.self && who.now.on == on) person(who, shot.between, eye, instances);
 
-  work(eye, on, now, instances);
+  work(eye, on, now, shot.touch, instances);
+  screens_->rest();
 
   std::vector<std::pair<double, const LampLook*>> lit;
   for (const auto& [id, gate] : gates_)

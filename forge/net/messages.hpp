@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 7;
+constexpr uint32_t kVersion = 8;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -82,6 +82,7 @@ struct Added {
     std::optional<ShipState> ship{};
     /// Which part a machine is.
     PartRef part{};
+    std::optional<ScreenState> screen{};
   };
   std::vector<One> things;
 };
@@ -124,8 +125,15 @@ struct Shows {
   ProgramState program;
 };
 
+/// What a touchscreen shows, and its readings apart from it: these change
+/// ten times a second.
+struct Screens {
+  EntityId machine;
+  ScreenLayout layout;
+};
+
 using ToServer = std::variant<Hello, Ready, Ask, Look>;
-using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers, Heavens, Shows>;
+using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers, Heavens, Shows, Screens>;
 
 template <class A>
 void io(A& a, Orbit& o) {
@@ -148,6 +156,8 @@ void io(A& a, Look& m) { io(a, m.machine); }
 template <class A>
 void io(A& a, Shows& m) { io(a, m.machine), io(a, m.program); }
 template <class A>
+void io(A& a, Screens& m) { io(a, m.machine), io(a, m.layout); }
+template <class A>
 void io(A& a, Refused& m) { io(a, m.why); }
 template <class A>
 void io(A& a, Content& m) { io(a, m.name), io(a, m.bytes), io(a, m.hash); }
@@ -165,7 +175,7 @@ void io(A& a, Welcome& m) { io(a, m.tick), io(a, m.sky), io(a, m.worlds), io(a, 
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
 template <class A>
-void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship), io(a, m.part); }
+void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship), io(a, m.part), io(a, m.screen); }
 template <class A>
 void io(A& a, Added& m) { io(a, m.tick), io(a, m.things); }
 template <class A>
@@ -261,6 +271,6 @@ void io(A& a, Fresh& m) { io(a, m.sequence), io(a, m.tick), io(a, m.input), io(a
 /// Whoever and whatever is aboard a ship is told of by the place in its space.
 /// Water: a tile's name for an id, which world it is in, and its bytes. None: it is dry, or too far
 /// off to be told of any more, and not to be shown.
-enum class Kind : uint8_t { Loose, Player, Machine, Water, Ship };
+enum class Kind : uint8_t { Loose, Player, Machine, Water, Ship, Screen };
 
 }  // namespace forge::net

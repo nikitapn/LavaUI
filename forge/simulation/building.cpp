@@ -120,6 +120,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
   } else if (def.load) {
     made = lamp(land, {foot.at, def.load->volts, def.load->watts}, was.on && !def.controller, was.id);
     if (made && def.controller) registry.emplace<Controller>(directory.find(made));
+    if (made && def.screen) registry.emplace<Touchscreen>(directory.find(made));
   } else if (def.transformer) {
     const auto& t = *def.transformer;
     made = transformer(land, {foot.at, t.low, t.high, t.ohms, t.ironWatts}, was.id);

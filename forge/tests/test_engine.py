@@ -518,6 +518,44 @@ class ABuilding(unittest.TestCase):
                 self.assertEqual((program["state"], program["name"]), ("broken", "Mine"))
                 self.assertTrue(program["why"])
                 engine("unbuild", part=plc)
+                # A touchscreen, which somebody works with the mouse.
+                screen = engine("build", kind="logic.hmi", construct=town, cell=[-12, 1, 30], rot=0)["part"]
+                engine("tick", ticks=6)
+                engine("set_orbit_camera", look_from=[-2.6, 2.2, 10], target=[-2.6, 0, 9.4])
+                engine("set_walking", active=True)
+                engine("tick", ticks=30)
+                self.assertEqual(engine("mouse", hold=True)["aimed"], 0)
+                # It is lower than their eyes.
+                for _ in range(40):
+                    at = engine("mouse", dy=12)
+                    if at["aimed"] == 1:
+                        break
+                    engine("tick", ticks=1)
+                    engine.picture()
+                self.assertEqual(at["aimed"], 1, "it is before them")
+                on = engine("mouse", button=0)
+                self.assertTrue(on["cursor"])
+                engine.picture()
+                moved = engine("mouse", dx=30, dy=20)
+                self.assertEqual(moved["aimed"], 2)
+                self.assertGreater(moved["x"], on["x"])
+                self.assertGreater(moved["y"], on["y"])
+                engine("mouse", button=0)  # it has no power
+                engine("mouse", button=1)
+                engine.picture()
+                self.assertNotEqual(engine("mouse")["aimed"], 2)
+                engine("unbuild", part=screen)
+                # A gate there goes up by a click.
+                sluice = engine("build", kind="struct.gate.sluice", construct=town, cell=[-16, -4, 30])["part"]
+                engine("tick", ticks=2)
+                engine.picture()
+                self.assertEqual(engine("mouse")["aimed"], 1)
+                engine("mouse", button=0)
+                engine("tick", ticks=60)
+                self.assertGreater(next(t["open"] for t in engine("things", kind="gate")["things"] if t["part"] == sluice), 0)
+                engine("mouse", hold=False)
+                engine("set_walking", active=False)
+                engine("unbuild", part=sluice)
                 engine("act", player=me, action="unbuild", part=made["part"])
                 engine("tick", ticks=2)
                 self.assertEqual(engine("things", kind="lamp")["things"], [])

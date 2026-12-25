@@ -8,8 +8,6 @@ namespace forge {
 namespace {
 /// A program has only a whole number to name a machine with.
 constexpr uint32_t kNumbers = 100'000;
-/// Under half its volts a controller is off.
-constexpr float kEnough = 0.5f;
 }  // namespace
 
 entt::entity Simulation::World::device(int32_t number, uint32_t own, bool gate) const {
@@ -48,7 +46,7 @@ std::optional<ProgramState> Simulation::World::program(EntityId id) const {
 }
 
 void Simulation::World::scan() {
-  if (registry.storage<Controller>().empty()) return;
+  if (registry.storage<Controller>().empty() && registry.storage<Touchscreen>().empty()) return;
   Signals signals;
   struct One {
     PartRef part;
@@ -67,6 +65,8 @@ void Simulation::World::scan() {
     if (!c->published().empty()) signals.add({std::to_string(m.part.construct) + ":" + std::to_string(m.part.part), c->name}, runs, c->published());
     all.push_back({m.part, c, runs});
   }
+
+  hear(signals);
 
   struct Wired : Hardware {
     World& world;
@@ -97,6 +97,7 @@ void Simulation::World::scan() {
     one.controller->scan(hardware);
     ++work.scans;
   }
+  readScreens(signals);
 }
 
 }  // namespace forge

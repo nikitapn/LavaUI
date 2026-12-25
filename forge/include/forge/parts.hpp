@@ -16,6 +16,14 @@
 
 namespace forge {
 
+/// A part the way scenes and the editor name it: by its construct, and by its
+/// number in there.
+struct PartRef {
+  uint32_t construct = 0;
+  uint32_t part = 0;
+  friend constexpr auto operator<=>(PartRef, PartRef) = default;
+};
+
 using Cell = std::array<int, 3>;
 inline Cell operator+(const Cell& a, const Cell& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
 inline Cell operator-(const Cell& a, const Cell& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
@@ -108,7 +116,7 @@ struct PartDef {
   std::optional<Transformer> transformer;
   bool pole = false;
   /// Runs programs.
-  bool controller = false;
+  bool controller = false, screen = false;
   /// Where the wires are tied, by side: m from the origin of its model. A cable
   /// from here is no longer than `reach`.
   std::vector<std::vector<Vec3>> terminals;

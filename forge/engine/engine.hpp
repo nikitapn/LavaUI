@@ -25,6 +25,10 @@ class Display {
   /// Another world, or it was paused, or somebody walks.
   virtual void sceneChanged() = 0;
   virtual void aimed(uint8_t at) = 0;
+  /// Somebody wants to change what a touchscreen shows.
+  virtual void designing(PartRef screen) = 0;
+  /// Or a controller's program.
+  virtual void programming(PartRef controller) = 0;
   /// While one flies: m/s, metres over the ground, and whose.
   virtual void flew(float speed, float height, const std::string& world) = 0;
   /// After each frame: since the one before, and what drawing took, ms.
@@ -107,6 +111,15 @@ class Engine {
   /// The app holds the pointer: the middle of the picture aims.
   void setAiming(bool aiming);
   void button(uint8_t which, bool pressed);
+  /// What the middle is on, as the app is told (WalkAim in the idl), and where
+  /// on a touchscreen.
+  uint8_t aimedAt() const { return aimedAt_; }
+  const ScreenView::Touch& touch() const { return touch_; }
+  /// Has a controller run what is given, or what it has, or stop.
+  void program(PartRef controller, bool run, std::string source);
+  /// What a touchscreen shows from now on: by who walks, or else by who has
+  /// the world.
+  void design(PartRef screen, std::optional<ScreenLayout> layout);
   void orbit(float dx, float dy);
   void look(float dx, float dy);
   void pan(float dx, float dy);
@@ -162,6 +175,9 @@ class Engine {
   void followHelm(const PlayerState& state, float between);
   EntityId helmAhead(const PlayerState& state);
   void aim();
+  void use(PartRef part, const std::string& kind);
+  void moveCursor(float dx, float dy);
+  void leaveScreen();
   Vec3 upAt(DVec3 at, WorldId on) const;
   void carryCamera();
   std::optional<uint32_t> freeSlot() const;
@@ -209,6 +225,13 @@ class Engine {
   bool aiming_ = false;
   uint8_t aimedAt_ = 0;
   EntityId aimedThing_;
+  /// It is a controller, whose program is for the app to show.
+  bool aimedProgram_ = false;
+  /// The touchscreen that is before them, or that they work: then the mouse
+  /// moves a cursor there, and the keys nobody.
+  ScreenView::Touch touch_;
+  float touchFar_ = 0;
+  double pressed_ = 0;
   float distance_ = 4, room_ = 4;
   /// At the helm: from how far behind the ship one looks, or out of its window
   /// from nearer than 4 m, and which way aside.

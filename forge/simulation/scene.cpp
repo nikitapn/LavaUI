@@ -269,10 +269,14 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       }
       if (p.id == 0 || p.id > 0xffff || made->parts.contains(p.id)) return "the construct \"" + c.name + "\" has two parts of one number";
       const scenefile::PartState state = p.state.value_or(scenefile::PartState{});
-      if (state.hmiLayout) left("touchscreens");
       stand(*made, {p.id, p.partId, p.cell, uint8_t(p.rot), state.material.value_or(0)}, *def,
             {{}, state.enabled.value_or(true), state.openFraction, state.openFraction, state.headMeters, state.checkValve});
-      if (const entt::entity e = made->parts.at(p.id).machine; e != entt::null && registry.all_of<Controller>(e)) {
+      const entt::entity e = made->parts.at(p.id).machine;
+      if (state.hmiLayout && e != entt::null && registry.all_of<Touchscreen>(e)) {
+        if (auto layout = ScreenLayout::read(state.hmiLayout->str)) design({id(e), std::move(*layout)});
+        else left("touchscreens that make no sense");
+      }
+      if (e != entt::null && registry.all_of<Controller>(e)) {
         Controller& c = registry.get<Controller>(e);
         c.name = state.controllerName.value_or("");
         if (state.program) c.restore({.source = *state.program, .running = state.programRunning.value_or(false)});

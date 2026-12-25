@@ -125,7 +125,7 @@ void Host::meet(Observer& o) {
     }
     gone.ids.push_back(id);
     o.since.erase(id);
-    for (const Kind kind : {Kind::Loose, Kind::Player, Kind::Machine, Kind::Ship}) o.owed.erase({kind, id});
+    for (const Kind kind : {Kind::Loose, Kind::Player, Kind::Machine, Kind::Ship, Kind::Screen}) o.owed.erase({kind, id});
   }
   if (!gone.ids.empty()) say(o, written(ToClient(std::move(gone))));
   std::ranges::sort(came);
@@ -223,7 +223,7 @@ void Host::enter(Observer& o) {
 }
 
 Added::One Host::described(EntityId id) const {
-  Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), looseOf(id), playerOf(id), world_.machine(id), world_.ship(id), world_.partOf(id)};
+  Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), looseOf(id), playerOf(id), world_.machine(id), world_.ship(id), world_.partOf(id), world_.screen(id)};
   return one;
 }
 
@@ -485,6 +485,10 @@ void Host::after(const Changes& changes) {
     if (const auto [it, fresh] = seen_.try_emplace(id, state); fresh || it->second != state) it->second = state, changed(Kind::Player, id);
   }
   for (const auto& of : changes.machines) changed(Kind::Machine, of.id);
+  for (const EntityId id : changes.readings) changed(Kind::Screen, id);
+  for (const EntityId id : changes.screens)
+    for (Nearby::Watcher* w : nearby_.watching(id))
+      if (const auto screen = world_.screen(id); screen && static_cast<Observer*>(w)->since.contains(id)) say(static_cast<Observer&>(*w), written(ToClient(Screens{id, screen->layout})));
   for (auto& each : observers_) {
     Observer& o = *each;
     if (!o.greeted) continue;
@@ -521,6 +525,10 @@ bool Host::write(Writer& w, const Observer& o, const Key& key) const {
     case Kind::Player: return put(playerOf(id));
     case Kind::Ship: return put(world_.ship(id));
     case Kind::Machine: return put(world_.machine(id));
+    case Kind::Screen: {
+      const auto screen = world_.screen(id);
+      return put(screen ? std::optional(screen->readings) : std::nullopt);
+    }
     case Kind::Water: break;
   }
   return false;

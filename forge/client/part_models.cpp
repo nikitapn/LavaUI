@@ -1,5 +1,7 @@
 #include "part_models.hpp"
 
+#include "forge/screen.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -120,10 +122,6 @@ Vec3 low(const Cell& c) { return {float(c[0]) - 0.5f, float(c[1]) - 0.5f, float(
 Vec3 high(const Cell& c) { return {float(c[0]) + 0.5f, float(c[1]) + 0.5f, float(c[2]) + 0.5f}; }
 
 void straight(Builder& b, int cells) { b.pipe({0, 0, -0.5f}, {0, 0, float(cells) - 0.5f}); }
-/// The screen of a touch panel, in cells.
-constexpr struct {
-  float l = -0.28f, r = 3.28f, lo = -0.28f, hi = 2.28f;
-} kScreen;
 
 /// By the names that parts.json has for them.
 const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::less<>>& shapes() {
@@ -182,7 +180,8 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
       {"logic.plc.led", [](Builder& b, const PartDef&) { b.box({-0.26f, 1.14f, 0.48f}, {1.26f, 1.26f, 0.54f}); }},
       {"logic.hmi",
        [](Builder& b, const PartDef&) {
-         const auto [l, r, lo, hi] = kScreen;
+         constexpr ScreenGlass g;
+         const float l = g.left, r = g.right, lo = g.low, hi = g.high;
          b.box({-0.46f, -0.46f, -0.42f}, {3.46f, 2.46f, 0.42f});
          // A rim round the screen.
          b.box({-0.46f, hi, 0.42f}, {3.46f, 2.46f, 0.48f}), b.box({-0.46f, -0.46f, 0.42f}, {3.46f, lo, 0.48f});
@@ -191,9 +190,9 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
        }},
       {"logic.hmi.screen",
        [](Builder& b, const PartDef&) {
-         const auto [l, r, lo, hi] = kScreen;
-         b.vertex({l, lo, 0.46f}, {0, 0, 1}, 0, 1), b.vertex({r, lo, 0.46f}, {0, 0, 1}, 1, 1);
-         b.vertex({r, hi, 0.46f}, {0, 0, 1}, 1, 0), b.vertex({l, hi, 0.46f}, {0, 0, 1}, 0, 0);
+         const auto [l, r, lo, hi, glass] = ScreenGlass{};
+         b.vertex({l, lo, glass}, {0, 0, 1}, 0, 1), b.vertex({r, lo, glass}, {0, 0, 1}, 1, 1);
+         b.vertex({r, hi, glass}, {0, 0, 1}, 1, 0), b.vertex({l, hi, glass}, {0, 0, 1}, 0, 0);
          b.m.indices = {0, 1, 2, 0, 2, 3};
        }},
       {"prop.gauge", [](Builder& b, const PartDef&) { b.tube({0, -0.5f, 0}, {0, -0.05f, 0}, 0.1f, {}, 10), b.tube({0, 0.14f, -0.12f}, {0, 0.14f, 0.12f}, 0.34f); }},

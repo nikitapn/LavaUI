@@ -1,5 +1,7 @@
 #include "editor.hpp"
 
+#include "desk.hpp"
+
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -144,6 +146,12 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void aimed(uint8_t at) override {
     outbox->send("WalkAim", [at](idl::ForgeViewport& to) { to.WalkAim(at); });
+  }
+  void designing(PartRef screen) override {
+    outbox->send("OpenHmi", [id = std::to_string(screen.construct) + ":" + std::to_string(screen.part)](idl::ForgeViewport& to) { to.OpenHmi(id); });
+  }
+  void programming(PartRef controller) override {
+    outbox->send("OpenPlc", [id = std::to_string(controller.construct) + ":" + std::to_string(controller.part)](idl::ForgeViewport& to) { to.OpenPlc(id); });
   }
   void flew(float speed, float height, const std::string& world) override {
     outbox->send("ShipStatus", [=](idl::ForgeViewport& to) { to.ShipStatus(speed, height, world); });
@@ -337,8 +345,12 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetRayTracing(nprpc::flat::Boolean enabled) override {
     if (yes(enabled) != rayTracing) later("Switching ray tracing while it runs");
   }
-  std::string PlcAction(nprpc::flat::Span<char>, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { return "{}"; }
-  std::string HmiAction(nprpc::flat::Span<char>, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { return "{}"; }
+  std::string PlcAction(nprpc::flat::Span<char> action, nprpc::flat::Span<char> controller, nprpc::flat::Span<char> source) override {
+    return controllerDesk(engine, str(action), str(controller), str(source));
+  }
+  std::string HmiAction(nprpc::flat::Span<char> action, nprpc::flat::Span<char> panel, nprpc::flat::Span<char> layout) override {
+    return screenDesk(engine, str(action), str(panel), str(layout));
+  }
 };
 
 // MARK: Coming and going

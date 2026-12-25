@@ -30,6 +30,10 @@ struct AgentAsk {
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
+  std::optional<std::string> widget;
+  std::optional<float> x, y, dx, dy;
+  std::optional<bool> hold;
+  std::optional<uint32_t> button;
   std::optional<std::vector<int>> cell, to_cell;
   std::optional<uint32_t> construct, rot, material, port;
   std::optional<int> step;
@@ -50,6 +54,11 @@ struct AgentPlayer {
   std::string holding, standing, aboard;
   bool helm = false;
   std::optional<double> water_over_feet;
+};
+struct AgentReading {
+  std::string widget;
+  float value = 0;
+  std::string is;
 };
 struct AgentPiece {
   std::string part, kind;
@@ -111,6 +120,11 @@ struct AgentReply {
   std::optional<std::vector<std::string>> kinds, console;
   /// What was put up at once.
   std::optional<std::vector<AgentPiece>> pieces;
+  std::optional<std::vector<AgentReading>> readings;
+  /// What the middle of the picture is on, and where on a touchscreen.
+  std::optional<uint32_t> aimed;
+  std::optional<float> x, y;
+  std::optional<bool> cursor;
   /// Where a part would go.
   std::optional<std::string> by;
   std::optional<std::array<int, 3>> cell;
@@ -182,6 +196,7 @@ const char* said(Outcome o) {
     case Outcome::InTheWay: return "somebody stands there";
     case Outcome::WrongVolts: return "that needs a transformer between";
     case Outcome::CableTooLong: return "too long for a cable";
+    case Outcome::NoPower: return "no power";
   }
   return "";
 }
@@ -366,6 +381,21 @@ void Agent::handle(const std::string& line, Answer answer) {
     return id;
   };
   const auto programming = [&]() -> Program { return {controller(), ask.on.value_or(true), ask.source.value_or(""), ask.name}; };
+  // By a point of it, or by the name of a button there.
+  const auto pressing = [&]() -> Press {
+    const EntityId id = controller();
+    if (!ask.widget) return {id, need(ask.x, "x"), need(ask.y, "y")};
+    if (const auto screen = shown().screen(id))
+      for (const auto& w : screen->layout.widgets)
+        if (w.id == *ask.widget) return {id, w.x + w.w / 2, w.y + w.h / 2};
+    throw std::runtime_error("there is no \"" + *ask.widget + "\" on it");
+  };
+  const auto designing = [&]() -> Design {
+    if (!ask.source || ask.source->empty()) return {controller()};
+    auto layout = ScreenLayout::read(*ask.source);
+    if (!layout) throw std::runtime_error("that is no layout of a touchscreen");
+    return {controller(), std::move(layout)};
+  };
   const auto later = [answer](const std::string& error) {
     AgentReply out;
     out.ok = error.empty();
@@ -489,7 +519,9 @@ void Agent::handle(const std::string& line, Answer answer) {
                             : what == "pipe" ? Action(laying())
                             : what == "row" ? Action(standing())
                             : what == "program" ? Action(programming())
-                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild, tie, pipe, row or program");
+                            : what == "press" ? Action(pressing())
+                            : what == "design" ? Action(designing())
+                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild, tie, pipe, row, program, press or design");
       engine_.ask(idOf(need(ask.player, "player")), action, [answer](const Result& r) {
         AgentReply out;
         out.ok = r.outcome == Outcome::Done, out.outcome = said(r.outcome), out.tick = r.tick;
@@ -533,6 +565,20 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (!p) throw std::runtime_error(engine_.remote() ? "nothing is known of it yet" : "that is no controller");
       constexpr std::array<const char*, 5> kIs{"empty", "stopped", "compiling", "running", "broken"};
       reply.state = kIs[size_t(p->is)], reply.source = p->source, reply.why = p->why, reply.console = p->console, reply.scans = p->scans, reply.name = p->name;
+    } else if (cmd == "press") {
+      if (const Outcome o = world().press(pressing()); o != Outcome::Done) throw std::runtime_error(said(o));
+    } else if (cmd == "design") {
+      if (const Outcome o = world().design(designing()); o != Outcome::Done) throw std::runtime_error(said(o));
+    } else if (cmd == "get_screen") {
+      const auto screen = shown().screen(controller());
+      if (!screen) throw std::runtime_error("that is no touchscreen");
+      reply.source = screen->layout.written(), reply.readings.emplace();
+      const auto& widgets = screen->layout.widgets;
+      for (size_t i = 0; i < widgets.size() && i < screen->readings.size(); ++i)
+        if (widgets[i].reads != ScreenLayout::Widget::Reads::Nothing) {
+          const Reading& r = screen->readings[i];
+          reply.readings->push_back({widgets[i].id, r.value, r.is == Reading::Is::Good ? "good" : r.is == Reading::Is::Offline ? "offline" : "none"});
+        }
     } else if (cmd == "parts") {
       reply.kinds.emplace();
       if (const auto& all = shown().parts())
@@ -549,6 +595,14 @@ void Agent::handle(const std::string& line, Answer answer) {
     } else if (cmd == "set_walking") {
       engine_.setWalking(need(ask.active, "active"));
       reply.player = name(engine_.me());
+    } else if (cmd == "mouse") {
+      // Of who walks here, as it is while the app holds the pointer.
+      if (!engine_.walking()) throw std::runtime_error("nobody walks here");
+      if (ask.hold) engine_.setAiming(*ask.hold);
+      if (ask.dx || ask.dy) engine_.look(ask.dx.value_or(0), ask.dy.value_or(0));
+      if (ask.button) engine_.button(uint8_t(*ask.button), true), engine_.button(uint8_t(*ask.button), false);
+      reply.aimed = engine_.aimedAt();
+      if (const auto& t = engine_.touch(); t.screen) reply.thing = name(t.screen), reply.x = t.x, reply.y = t.y, reply.cursor = t.cursor;
     } else if (cmd == "set_orbit_camera") {
       Camera& c = engine_.camera();
       engine_.follow({}, 0);
