@@ -97,11 +97,11 @@ the old single factor put back, the test fails.
 
 ### The rebuild can use an older measurement than the drift check
 
-[`stepFloods`](../Sources/LavaForgeEngine/Engine.swift) reads a
+`stepFloods` reads a
 `Flood` value from the dictionary and updates its local arrays after a
-successful poll. [`tradeWithLakes`](../Sources/LavaForgeEngine/Engine.swift)
+successful poll. `tradeWithLakes`
 can trigger a rebuild before that value is written back. The drift check
-sees the new arrays, while [`requestWaterMap`](../Sources/LavaForgeEngine/Engine.swift)
+sees the new arrays, while `requestWaterMap`
 reads the previous arrays from `floods[id]`. This finding follows from the
 call order and still needs an engine-level regression test.
 
@@ -167,7 +167,7 @@ unmeasured.
 
 ### Check the cooldown before calculating drift
 
-[`tradeWithLakes`](../Sources/LavaForgeEngine/Engine.swift) runs even
+`tradeWithLakes` runs even
 for sleeping floods. It checks the two-second cooldown after calculating
 drift. Keep applying queued trades as soon as the water snapshot is safe
 to mutate, then check whether a solve is eligible before calculating drift.
@@ -498,8 +498,8 @@ measurable and was dropped.
 | [Held input](../Sources/CLavaForgeCMS/lava_forge_cms.cpp) | Reserve `held_count` before copying. A pair of read-only spans can remove the copy if the caller retains both arrays throughout the call. |
 | [Column lookup](../Sources/CLavaForgeCMS/lava_forge_cms.cpp) | Reserve the total column count before indexing. Compare lazy construction with building the index on the solve worker while ownership is available. |
 | [Measurement scratch](../Sources/CLavaForgeCMS/voxel/cms/layered_flow.cpp) | Reuse tile IDs, download IDs, aggregation storage and output capacity within the owning worker. |
-| [Queued trades](../Sources/LavaForgeEngine/Engine.swift) | Test `removeAll(keepingCapacity: true)`. Profile Swift copy-on-write because the dictionary also retains the original `Flood` value. |
-| [Held snapshots](../Sources/LavaForgeEngine/Engine.swift) | If copying is significant, share an immutable reference-counted snapshot across Swift and C++. The borrowed C pointers expire at the next step. |
+| Queued trades | Test `removeAll(keepingCapacity: true)`. Profile Swift copy-on-write because the dictionary also retains the original `Flood` value. |
+| Held snapshots | If copying is significant, share an immutable reference-counted snapshot across Swift and C++. The borrowed C pointers expire at the next step. |
 
 ## Verification plan
 

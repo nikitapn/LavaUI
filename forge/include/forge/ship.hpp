@@ -1,5 +1,5 @@
 #pragma once
-// The small ship as it is to touch and to be in (ShipModel.swift): a cabin open
+// The small ship as it is to touch and to be in: a cabin open
 // at the back over a ramp, a helm behind a window, an engine on each side. Its
 // nose is towards -Z and up is +Y; the origin is in the middle of the cabin.
 #include <array>

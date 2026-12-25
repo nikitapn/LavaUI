@@ -108,7 +108,7 @@ Build the engine, then start the editor in a compositor session with the
 experimental solver enabled.
 
 ```sh
-./build-debug.sh --product LavaForgeEngine
+ninja -C build-forge forge/LavaForgeEngine
 LAVA_FORGE_SURFACE_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
 ```
 
@@ -263,7 +263,7 @@ the volumetric solver. Pour above a cliff or a pit to make a waterfall.
 Poured water counts as a source in the balance.
 
 ```sh
-./build-debug.sh --product LavaForgeEngine
+ninja -C build-forge forge/LavaForgeEngine
 LAVA_FORGE_VOLUME_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
 ```
 

@@ -58,7 +58,7 @@ install without a development checkout or compositor.
 | [BuildCatalogOverlay](../Sources/LavaForgeApp/BuildCatalogOverlay.swift) | Reuse search, keyboard navigation, scroll position and selection. Supply catalog entries and thumbnails by stable asset ID. |
 | [LaptopOverlay](../Sources/LavaForgeApp/LaptopOverlay.swift) | Preserve unsaved source, focus and selection while telemetry changes. Separate source editing from permission to deploy to a PLC. |
 | [HMIBuilderOverlay](../Sources/LavaForgeApp/HMIBuilderOverlay.swift) | Reuse layout editing. Send a versioned proposal for an authorised panel. |
-| [HMIController](../Sources/LavaForgeEngine/HMIController.swift) | Split the current combination of drawing, hit testing and machine actions. Keep drawing and hover local. Move action resolution and published signals into the simulation. |
+| HMIController | Split the current combination of drawing, hit testing and machine actions. Keep drawing and hover local. Move action resolution and published signals into the simulation. |
 
 Inventory, crafting, chat and settings can use the same surface. Keep
 search strings, drafts, tab selection and scroll offsets in Swift. Store
@@ -220,7 +220,7 @@ needed on the server.
 | 5. Packaging | Launch the game and editor separately. Check for duplicate overlays. Run the dedicated server without Swift or UI assets. |
 
 Extend [EmbeddedWindowTests](../Tests/LavaUITests/EmbeddedWindowTests.swift)
-for focus and input, and [CanvasBridgeTests](../Tests/LavaForgeRenderTests/CanvasBridgeTests.swift)
+for focus and input, and CanvasBridgeTests
 for replay and device lifetime. Verify actual GPU execution on a machine
 with a render node. The existing bridge test can return early without one.
 In release builds compare UI disabled, idle HUD, scrolling catalog and

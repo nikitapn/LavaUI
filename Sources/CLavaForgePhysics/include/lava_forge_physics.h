@@ -2,7 +2,7 @@
 // LavaForge's physics: Box3D (third-party/box3d) behind what the engine uses
 // of it. World positions are doubles, so a planet's surface ten kilometres
 // from the origin is as smooth as the origin; everything inside a mesh is
-// float and near its own origin. No Box3D header reaches Swift, as its
+// float and near its own origin. No Box3D header is included elsewhere, as its
 // structs change size with BOX3D_DOUBLE_PRECISION.
 #include <stdint.h>
 
@@ -140,22 +140,6 @@ typedef struct LFWalkerInput {
 #define LF_WALKER_FLOAT 1.4f
 
 void lf_walker_step(LFPhysics *physics, LFWalker *walker, const LFWalkerInput *input, float seconds);
-
-/// Boxes that stay where they are, and which of them are near something. In
-/// float: they should be made a little larger than what is in them.
-typedef struct LFBoxTree LFBoxTree;
-
-LFBoxTree *lf_box_tree_create(void);
-void lf_box_tree_destroy(LFBoxTree *tree);
-/// `tag` is what the searches give back. Returns the box's id.
-int32_t lf_box_tree_add(LFBoxTree *tree, const float lo[3], const float hi[3], uint64_t tag);
-void lf_box_tree_remove(LFBoxTree *tree, int32_t box);
-/// The tags of the boxes that touch one. Returns how many there are; no more
-/// than `capacity` of them are written.
-uint32_t lf_box_tree_touching(const LFBoxTree *tree, const float lo[3], const float hi[3], uint64_t *tags, uint32_t capacity);
-/// The same for a cube, `radius` to each side, moved from `from` by `way`.
-uint32_t lf_box_tree_along(const LFBoxTree *tree, const float from[3], const float way[3], float radius,
-                           uint64_t *tags, uint32_t capacity);
 
 #ifdef __cplusplus
 }

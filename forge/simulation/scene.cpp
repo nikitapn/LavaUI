@@ -10,7 +10,7 @@
 
 namespace forge {
 
-/// The file, as far as it is read (Sources/LavaForgeCore/SceneFile.swift).
+/// The file, as far as it is read.
 namespace scenefile {
 struct Spring {
   double x = 0, y = 0, z = 0;
@@ -133,7 +133,7 @@ struct Scene {
 
 namespace {
 
-/// What the terrain library makes of its own (VoxelConfig, Scene.swift).
+/// What the terrain library makes of its own.
 constexpr uint32_t kPlanetSeed = 9, kMoonSeed = 10;
 
 /// Counted by what they are, so that a town of pipes is one line.

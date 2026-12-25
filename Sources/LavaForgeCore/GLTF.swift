@@ -1,12 +1,8 @@
 import Foundation
 
-/// A glTF 2.0 model, read into what LavaForge draws: meshes and a node tree.
-///
-/// Static geometry only, which is all the engine has yet: positions, normals,
-/// the first texture coordinates, indices, and each material's base colour
-/// factor. Textures, skins, morph targets, animations, cameras and lights are
-/// skipped, and so is any primitive that is not a triangle list — each with a
-/// line in `skipped`, so an import that lost something says what.
+/// A glTF 2.0 model, read into what the parts' little pictures need: triangles,
+/// each material's plain colour, and the node tree. The engine reads models for
+/// itself (`forge/simulation/glb.cpp`), with all that this leaves out.
 ///
 /// Both forms: `.glb`, one file, and `.gltf`, JSON with its buffers beside it
 /// or inline as `data:` URIs.
@@ -25,18 +21,6 @@ public struct GLTFModel: Sendable {
         /// PBR metallic (0…1) and perceptual roughness (0.04…1).
         public var metallic: Float = 0
         public var roughness: Float = 0.45
-        /// From `KHR_materials_transmission` (any transmission makes it
-        /// glass), `KHR_materials_ior` and `KHR_materials_volume`'s
-        /// thickness.
-        public var glass: Glass?
-        /// From `KHR_materials_unlit`.
-        public var isUnlit: Bool = false
-        /// Indices into `GLTFModel.images` (nil = none).
-        public var albedoTexture: Int? = nil
-        public var normalTexture: Int? = nil
-        public var normalScale: Float = 1.0
-        public var metallicRoughnessTexture: Int? = nil
-        public var emissiveTexture: Int? = nil
     }
 
     public struct Node: Sendable {
@@ -46,31 +30,16 @@ public struct GLTFModel: Sendable {
         public var transform: Transform
         /// An index into `meshes`; nil for a node that only holds others.
         public var mesh: Int?
-        /// `extras.script` and `extras.parameters`, which an exporter writes
-        /// from an object's custom properties (Blender does).
-        public var script: ScriptBinding?
-        /// `extras.volume`: this node is a `MetaballVolume` and its children
-        /// are the blobs. LavaForge's own, so its colour is sRGB as written.
-        public var volume: MetaballVolume?
-        public var color: Vec4?
-        public var emissive: Float = 0
-        /// From glTF `cameras`.
-        public var camera: CameraConfig? = nil
-        /// From `KHR_lights_punctual`.
-        public var light: LightConfig? = nil
     }
 
     public var meshes: [Mesh] = []
     /// Parents before their children.
     public var nodes: [Node] = []
-    /// Encoded image bytes (PNG, JPEG, etc.) indexed by glTF image index.
-    public var images: [Data] = []
     public var skipped: [String] = []
 
-    public init(meshes: [Mesh], nodes: [Node], images: [Data] = [], skipped: [String] = []) {
+    public init(meshes: [Mesh], nodes: [Node], skipped: [String] = []) {
         self.meshes = meshes
         self.nodes = nodes
-        self.images = images
         self.skipped = skipped
     }
 
@@ -155,62 +124,10 @@ public struct GLTFModel: Sendable {
             var name: String?
             var children: [Int]?
             var mesh: Int?
-            var camera: Int?
             var translation: [Float]?
             var rotation: [Float]?
             var scale: [Float]?
             var matrix: [Float]?
-            var extras: Extras?
-            var extensions: NodeExtensions?
-            struct NodeExtensions: Decodable {
-                var KHR_lights_punctual: LightRef?
-                struct LightRef: Decodable { var light: Int }
-            }
-        }
-        struct Camera: Decodable {
-            var name: String?
-            var type: String
-            var perspective: Perspective?
-            struct Perspective: Decodable {
-                var aspectRatio: Float?
-                var yfov: Float
-                var znear: Float
-                var zfar: Float?
-            }
-        }
-        struct DocExtensions: Decodable {
-            var KHR_lights_punctual: LightsPunctual?
-            struct LightsPunctual: Decodable {
-                var lights: [PunctualLight]
-            }
-            struct PunctualLight: Decodable {
-                var name: String?
-                var type: String
-                var color: [Float]?
-                var intensity: Float?
-                var range: Float?
-                var spot: Spot?
-                struct Spot: Decodable {
-                    var innerConeAngle: Float?
-                    var outerConeAngle: Float?
-                }
-            }
-        }
-        struct Extras: Decodable {
-            var script: String?
-            var parameters: String?
-            var volume: Volume?
-        }
-        /// `{"box": [x0, y0, z0, x1, y1, z1], "resolution": [x, y, z],
-        ///   "threshold": 0.25, "color": [r, g, b, a], "emissive": 0.5,
-        ///   "model": "fluid" or "lamp" (`VolumeModel`; fluid if absent)}`
-        struct Volume: Decodable {
-            var box: [Float]
-            var resolution: [Int32]
-            var threshold: Float?
-            var color: [Float]?
-            var emissive: Float?
-            var model: String?
         }
         struct Mesh: Decodable {
             var name: String?
@@ -239,47 +156,14 @@ public struct GLTFModel: Sendable {
             var byteStride: Int?
         }
         struct Buffer: Decodable { var uri: String? }
-        struct Image: Decodable {
-            var uri: String?
-            var mimeType: String?
-            var bufferView: Int?
-        }
-        struct Texture: Decodable {
-            var sampler: Int?
-            var source: Int?
-        }
-        struct TextureInfo: Decodable {
-            var index: Int
-            var texCoord: Int?
-        }
-        struct NormalTextureInfo: Decodable {
-            var index: Int
-            var texCoord: Int?
-            var scale: Float?
-        }
         struct Material: Decodable {
             var name: String?
             var pbrMetallicRoughness: PBR?
-            var normalTexture: NormalTextureInfo?
-            var emissiveTexture: TextureInfo?
             var emissiveFactor: [Float]?
-            var extensions: Extensions?
             struct PBR: Decodable {
                 var baseColorFactor: [Float]?
-                var baseColorTexture: TextureInfo?
                 var metallicFactor: Float?
                 var roughnessFactor: Float?
-                var metallicRoughnessTexture: TextureInfo?
-            }
-            struct Extensions: Decodable {
-                var KHR_materials_transmission: Transmission?
-                var KHR_materials_ior: IOR?
-                var KHR_materials_volume: Volume?
-                var KHR_materials_unlit: Unlit?
-                struct Transmission: Decodable { var transmissionFactor: Float? }
-                struct IOR: Decodable { var ior: Float? }
-                struct Volume: Decodable { var thicknessFactor: Float? }
-                struct Unlit: Decodable {}
             }
         }
 
@@ -288,14 +172,10 @@ public struct GLTFModel: Sendable {
         var scenes: [Scene]?
         var nodes: [Node]?
         var meshes: [Mesh]?
-        var cameras: [Camera]?
         var accessors: [Accessor]?
         var bufferViews: [BufferView]?
         var buffers: [Buffer]?
-        var images: [Image]?
-        var textures: [Texture]?
         var materials: [Material]?
-        var extensions: DocExtensions?
     }
 
     // MARK: - Reading
@@ -315,7 +195,6 @@ public struct GLTFModel: Sendable {
         }
 
         mutating func read() throws -> GLTFModel {
-            loadImages()
             let nodes = document.nodes ?? []
             let roots: [Int]
             if let scenes = document.scenes, !scenes.isEmpty {
@@ -339,46 +218,17 @@ public struct GLTFModel: Sendable {
             guard visited.insert(index).inserted else { throw GLTFError("node \(index) is reached twice") }
             let node = nodes[index]
             let name = node.name ?? "Node \(index)"
-            let script = node.extras?.script.map { ScriptBinding($0, node.extras?.parameters ?? "") }
 
             var meshIndices: [Int] = []
             if let mesh = node.mesh { meshIndices = try meshes(of: mesh) }
-            var volume: MetaballVolume?
-            var volumeColor: Vec4?
-            var volumeEmissive: Float = 0
-            if let v = node.extras?.volume {
-                guard v.box.count == 6, v.resolution.count == 3,
-                      v.resolution.allSatisfy({ (2...256).contains($0) }),
-                      v.box[0] < v.box[3], v.box[1] < v.box[4], v.box[2] < v.box[5]
-                else { throw GLTFError("\(name): extras.volume needs a box of 6 and a resolution of 3 (2…256)") }
-                guard let model = VolumeModel(rawValue: v.model ?? "fluid") else {
-                    throw GLTFError("\(name): extras.volume.model is \"fluid\" or \"lamp\"")
-                }
-                volume = MetaballVolume(
-                    box: Box(min: Vec3(v.box[0], v.box[1], v.box[2]), max: Vec3(v.box[3], v.box[4], v.box[5])),
-                    resolution: SIMD3(v.resolution[0], v.resolution[1], v.resolution[2]),
-                    threshold: v.threshold ?? 0.25, model: model
-                )
-                if let c = v.color, c.count == 4 { volumeColor = Vec4(c[0], c[1], c[2], c[3]) }
-                volumeEmissive = v.emissive ?? 0
-            }
             let me = model.nodes.count
-            let camConfig = node.camera.flatMap { cameraConfig(of: $0) }
-            let lightConfig = node.extensions?.KHR_lights_punctual.flatMap { punctualLight(of: $0.light) }
-            model.nodes.append(Node(
-                name: name, parent: parent, transform: transform(of: node),
-                mesh: meshIndices.count == 1 ? meshIndices[0] : nil, script: script,
-                volume: volume, color: volumeColor, emissive: volumeEmissive,
-                camera: camConfig, light: lightConfig
-            ))
+            model.nodes.append(Node(name: name, parent: parent, transform: transform(of: node),
+                                    mesh: meshIndices.count == 1 ? meshIndices[0] : nil))
             // A mesh of several primitives — several materials — is a child
             // node per primitive, since a node draws one mesh in one colour.
             if meshIndices.count > 1 {
                 for primitive in meshIndices {
-                    model.nodes.append(Node(
-                        name: model.meshes[primitive].name, parent: me, transform: Transform(),
-                        mesh: primitive, script: nil, volume: nil, color: nil
-                    ))
+                    model.nodes.append(Node(name: model.meshes[primitive].name, parent: me, transform: Transform(), mesh: primitive))
                 }
             }
             for child in node.children ?? [] { try visit(child, parent: me, visited: &visited) }
@@ -431,37 +281,18 @@ public struct GLTFModel: Sendable {
                 }
                 let material = primitive.material.flatMap { document.materials?[safe: $0] }
                 let emissive = material?.emissiveFactor?.max() ?? 0
-                var glass: Glass?
-                if let ext = material?.extensions, (ext.KHR_materials_transmission?.transmissionFactor ?? 0) > 0 {
-                    glass = Glass(
-                        ior: ext.KHR_materials_ior?.ior ?? 1.5,
-                        thickness: ext.KHR_materials_volume?.thicknessFactor ?? 0.5
-                    )
-                }
                 let pbr = material?.pbrMetallicRoughness
-                let albedoTex = imageIndex(of: pbr?.baseColorTexture?.index)
-                let normalTex = imageIndex(of: material?.normalTexture?.index)
-                let normalScale = min(max(material?.normalTexture?.scale ?? 1.0, 0), 1)
-                let mrTex = imageIndex(of: pbr?.metallicRoughnessTexture?.index)
-                let emissiveTex = imageIndex(of: material?.emissiveTexture?.index)
                 // A material that omits metallicFactor means 1.0, per glTF 2.0, and
                 // Blender omits it for full metal. A primitive with no material
-                // stays non-metal. Roughness departs from the spec's 1.0 unless a
-                // metallicRoughnessTexture is bound, whose values it would scale.
+                // stays non-metal. Roughness departs from the spec's 1.0.
                 let defaultMetallic: Float = material != nil ? 1.0 : 0.0
-                let defaultRoughness: Float = mrTex != nil ? 1.0 : 0.45
                 let metallic = min(max(pbr?.metallicFactor ?? defaultMetallic, 0), 1)
-                let roughness = min(max(pbr?.roughnessFactor ?? defaultRoughness, 0.04), 1)
-                let baseColor = color(of: primitive.material, hasTexture: albedoTex != nil)
-                let isUnlit = material?.extensions?.KHR_materials_unlit != nil
+                let roughness = min(max(pbr?.roughnessFactor ?? 0.45, 0.04), 1)
+                let baseColor = color(of: primitive.material)
                 model.meshes.append(Mesh(
                     name: name, data: data, color: baseColor,
                     emissive: min(max(emissive, 0), 1),
-                    metallic: metallic, roughness: roughness, glass: glass,
-                    isUnlit: isUnlit,
-                    albedoTexture: albedoTex, normalTexture: normalTex,
-                    normalScale: normalScale, metallicRoughnessTexture: mrTex,
-                    emissiveTexture: emissiveTex
+                    metallic: metallic, roughness: roughness
                 ))
                 made.append(model.meshes.count - 1)
             }
@@ -469,105 +300,11 @@ public struct GLTFModel: Sendable {
             return made
         }
 
-        private mutating func cameraConfig(of index: Int) -> CameraConfig? {
-            guard let cam = document.cameras?[safe: index] else { return nil }
-            guard cam.type == "perspective", let p = cam.perspective else {
-                model.skipped.append("camera \(cam.name ?? "#\(index)"): orthographic cameras are not supported")
-                return nil
-            }
-            let fovDeg = p.yfov * 180 / .pi
-            let width: UInt32 = 1280
-            let height: UInt32 = p.aspectRatio.map { ar in
-                UInt32(max(64, Int((Float(width) / max(ar, 0.1)).rounded())))
-            } ?? 720
-            return CameraConfig(
-                fovDegrees: fovDeg, near: p.znear, far: p.zfar ?? 200,
-                width: width, height: height
-            )
-        }
-
-        private func punctualLight(of index: Int) -> LightConfig? {
-            guard let l = document.extensions?.KHR_lights_punctual?.lights[safe: index] else { return nil }
-            let kind: LightConfig.Kind
-            switch l.type {
-            case "directional": kind = .directional
-            case "spot": kind = .spot
-            default: kind = .point
-            }
-            let c = l.color.flatMap { $0.count == 3 ? Vec3(srgb($0[0]), srgb($0[1]), srgb($0[2])) : nil }
-                ?? Vec3(1, 1, 1)
-            // glTF KHR_lights_punctual intensities are in candela (point/spot)
-            // or lux (directional); Blender exports watts/(4*pi) ~ candela.
-            let intensity = max(l.intensity ?? 1.0, 0)
-            let range = max(l.range ?? 0, 0)
-            let innerDeg = (l.spot?.innerConeAngle ?? 0) * 180 / .pi
-            let outerDeg = (l.spot?.outerConeAngle ?? (.pi / 4)) * 180 / .pi
-            return LightConfig(
-                kind: kind, color: c, intensity: intensity, range: range,
-                radius: kind == .directional ? 0.05 : 0.15,
-                innerAngleDegrees: innerDeg, outerAngleDegrees: max(outerDeg, innerDeg + 1)
-            )
-        }
-
-        private func color(of material: Int?, hasTexture: Bool) -> Vec4 {
+        private func color(of material: Int?) -> Vec4 {
             guard let factor = material.flatMap({ document.materials?[safe: $0] })?
                 .pbrMetallicRoughness?.baseColorFactor, factor.count == 4
-            else { return hasTexture ? Vec4(1, 1, 1, 1) : Vec4(0.8, 0.8, 0.8, 1) }
+            else { return Vec4(0.8, 0.8, 0.8, 1) }
             return Vec4(srgb(factor[0]), srgb(factor[1]), srgb(factor[2]), factor[3])
-        }
-
-        private func imageIndex(of textureIndex: Int?) -> Int? {
-            guard let ti = textureIndex,
-                  let src = document.textures?[safe: ti]?.source,
-                  model.images.indices.contains(src),
-                  !model.images[src].isEmpty
-            else { return nil }
-            return src
-        }
-
-        private mutating func loadImages() {
-            guard let images = document.images, !images.isEmpty else { return }
-            model.images.reserveCapacity(images.count)
-            for (index, img) in images.enumerated() {
-                if let bvIndex = img.bufferView {
-                    if let view = document.bufferViews?[safe: bvIndex],
-                       let buffer = buffers[safe: view.buffer] {
-                        let start = view.byteOffset ?? 0
-                        let end = start + view.byteLength
-                        if start >= 0 && end <= buffer.count {
-                            model.images.append(buffer.subdata(in: buffer.startIndex + start..<buffer.startIndex + end))
-                            continue
-                        }
-                    }
-                    model.skipped.append("image \(index): invalid bufferView \(bvIndex)")
-                    model.images.append(Data())
-                } else if let uri = img.uri {
-                    if uri.hasPrefix("data:") {
-                        if let comma = uri.firstIndex(of: ","),
-                           uri[..<comma].hasSuffix(";base64"),
-                           let data = Data(base64Encoded: String(uri[uri.index(after: comma)...])) {
-                            model.images.append(data)
-                            continue
-                        }
-                        model.skipped.append("image \(index): unsupported data URI")
-                        model.images.append(Data())
-                    } else if let baseURL {
-                        let path = uri.removingPercentEncoding ?? uri
-                        if !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
-                           let data = try? Data(contentsOf: baseURL.appendingPathComponent(path)) {
-                            model.images.append(data)
-                            continue
-                        }
-                        model.skipped.append("image \(index): could not read \(uri)")
-                        model.images.append(Data())
-                    } else {
-                        model.skipped.append("image \(index): external URI \(uri) without base folder")
-                        model.images.append(Data())
-                    }
-                } else {
-                    model.images.append(Data())
-                }
-            }
         }
 
         // MARK: Accessors

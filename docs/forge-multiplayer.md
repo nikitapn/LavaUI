@@ -39,7 +39,7 @@ The simulation can depend on CMS, physics and the PLC runtime. Keep
 transport and renderer dependencies at its callers. A [dedicated
 server](https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-dedicated-servers-in-unreal-engine)
 can then boot exactly that target. Forge's existing
-[PlayerEngine](../Sources/LavaForgeEngine/PlayerEngine.swift) presents
+PlayerEngine presents
 Vulkan frames to a host, so `--play` would still need a graphics device.
 
 Start with three operations, even in a single process.
@@ -61,7 +61,7 @@ cannot assign itself a position, water level or turbine output.
 
 | In the working tree | Multiplayer consequence |
 |---|---|
-| [SolidWorld](../Sources/LavaForgeEngine/SolidWorld.swift) owns an `LFPhysics` and nearby colliders. | Built: walkers, input, holds and helms are per player ([Players.swift](../Sources/LavaForgeEngine/Players.swift)), and the ground is the union of what all of them need. Still to do: share one per active surface. Stream the union of required collision blocks and retain support under sleepers. Disconnecting a player must leave other players' ground intact. |
+| SolidWorld owns an `LFPhysics` and nearby colliders. | Built: walkers, input, holds and helms are per player (Players.swift), and the ground is the union of what all of them need. Still to do: share one per active surface. Stream the union of required collision blocks and retain support under sleepers. Disconnecting a player must leave other players' ground intact. |
 | [The physics bridge](../Sources/CLavaForgePhysics/lava_forge_physics.cpp) applies impulses when a walker pushes or stands on a crate. | Step walkers in stable player order, then call `lf_physics_step` once per surface per tick. Give client prediction a query-only path that suppresses those impulses. Replaying input must never push a shared crate twice. |
 | [LFLoose and LFWalker](../Sources/CLavaForgePhysics/include/lava_forge_physics.h) refer to local physics handles. | Map server-assigned entity IDs with generations to local handles. Replicate support ID, pose, linear **and angular** velocity, sleep, frame and holder transitions. Keep raw Box3D handles off the wire and out of saves. |
 | A single carried category excludes carried shapes from walker queries. | Built: one holder at a time, the first who asked; a leaving player lets go. Everybody walks through what is carried. Still to do: a grab revision, and the result sent to both. Exclude only the holder's own item where appropriate. Arbitrate simultaneous grabs once, send both results and release on disconnect. Decide explicitly whether other players collide with it. |
@@ -90,7 +90,7 @@ resting pose.
 
 ## One clock, several rates
 
-These are starting rates to profile. The [engine tick](../Sources/LavaForgeEngine/Engine.swift)
+These are starting rates to profile. The engine tick
 currently follows elapsed frame time. Its flood scheduling caps outstanding
 time and uses the camera for publication. Move authoritative work to
 integer ticks independent of camera, render rate and wall-clock timers.
@@ -99,7 +99,7 @@ integer ticks independent of camera, render rate and wall-clock timers.
 |---|---:|---|
 | Movement and rigid bodies | 60 Hz | One input slot per player per tick. Bound late and future inputs. Expire held input on silence. |
 | Water and pipes | 20 Hz | One 50 ms job every three ticks. Pipes advance inside the flood job. |
-| [Power](../Sources/LavaForgeEngine/PowerController.swift) and [PLCs](../Sources/LavaForgeEngine/PLCController.swift) | 10 Hz | Read committed turbine values, solve power, scan PLCs and queue actuator changes for the next interval. |
+| Power and PLCs | 10 Hz | Read committed turbine values, solve power, scan PLCs and queue actuator changes for the next interval. |
 | Movement snapshots | 20 Hz | Prioritise the local player, supports, held and nearby moving objects. |
 | Nearby water presentation | 5–10 Hz | Send changed tiles and flows. Include the owner's actual water sample with movement corrections. |
 

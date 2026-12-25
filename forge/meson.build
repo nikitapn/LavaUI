@@ -76,6 +76,16 @@ if forge_gtest_dep.found()
   ))
 endif
 
+if forge_gtest_dep.found()
+  test('forge_physics_tests', executable(
+    'forge_physics_tests', 'tests/test_physics.cpp',
+    include_directories: forge_physics_inc,
+    link_with: forge_physics_lib,
+    dependencies: [forge_model_dep, forge_gtest_dep],
+    override_options: ['warning_level=3'],
+  ))
+endif
+
 if not vulkan_dep.found()
   subdir_done()
 endif
@@ -106,8 +116,7 @@ forge_net_dep = declare_dependency(link_with: forge_net_lib, include_directories
 
 executable('forge_net_bench', 'tests/bench_net.cpp', dependencies: forge_net_dep, build_by_default: false, override_options: ['warning_level=3'])
 
-# What is seen of a world. The renderer is the one the Swift engine has
-# (CLavaForgeRender in Package.swift), with the canvas for touchscreens where
+# What is seen of a world: the renderer, with the canvas for touchscreens where
 # that is built.
 libdrm_dep = dependency('libdrm', required: false)
 nprpc_peers = nprpc_dep.found() and import('fs').exists('engine/gen/forge.cpp')
@@ -134,7 +143,7 @@ if libdrm_dep.found() and nprpc_peers
   forge_client_lib = static_library(
     'forge_client', 'client/figure.cpp', 'client/ground_view.cpp', 'client/part_models.cpp', 'client/screen_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
-               '-DFORGE_MODELS="' + (forge_root / 'Sources/LavaForgeEngine/Resources/Parts') + '"'],
+               '-DFORGE_MODELS="' + (forge_root / 'forge/models') + '"'],
     include_directories: include_directories('..', render_src / 'include'),
     link_with: forge_render_lib,
     dependencies: [forge_simulation_dep, cms_dep],
@@ -209,7 +218,7 @@ if forge_gtest_dep.found()
   test('forge_model_tests', executable(
     'forge_model_tests', 'tests/test_models.cpp', 'simulation/glb.cpp', 'client/part_models.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
-               '-DFORGE_MODELS="' + (forge_root / 'Sources/LavaForgeEngine/Resources/Parts') + '"',
+               '-DFORGE_MODELS="' + (forge_root / 'forge/models') + '"',
                '-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"'],
     include_directories: [include_directories('..'), include_directories('../Sources/CLavaForgeRender/include')],
     dependencies: [forge_simulation_dep, forge_gtest_dep],

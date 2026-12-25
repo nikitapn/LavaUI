@@ -108,13 +108,6 @@ public struct PartCatalog: Sendable {
         byId[part.id] = part
     }
 
-    /// Merge external part definitions decoded from a JSON catalog file.
-    public mutating func loadJSON(_ data: Data) throws {
-        for def in try Self.parts(json: data) {
-            register(def)
-        }
-    }
-
     /// The parts everybody has, in the order they are listed: Resources/parts.json,
     /// which the C++ runtime reads as well (forge/simulation/parts.hpp).
     /// Compiled in, so that no file has to come along with a program.

@@ -242,7 +242,7 @@ worlds and transfers between them. The renderer
 receives only the transforms and lighting needed by each view.
 
 Extend the C++ scene reader and writer and the Swift
-[SceneFile](../Sources/LavaForgeCore/SceneFile.swift) contract with a
+SceneFile contract with a
 versioned system record. Keep the epoch, step duration, body IDs,
 primary references, source parameters, physical bounds, initial states,
 spin and surface node bindings together. Require finite values, unique
@@ -276,10 +276,10 @@ moved foundation invalidates local caches. A year passing does not.
 
 | Current path | Change |
 |---|---|
-| [Scene.worldMatrices](../Sources/LavaForgeCore/Scene.swift#L616) walks all nodes. [Engine.worldMatrix](../Sources/LavaForgeEngine/Engine.swift#L2235) calls it for one lookup. | Cache node transforms up to the owning frame. Invalidate on local edits or reparenting. Look up a single node without walking unrelated nodes. |
-| [PlacedParts](../Sources/LavaForgeEngine/PlacedParts.swift#L114) treats host motion as an edit and can drop clusters. | Key groups, cables and lamp positions by frame ID and local host transform. Update the frame pose separately. |
-| [PartFinder](../Sources/LavaForgeEngine/PartFinder.swift#L104) checks host matrices before reusing boxes. | Keep one local spatial index per populated frame. Test coarse frame bounds first, then transform the ray or swept shape into candidate frames. Compare hits at a common distance. |
-| [SolidWorld](../Sources/LavaForgeEngine/SolidWorld.swift) caches terrain blocks by volume, block and edits, in scene coordinates. | Store colliders in surface coordinates. Choose up, water and support from the frame that owns the walker. |
+| Scene.worldMatrices walks all nodes. Engine.worldMatrix calls it for one lookup. | Cache node transforms up to the owning frame. Invalidate on local edits or reparenting. Look up a single node without walking unrelated nodes. |
+| PlacedParts treats host motion as an edit and can drop clusters. | Key groups, cables and lamp positions by frame ID and local host transform. Update the frame pose separately. |
+| PartFinder checks host matrices before reusing boxes. | Keep one local spatial index per populated frame. Test coarse frame bounds first, then transform the ray or swept shape into candidate frames. Compare hits at a common distance. |
+| SolidWorld caches terrain blocks by volume, block and edits, in scene coordinates. | Store colliders in surface coordinates. Choose up, water and support from the frame that owns the walker. |
 | [CMS](forge-adaptive-voxels.md) already accepts a volume-local eye. | Transform the eye into the surface before LOD, sculpting and collision queries. Retain local brick keys, shading coordinates and water pages through orbital motion. |
 
 The walker and [hybrid water](../Sources/CLavaForgeCMS/voxel/cms/hybrid_water.cpp)

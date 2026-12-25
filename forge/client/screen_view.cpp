@@ -133,7 +133,7 @@ void ScreenView::clear() {
   panels_.clear();
 }
 
-/// As the Swift engine draws them (HMIController.swift).
+/// In the order they are listed.
 void ScreenView::draw(const Panel& panel, const ScreenState& state) {
   constexpr float W = ScreenLayout::kWidth, H = ScreenLayout::kHeight;
   Sheet on;

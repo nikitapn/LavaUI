@@ -1,4 +1,4 @@
-// The lamp model's bones (Bones.swift), as a field: shared by the pass that
+// The lamp model's bones (wax.hpp), as a field: shared by the pass that
 // samples it onto the grid (volume_blobs.comp) and the one that puts the
 // surface's vertices on it exactly (volume_cells.comp). Needs
 // volume_common.glsl first; params.z is the number of bones.
@@ -13,7 +13,7 @@ struct Blob {
 layout(std430, set = 0, binding = 17) readonly buffer Blobs { Blob blobs[]; };
 
 // The reach a fraction t along: a cubic Hermite curve through the four with
-// Catmull-Rom slopes, as Bone.radius(_:at:) in Bones.swift.
+// Catmull-Rom slopes, as Bone.radius(_:at:) in wax.hpp.
 float outline(vec4 r, float t) {
   float x = clamp(t, 0.0, 1.0) * 3.0;
   float i = min(floor(x), 2.0);

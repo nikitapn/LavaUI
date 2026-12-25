@@ -10,11 +10,6 @@ newest of `build-forge` and `build-release`, or `LAVA_FORGE_ENGINE`
 ([EngineProgram](../../Sources/LavaForgeCore/EngineProgram.swift)). SwiftPM does
 not build it: after a change of `forge/` or the IDL, run Ninja.
 
-The Swift engine (`Sources/LavaForgeEngine`) is only started by
-`LAVA_FORGE_ENGINE=.build/debug-only/debug/LavaForgeEngine`, and is to be
-deleted ([the rewrite](../forge-cpp-rewrite.md)). Paths below that lead there
-describe it.
-
 The C++ runtime: `include/forge/model.hpp` (ids,
 requests, changes) and `simulation.hpp` (the world), with EnTT, Box3D and
 handles kept inside `simulation/`. Its tests need no window or Swift, and
@@ -99,11 +94,11 @@ input capture, HUD composition and interactive surfaces in the C++ client.
 | Area | Start in the code |
 |---|---|
 | Scene editing and engine connection | [ForgeSession.swift](../../Sources/LavaForgeApp/ForgeSession.swift), [EngineLink.swift](../../Sources/LavaForgeApp/EngineLink.swift) |
-| Engine loop and viewports | [Engine.swift](../../Sources/LavaForgeEngine/Engine.swift), [EngineLoop.swift](../../Sources/LavaForgeEngine/EngineLoop.swift) |
-| Scene files, glTF and buffer-set state | [SceneFile.swift](../../Sources/LavaForgeCore/SceneFile.swift), [GLTF.swift](../../Sources/LavaForgeCore/GLTF.swift), [BufferSets.swift](../../Sources/LavaForgeCore/BufferSets.swift) |
+| Engine loop and viewports | [engine.cpp](../../forge/engine/engine.cpp), [editor.cpp](../../forge/engine/editor.cpp), [view.cpp](../../forge/client/view.cpp) |
+| Scene files, glTF and buffer-set state | [scene.cpp](../../forge/simulation/scene.cpp), [glb.cpp](../../forge/simulation/glb.cpp), [BufferSets.swift](../../Sources/LavaForgeCore/BufferSets.swift) |
 | Vulkan passes, pipelines and shaders | [frame.cpp](../../Sources/CLavaForgeRender/frame.cpp), [pipelines.cpp](../../Sources/CLavaForgeRender/pipelines.cpp), [shaders](../../Sources/CLavaForgeRender/shaders) |
-| Script rebuilds, hot reload and ABI | [ScriptBuilder.swift](../../Sources/LavaForgeApp/ScriptBuilder.swift), [ScriptHost.swift](../../Sources/LavaForgeEngine/ScriptHost.swift), [C ABI](../../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) |
-| Wax simulation and clips | [Volume renderer](../../Sources/CLavaForgeRender/volumes.cpp), [LavaLamp.swift](../../Sources/LavaForgeCore/LavaLamp.swift), [LampClipEditing.swift](../../Sources/LavaForgeCore/LampClipEditing.swift), [ClipEditor.swift](../../Sources/LavaForgeApp/ClipEditor.swift) |
+| Script rebuilds, hot reload and ABI | [ScriptBuilder.swift](../../Sources/LavaForgeApp/ScriptBuilder.swift), [scripts.cpp](../../forge/engine/scripts.cpp), [C ABI](../../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) |
+| Wax simulation and clips | [Volume renderer](../../Sources/CLavaForgeRender/volumes.cpp), [wax.cpp](../../forge/simulation/wax.cpp), [LampClipEditing.swift](../../Sources/LavaForgeCore/LampClipEditing.swift), [ClipEditor.swift](../../Sources/LavaForgeApp/ClipEditor.swift) |
 | CMS voxels and CSG | [C API](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h), [CMS core](../../Sources/CLavaForgeCMS/voxel/cms), [CMS shaders](../../Sources/CLavaForgeCMS/shaders), [CMS tests](../../Sources/CLavaForgeCMS/tests) |
 | Agent control and MCP | [agent.cpp](../../forge/engine/agent.cpp), [lava_forge_mcp.py](../../tools/lava_forge_mcp.py) |
 
@@ -206,16 +201,13 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   write any node's transform and colour (`frame.engine[id]`), walk parents
   and children, read a world matrix, and write or clear
   RGBA8 textures in a node's albedo, normal, metallic-roughness or emissive
-  slot. [ScriptTextures](../../Sources/LavaForgeEngine/ScriptTextures.swift)
+  slot. [ScriptHost](../../forge/engine/scripts.hpp)
   owns them by (node, slot), so a reload rewrites the same texture in place
   (`lf_renderer_update_texture_rgba8`), and keeps the pixels on the CPU for
   device replacement. One lasts while the node whose script wrote it has a
-  script. `TextureCache.materialHandle` merges them over the mesh's own
-  maps. Uploads wait for the GPU; scripts should write on change, not
-  every frame. For the frame, `ScriptHost.run` moves the scene into
-  `working`, so callbacks can reach nodes the engine's `inout` holds.
-  Writes are visible at once and are not authored: Reset puts them back.
-
+  script. Uploads wait for the GPU; scripts should write on change, not
+  every frame. What scripts write is seen at once and is not authored: Reset
+  puts it back.
 - Built parts are drawn from groups the renderer keeps, and found through a
   tree of boxes ([Many parts](../forge-build-system.md#53-many-parts-drawing-and-finding-them)).
   Do not loop over all parts per frame or per mouse move. Never read back
@@ -224,30 +216,22 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   Their meshes have simpler versions for far away (`simplify.cpp`); compare
   pictures of a pylon after changing how those are made.
 - A ray tracing switch makes a new Vulkan device. Whatever holds buffers on
-  the old one must move over in `Engine.setRayTracing` before it goes, or VMA
+  the old one must move over in `Engine::setRayTracing` before it goes, or VMA
   aborts (flood water: `HybridWater::moveTo`). On the new device mark all of
   it for upload: seams left out hung the GPU (Xid 109 in `journalctl -k`).
 - Physics is Box3D behind `Sources/CLavaForgePhysics`. Never include a Box3D
   header anywhere else: it is built for large worlds and its structs change
-  size with that define. Walking is in `WalkController.swift`, what is solid in
-  `SolidWorld.swift`, what falls and floats in `LooseController.swift` and
-  ships in `ShipController.swift`
-  ([Walking](../forge-build-system.md#9-walking)). Everything that
-  moves by itself goes by the whole 1/60 s ticks of `Engine.clock`
-  (`SimClock`), never by the frame's time: walking, ships and the physics in
-  `stepPhysics`, power and PLC scans every sixth tick. What is only seen
-  (the camera, `shown`) goes by the frame, in `showLoose` and `showWalk`.
-  `LAVA_FORGE_FPS=30` or `144` on the app runs the engine at that rate: what
-  things do must not change. The engine's agent command `walk` starts it,
-  holds keys and says where the walker is, and at which tick.
-- There can be several players (`Players.swift`). `Engine.players` is everybody,
-  in order of id; `Engine.walk` is only the one at this screen, with what the
-  screen needs in `walkView`. Nothing about the world may go by `walk`, `camera`
-  or `flyKeys`: a player has `keys`, `steering`, `hold`, `helm` and `ride`.
-  Whatever else a player does is a `PlayerAction`: `ask` for it, and `perform`
-  checks it and does it at the next tick, the first who asked first. The
-  agent's `walk` with `player: 2` (and `active`, `at`, `keys`, `look`, `do`)
-  is a second player for testing.
+  size with that define. Under `forge/simulation`, walking is in `players.cpp`,
+  what is solid in `building.cpp` and `ground.cpp`, what falls and floats in
+  `loose.cpp` and ships in `ships.cpp` and `flying.cpp`
+  ([Walking](../forge-build-system.md#9-walking)); `forge_physics_tests` has
+  what is asked of Box3D by itself. Everything that moves by itself goes by
+  whole ticks of 1/60 s (`Simulation::step`), never by the frame's time.
+  What is only seen (the camera, `between`) goes by the frame.
+- There can be several players. Nothing about the world may go by the one at
+  this screen or by the camera. Whatever a player does is a `Request`, checked
+  and done at the next tick, the first who asked first. The agent's `join`,
+  `steer` and `act` make more of them for testing.
 - The [orbits and local physics proposal](../forge-orbits.md) covers moving
   planets, moons and asteroids, surface-local collision worlds, sleep,
   and transfers between frames.
@@ -263,7 +247,7 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   crossed edges.
 - The `fluid` model is GPU FLIP with a position-based density constraint and
   surface tension. The `lamp` model steps the pool, plumes, and blobs on the
-  CPU and sends points and tapered rods to the GPU. [BoneRig](../../Sources/LavaForgeCore/Bones.swift)
+  CPU and sends points and tapered rods to the GPU. `Bone`s in [wax.hpp](../../forge/include/forge/wax.hpp)
   interpolates them by stable IDs. The demo and lock screen use `lamp` for
   reliable pinch-off at real-time grid sizes.
 - [Lamp clips](../../Sources/LavaForgeCore/LampClip.swift) keyframe bones and
@@ -343,7 +327,7 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   (configured in [Sources/CLavaForgeCMS/meson.build](../../Sources/CLavaForgeCMS/meson.build)
   with `optimization=2` so the 128³/256³ LOD cases stay fast in debug builds).
 - In `LavaForge`, Voxel nodes (`Shape.voxel`, `VoxelConfig`) always generate from
-  their seed or external sources in `Engine.swift`, attach an optional v5 `.cms`
+  their seed or external sources in `ground.cpp`, attach an optional v5 `.cms`
   edit overlay bound to those sources (checked at scene load with
   `lf_cms_check_edits`), and render via `LF_SHADING_VOXEL`
   (`voxel.frag` / `voxel_rt.frag`). Sculpt mode (`SetSculptBrush`, `SculptUndo`,

@@ -48,40 +48,15 @@ final class BuildCatalogState {
             }
         }
 
-        // SwiftPM places sibling executable resource bundles next to the binary
-        // (e.g. `<pkg>_LavaForgeEngine.resources/Parts`).
-        let execDir = URL(fileURLWithPath: CommandLine.arguments[0])
-            .resolvingSymlinksInPath()
-            .deletingLastPathComponent()
-        if let entries = try? fm.contentsOfDirectory(
-            at: execDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-        ) {
-            for entry in entries where entry.lastPathComponent.hasSuffix("_LavaForgeEngine.resources") {
-                let partsDir = entry.appendingPathComponent("Parts", isDirectory: true)
-                if fm.fileExists(atPath: partsDir.path) {
-                    dirs.append(partsDir)
-                }
+        // The engine's own (forge/models), by where the app or its shell is.
+        let program = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
+        for start in [program, URL(fileURLWithPath: fm.currentDirectoryPath)] {
+            var folder = start
+            for _ in 0..<8 {
+                let models = folder.appendingPathComponent("forge/models", isDirectory: true)
+                if fm.fileExists(atPath: models.path) { return dirs + [models] }
+                folder.deleteLastPathComponent()
             }
-        }
-
-        // Dev-tree fallback: current working directory or ancestor repo root.
-        let cwdParts = URL(fileURLWithPath: fm.currentDirectoryPath)
-            .appendingPathComponent("Sources/LavaForgeEngine/Resources/Parts", isDirectory: true)
-        if fm.fileExists(atPath: cwdParts.path) {
-            dirs.append(cwdParts)
-        }
-        var walk = execDir
-        for _ in 0..<6 {
-            let candidate = walk.appendingPathComponent(
-                "Sources/LavaForgeEngine/Resources/Parts", isDirectory: true
-            )
-            if fm.fileExists(atPath: candidate.path), !dirs.contains(candidate) {
-                dirs.append(candidate)
-                break
-            }
-            let parent = walk.deletingLastPathComponent()
-            if parent.path == walk.path { break }
-            walk = parent
         }
         return dirs
     }

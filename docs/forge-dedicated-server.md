@@ -43,7 +43,7 @@ and `LavaForgeServer`. The library depends on `ForgeModel`, `CLavaForgeCMS`,
 executable owns session transport through `ForgeNet`, launch options and
 wall-clock pacing. Keep the editor's
 NPRPC service, windowing, dma-buf export and `CLavaForgeRender` out of
-this executable. [PlayerEngine](../Sources/LavaForgeEngine/PlayerEngine.swift)
+this executable. PlayerEngine
 still needs a renderer to send frames to a host.
 
 1. Load the world manifest, immutable asset IDs, simulation version and
@@ -148,12 +148,12 @@ launching unnecessary GPU work.
 
 ## 4. Share physics and bound readback
 
-The current [SolidWorld](../Sources/LavaForgeEngine/SolidWorld.swift)
+The current SolidWorld
 already groups a physics world, terrain blocks and loose bodies.
 Keep one per active [surface frame](forge-orbits.md).
-[`stepPhysics`](../Sources/LavaForgeEngine/LooseController.swift) already
+`stepPhysics` already
 runs ships, the walker and one `lf_physics_step` per tick of
-[`SimClock`](../Sources/LavaForgeCore/SimClock.swift).
+`SimClock`.
 Apply all player inputs and resulting impulses in stable order, then
 step each active world once. Run it even with zero players when loose
 objects still move. Give each player separate input, aim and grab state.
@@ -163,7 +163,7 @@ Use three distinct sets of water data.
 1. **Required physics coverage.** Combine player positions, supporting
    bodies and swept bounds of buoyant objects for the coming interval.
    Replace the fixed prefix of 48 loose objects in
-   [LooseController](../Sources/LavaForgeEngine/LooseController.swift)
+   LooseController
    with unique tile requests. Fifty crates in one tile can share a
    readback. A distant swimmer still needs their own tile. Include
    adjacent cube faces at seams. A changed wet region must find and

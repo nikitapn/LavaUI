@@ -93,7 +93,7 @@ public struct SceneSummary: Equatable, Sendable {
         gizmoMode: GizmoMode = .move,
         selectedModel: VolumeModel? = nil,
         selectedClips: [LampClip] = [],
-        selectedBulbIntensity: Float = MetaballVolume.defaultBulbIntensity,
+        selectedBulbIntensity: Float = 4.8,
         sky: SkySettings? = nil,
         undoLabel: String = "",
         redoLabel: String = ""
@@ -127,45 +127,6 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedBulbIntensity = selectedBulbIntensity
         self.undoLabel = undoLabel
         self.redoLabel = redoLabel
-    }
-
-    public init(
-        _ scene: Scene, selected: Int32, paused: Bool,
-        gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
-        studioLight: Bool = true, rayTracing: Bool = true, waterAging: Bool = true, walking: Bool = false,
-        scriptProblems: [String] = [], selectedScriptProblem: String = "", selectedSpring: Int32 = -1,
-        undoLabel: String = "", redoLabel: String = ""
-    ) {
-        let sel = scene[selected]
-        self.init(
-            nodes: scene.nodes.map {
-                Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape, script: $0.script?.name ?? "")
-            },
-            selected: selected, paused: paused,
-            selectedTransform: sel?.transform ?? Transform(),
-            selectedColor: sel?.color ?? Vec4(0.8, 0.8, 0.8, 1),
-            selectedEmissive: sel?.emissive ?? 0,
-            selectedMetallic: sel?.metallic ?? 0,
-            selectedRoughness: sel?.roughness ?? 0.45,
-            selectedFluid: sel?.volume?.fluid ?? FluidParams(),
-            selectedCamera: sel?.camera ?? CameraConfig(),
-            selectedLight: sel?.light ?? LightConfig(),
-            selectedVoxel: sel?.voxel ?? VoxelConfig(),
-            selectedDensity: sel?.loose?.density ?? 0,
-            selectedSpring: selectedSpring,
-            studioLight: studioLight,
-            rayTracing: rayTracing, waterAging: waterAging, walking: walking,
-            selectedScriptParameters: sel?.script?.parameters ?? "",
-            selectedScriptProblem: selectedScriptProblem,
-            scriptProblems: scriptProblems,
-            previewCamera: previewCamera,
-            gizmoMode: gizmoMode,
-            selectedModel: sel?.volume?.model,
-            selectedClips: sel?.volume?.clips ?? [],
-            selectedBulbIntensity: sel?.volume?.bulbIntensity ?? MetaballVolume.defaultBulbIntensity,
-            sky: scene.sky.map(SkySettings.init),
-            undoLabel: undoLabel, redoLabel: redoLabel
-        )
     }
 
     /// How deep each node sits, in `nodes` order — for indenting a row.

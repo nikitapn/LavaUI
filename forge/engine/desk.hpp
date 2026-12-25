@@ -1,6 +1,6 @@
 #pragma once
 // What the app's laptop and its builder of touchscreens ask, and what they are
-// told: JSON, as the Swift engine has it (PLCController.swift, HMIController.swift).
+// told: JSON, which LaptopOverlay.swift and HMIBuilderOverlay.swift read.
 #include <string>
 
 #include "engine.hpp"

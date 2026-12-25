@@ -696,102 +696,9 @@ var targets: [Target] = [
     // its own that renders with Vulkan into dma-bufs on the compositor's GPU;
     // the app attaches them and draws the rest. The two talk over NPRPC
     // (idl/forge.npidl), so both executables are in the `haveNprpc` block.
+    // The engine is C++ and Meson's (forge/): only what the app and scripts share
+    // with it is built here.
     //
-    // The renderer, C++ behind a C API so the Swift engine needs no interop.
-    // The GLSL is checked in beside its SPIR-V headers (shaders/compile.sh).
-    .target(
-        name: "CLavaForgeRender",
-        dependencies: [
-            "CLavaVma",
-            "CMeshOptimizer",
-            "CxxCanvas",
-            .target(
-                name: "CTracy",
-                condition: .when(platforms: [.linux])
-            ),
-        ],
-        exclude: ["shaders", "tests", "stb_image_impl.cpp"],
-        cxxSettings: [
-            .headerSearchPath("../../third-party/vma/include"),
-            .headerSearchPath("../../third-party/stb"),
-            .headerSearchPath("../../third-party/hlslpp/include"),
-            .headerSearchPath("../../canvas/src"),
-        ] + tracyCxxSettings,
-        linkerSettings: [.linkedLibrary("vulkan")]
-    ),
-    // Cubical Marching Squares (CMS) voxel terrain & CSG library (ported from
-    // ../2d), behind a C API for LavaForgeEngine. Includes both CPU BrickMesher
-    // and GPU compute BrickMesher (embedded SPIR-V via shaders/compile.sh).
-    .target(
-        name: "CLavaForgeCMS",
-        dependencies: [
-            "CLavaVma",
-            .target(
-                name: "CTracy",
-                condition: .when(platforms: [.linux])
-            ),
-        ],
-        exclude: ["shaders", "tests", "tools", "meson.build"],
-        cxxSettings: [
-            .headerSearchPath("."),
-            .headerSearchPath("../../third-party/unordered_dense/include"),
-            .headerSearchPath("../../third-party/vma/include"),
-            .headerSearchPath("../../third-party/hlslpp/include"),
-            .headerSearchPath("../../third-party/tracy/public"),
-            .headerSearchPath("../../third-party/glaze/include"),
-            // Taskflow (header-only, submodule): the worker pool behind
-            // cms::parallelFor. Included by voxel/cms/parallel.cpp only.
-            .headerSearchPath("../../third-party/taskflow"),
-            // Optimised in debug too: meshing, erosion and the water flood
-            // are seconds of arithmetic, and unoptimised they took 10-20x
-            // longer (a 1 s flood after an edit took 23 s), too slow to use.
-            // Swift above it stays debuggable.
-            .unsafeFlags(["-O2"], .when(configuration: .debug)),
-        ] + tracyCxxSettings,
-        linkerSettings: [.linkedLibrary("vulkan"), .linkedLibrary("zstd"), .linkedLibrary("xxhash")]
-    ),
-    // Rigid bodies and collision for LavaForge (submodule). Large worlds: world
-    // positions are doubles, which changes its structs, so only
-    // CLavaForgePhysics, built with the same define, includes its headers.
-    .target(
-        name: "CBox3D",
-        path: "third-party/box3d",
-        sources: ["src"],
-        publicHeadersPath: "include",
-        cSettings: [
-            .define("BOX3D_DOUBLE_PRECISION"),
-            .unsafeFlags(["-O2"], .when(configuration: .debug)),
-        ]
-    ),
-    // Makes the simpler versions of parts that are drawn far away (submodule).
-    // Only the simplifier of it; CLavaForgeRender's lods.cpp is its one user.
-    .target(
-        name: "CMeshOptimizer",
-        path: "third-party/meshoptimizer",
-        sources: ["src/allocator.cpp", "src/simplifier.cpp", "src/vfetchoptimizer.cpp"],
-        publicHeadersPath: "src",
-        cxxSettings: [.unsafeFlags(["-O2"], .when(configuration: .debug))]
-    ),
-    .target(
-        name: "CLavaForgePhysics",
-        dependencies: ["CBox3D"],
-        cxxSettings: [
-            .define("BOX3D_DOUBLE_PRECISION"),
-            .unsafeFlags(["-O2"], .when(configuration: .debug)),
-        ]
-    ),
-    // Freestanding C99 register VM for in-game PLC automation (docs/forge-plc-programming.md).
-    // Compiled directly from stvm/ so LavaForgeEngine and stc's ctest suite share one source.
-    .target(
-        name: "CLavaForgeSTVM",
-        path: "stvm",
-        sources: ["vm/stvm.c"],
-        publicHeadersPath: "include/stvm",
-        cSettings: [
-            .headerSearchPath("include"),
-            .unsafeFlags(["-O2"], .when(configuration: .debug)),
-        ]
-    ),
     // Scene, picking and the buffer-set book (math and Transform live in
     // ForgeSDK's LavaForgeMath so scripts share them). No engine, no GPU and
     // no RPC: what the two processes agree on is a test.
@@ -1247,9 +1154,6 @@ var targets: [Target] = [
     .testTarget(name: "LavaPDFCoreTests", dependencies: ["LavaPDFCore"]),
     .testTarget(name: "LavaPlayerCoreTests", dependencies: ["LavaPlayerCore"]),
     .testTarget(name: "LavaForgeCoreTests", dependencies: ["LavaForgeCore"]),
-    .testTarget(name: "LavaForgePhysicsTests", dependencies: ["CLavaForgePhysics"], swiftSettings: interopCxx),
-    .testTarget(name: "LavaForgeSTVMTests", dependencies: ["CLavaForgeSTVM"]),
-    .testTarget(name: "LavaForgeRenderTests", dependencies: ["CLavaForgeRender"]),
     .testTarget(name: "LavaFindCoreTests", dependencies: ["LavaFindCore"]),
     .testTarget(name: "LavaShotCoreTests", dependencies: ["LavaShotCore"]),
     .testTarget(name: "LavaExplorerCoreTests", dependencies: ["LavaExplorerCore"]),
@@ -1263,7 +1167,6 @@ if haveNprpc {
     products.append(.library(name: "LavaEditorRemote", targets: ["LavaEditorRemote"]))
     products.append(.executable(name: "lava-editor-host", targets: ["LavaEditorHost"]))
     products.append(.executable(name: "LavaForge", targets: ["LavaForgeApp"]))
-    products.append(.executable(name: "LavaForgeEngine", targets: ["LavaForgeEngine"]))
     products.append(.library(name: "LavaBakedScene", targets: ["LavaBakedScene"]))
     targets.append(contentsOf: [
         // idl/editor_host.npidl: what LavaEditor asks of a folder on another
@@ -1301,19 +1204,6 @@ if haveNprpc {
                       dependencies: ["LavaUI", "LavaClient", "LavaForgeCore", "LavaForgeAPI",
                                      .product(name: "NPRPC", package: "nprpc_swift")],
                       swiftSettings: interopCxx),
-        // CTracy directly, not through LavaUI's `Trace`: the engine keeps no
-        // UI dependency, and the C shim is all a zone needs (see EngineTrace).
-        Target.executableTarget(name: "LavaForgeEngine",
-                                dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
-                                               "CLavaForgeCMS", "CLavaForgePhysics", "CLavaForgeSTVM",
-                                               .target(name: "CTracy",
-                                                       condition: .when(platforms: [.linux])),
-                                               .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),
-                                               .product(name: "NPRPC", package: "nprpc_swift")],
-                                // The build parts' models (tools/forge-parts).
-                                resources: [.copy("Resources/Parts")],
-                                swiftSettings: interopCxx
-                                    + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])),
         // LavaClient for the process's one NPRPC runtime, which the viewport
         // object is hosted on.
         Target.executableTarget(name: "LavaForgeApp",

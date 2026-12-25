@@ -1,5 +1,5 @@
 #pragma once
-// What a ship looks like (ShipModel.swift): its painted hull, what is dark of
+// What a ship looks like: its painted hull, what is dark of
 // it, the window, its lamps, and one metre of flame along +Z for each engine to
 // stretch.
 #include <array>

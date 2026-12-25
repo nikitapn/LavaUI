@@ -1,8 +1,7 @@
 // LavaForge's renderer: a headless Vulkan device on the compositor's GPU,
 // drawing into dma-bufs the compositor imports.
 //
-// C, so the Swift engine above it needs no C++ interop (the reason CLavaPDF
-// and CLavaVideo are C too). Nothing here knows about a window, a socket or
+// Nothing here knows about a window, a socket or
 // the compositor: it is handed a render node and a list of modifiers, makes
 // buffers, draws into one when asked, and says when the drawing is done with
 // a sync_file. Who gets the buffers and the fence is the caller's business.
@@ -152,7 +151,7 @@ typedef struct {
 /// is (1 − q²)³ inside, with d the offset from the nearest point of the
 /// segment, r the reach there — a smooth curve through `reach` at `start`,
 /// `reach_middle` a third and two thirds along, and `reach_end` (Bone.radius
-/// in Bones.swift) — and q² = (dx² + dz² + (dy / squash)²) / r².
+/// in wax.hpp) — and q² = (dx² + dz² + (dy / squash)²) / r².
 typedef struct {
   float start[3];
   float reach;

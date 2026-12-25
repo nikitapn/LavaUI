@@ -200,10 +200,4 @@ public struct LampClip: Codable, Equatable, Sendable {
             4 / 3 * .pi * radius * radius * radius * squash
         }
     }
-
-    /// The wax every release in the clip takes, at scale 1, in the clip's
-    /// units cubed.
-    public var releasedVolume: Float {
-        (releases ?? []).reduce(0) { $0 + (pose(of: $1.bone, at: $1.time)?.ballVolume ?? 0) }
-    }
 }

@@ -282,7 +282,7 @@ All new files live alongside `volume_flow.*` (`layered_flow.*`, `gpu_layered_flo
 ### Running in the Editor (H3)
 
 ```sh
-./build-debug.sh --product LavaForgeEngine
+ninja -C build-forge forge/LavaForgeEngine
 LAVA_FORGE_HYBRID_WATER=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
 ```
 

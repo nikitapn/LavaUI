@@ -26,7 +26,7 @@ from mathutils import Matrix, Vector
 REPO = globals().get("REPO") or (sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else None)
 if not REPO:
     REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(REPO, "Sources/LavaForgeEngine/Resources/Parts")
+OUT = os.path.join(REPO, "forge/models")
 
 
 def material(name, srgb, metallic, roughness):

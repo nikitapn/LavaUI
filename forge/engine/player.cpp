@@ -23,7 +23,7 @@ namespace forge {
 
 namespace idl = lava::forge;
 
-/// What a scene lets others set (ParameterRecord in SceneFile.swift): a short
+/// What a scene lets others set: a short
 /// name for "fluid.heaterPower" or "Wax.color", and how far it goes.
 struct SceneParameter {
   std::string name, target;

@@ -18,7 +18,7 @@
 
 namespace forge {
 
-/// Where a scene is looked at from (CameraRecord in SceneFile.swift).
+/// Where a scene is looked at from.
 struct SceneCamera {
   std::vector<double> target;
   float yaw = 0.6f, pitch = 0.45f, distance = 9;

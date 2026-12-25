@@ -4,7 +4,7 @@
 engine to C++23. Keep the editor and application UI in Swift. Preserve
 existing projects and the Swift script SDK. Finish the rewrite before
 adding gameplay: new features wait. The C++ engine has replaced the Swift one
-behind the existing process boundary; what is left is to delete that.
+behind the existing process boundary, and that one is deleted.
 
 **First deliverable.** Run two players and a crate on a floor in a
 headless C++ test. Both ask for the crate on the same tick. The first
@@ -118,13 +118,13 @@ rivers are told to all, which is cheap so far: only the owner digs, a cut is
 somebody comes near, with those before them that they overlap. Not sent yet: flying drops.
 [A benchmark](../forge/tests/bench_net.cpp) has the numbers of a large world.
 
-This is the target architecture. The Swift engine remains the working
-implementation today. Other new target names, interfaces and library choices
+This is the target architecture. The Swift engine was deleted on 2026-12-25;
+what is said of it below describes it as it was. Other new target names, interfaces and library choices
 below are proposed.
 
 ## Why move the whole runtime?
 
-Follow one crate through [LooseController.swift](../Sources/LavaForgeEngine/LooseController.swift).
+Follow one crate through LooseController.swift.
 The engine finds loose nodes, reconciles them with a dictionary, selects
 colliders, samples water, builds an array of forces and steps Box3D.
 It then calls `lf_loose_get` for each instantiated body and copies results
@@ -186,8 +186,8 @@ One owner for each rule, so that none is written twice.
 
 | Part | Owner |
 |---|---|
-| Grid, snapping, pipe routing, pipe networks, power, signals, sky, scene records | C++. The Swift versions go with the Swift engine. |
-| Part definitions: size, ports, hydraulics, power | [parts.json](../Sources/LavaForgeCore/Resources/parts.json), which both read: compiled into the Swift programs, a file for C++. |
+| Grid, snapping, pipe routing, pipe networks, power, signals, sky, scene records | C++. |
+| Part definitions: size, ports, hydraulics, power | [parts.json](../Sources/LavaForgeCore/Resources/parts.json), which both read: compiled into the Swift app, a file for C++. |
 | Parts list, search, thumbnails, inventory | Swift, for the editor and the game UI. Quantities and permissions come from the world. |
 | HMI layout editing, lamp clip editing | Swift. The layout and clip formats are shared; C++ reads, hit-tests, draws and plays them. |
 
@@ -333,9 +333,9 @@ write the same project.
 |---|---|
 | [Editor RPC](../idl/forge.npidl) | Generate C++ peers alongside Swift in [gen_stubs.sh](../scripts/gen_stubs.sh). Keep `--viewport`, `Hello`, `ForgeEngine`, `ForgeViewport`, `ScenePlayer` and parent shutdown. Dispatch calls onto the owner thread. |
 | Viewport | The app owns compositor attachments. Keep dma-buf generations, sync files, reply before reuse, preview camera, resize, renderer replacement and crash recovery. |
-| [Scene files](../Sources/LavaForgeCore/SceneFile.swift) | Read existing JSON defaults, node IDs, asset paths, script bindings and terrain overlays. A scene that is loaded and saved keeps everything it had. Refuse destructive saves of unsupported content. |
+| Scene files | Read existing JSON defaults, node IDs, asset paths, script bindings and terrain overlays. A scene that is loaded and saved keeps everything it had. Refuse destructive saves of unsupported content. |
 | Play and edit | Keep authored data, undo history and running state distinct. Reset restores authored state. Use explicit commands for edits during play. |
-| [Swift scripts](../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) | Preserve the C ABI, parameter discovery, callback lifetime and hot reload. Destroy instances with their original table and keep loaded Swift images mapped as [ScriptHost](../Sources/LavaForgeEngine/ScriptHost.swift) does. |
+| [Swift scripts](../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) | Preserve the C ABI, parameter discovery, callback lifetime and hot reload. Destroy instances with their original table and keep loaded Swift images mapped as ScriptHost does. |
 | Checkpoints | Version separately from authored scenes. Store entity generations, clocks, frame state, supports, machines, pending exchanges and full solver water state. Restore supports before sleepers. |
 
 Keep Swift scripts available for trusted local projects and playback.
@@ -354,9 +354,9 @@ right from the [physics](../Tests/LavaForgePhysicsTests),
 
 | Stage | Deliverable | Evidence before moving on |
 |---|---|---|
-| 1. Dry simulation | Meson test, registry, one surface, fixed clock, loose body and two walkers. Physics bridge and PLC runtime in Meson. Use [Players.swift](../Sources/LavaForgeEngine/Players.swift) and [SolidWorld.swift](../Sources/LavaForgeEngine/SolidWorld.swift) as references. | Run the opening grab test, reverse arrival order, retry a request and reuse a destroyed slot. Check one winner, one impulse at most, no stale grab and correct release. |
+| 1. Dry simulation | Meson test, registry, one surface, fixed clock, loose body and two walkers. Physics bridge and PLC runtime in Meson. Use Players.swift and SolidWorld.swift as references. | Run the opening grab test, reverse arrival order, retry a request and reuse a destroyed slot. Check one winner, one impulse at most, no stale grab and correct release. |
 | 2. World and water | Import the first playable fixture, run CMS collision and GPU water headlessly, restore a checkpoint. Bring over the minimal turbine and power path for the server test. | A flood wakes a crate and drives a turbine with zero viewers. Restart conserves water and applies each exchange once. Verify zero draw work. |
-| 3. Agent and first picture | C++ peers from `forge.npidl`, the [agent](../Sources/LavaForgeEngine/ForgeAgentServer.swift) with players, scene, screenshot and tick commands, and the viewport drawing the stage 2 world. | Drive the running program through the agent: walk, carry, look at the picture. Every later stage is checked this way as well as by tests. |
+| 3. Agent and first picture | C++ peers from `forge.npidl`, the agent with players, scene, screenshot and tick commands, and the viewport drawing the stage 2 world. | Drive the running program through the agent: walk, carry, look at the picture. Every later stage is checked this way as well as by tests. |
 | 4. Multiplayer | Two C++ clients against the same simulation locally and over QUIC. Add prediction, late join and repair. | Run with latency, reordering and loss during bulk transfer. Drop the last dry tile. Check eventual agreement and no duplicate impulses. |
 | 5. Worlds and ships | Port the sky, ships, cargo, local spatial indices and frame transfers. Add physical orbits as a separate mode. | Preserve legacy sky views. Fly to a moon, disconnect the pilot and return. Check transfer continuity, preserved IDs and zero work per sleeper from orbit motion. |
 | 6. Factory and persistence | Port construction, snapping, terrain edits, pipes, power, PLCs, signals and HMIs. Finish save and restart coverage. | Reload a running factory, exercise a gate remotely and check device outputs, wiring and water balance. |
