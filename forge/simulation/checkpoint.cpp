@@ -150,6 +150,7 @@ struct Saved {
   uint32_t lastConstruct = 0;
   std::optional<uint32_t> geology;
   std::optional<std::vector<Of<OilField>>> fields;
+  std::optional<std::vector<Of<Lode>>> veins;
   std::optional<std::vector<Of<Hole>>> wells;
   std::vector<Town> constructs;
   struct Called {
@@ -382,11 +383,16 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   if (parts) out.parts = from(folder, parts->file);
   out.surrounding = from(folder, surrounding);
   out.lastConstruct = lastConstruct, out.geology = geologySeed;
-  for (const auto& in : lands)
+  for (const auto& in : lands) {
+    for (const Lode& l : in->veins) {
+      if (!out.veins) out.veins.emplace();
+      out.veins->push_back({{}, in->id, l});
+    }
     for (const OilField& f : in->fields) {
       if (!out.fields) out.fields.emplace();
       out.fields->push_back({{}, in->id, f});
     }
+  }
   for (const auto& [number, c] : constructs) {
     Saved::Town& to = out.constructs.emplace_back(Saved::Town{number, c.next, c.name, c.on, c.grid.pose, c.grid.cell, {}, {}});
     for (const auto& [n, part] : c.parts) {
@@ -489,6 +495,9 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers) || !there(in.lights) || !there(in.cameras) || !there(in.waxes) || !there(in.groups))
     return "world.json: something is in a world that is not there";
   if ((in.fields && !there(*in.fields)) || (in.wells && !there(*in.wells))) return "world.json: an oil field is in a world that is not there";
+  if (in.veins && !there(*in.veins)) return "world.json: a vein is in a world that is not there";
+  if (in.veins)
+    for (const auto& s : *in.veins) good &= sound(s.is), lands[s.on]->veins.push_back(s.is);
   if (in.fields)
     for (const auto& s : *in.fields) good &= sound(s.is), lands[s.on]->fields.push_back(s.is);
   if (in.wells)

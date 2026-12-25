@@ -40,6 +40,10 @@ typedef enum LFCmsMaterial {
   LF_CMS_MAT_SNOW = 3,
   LF_CMS_MAT_ICE  = 4,
   LF_CMS_MAT_OIL  = 5, // soaked with it
+  // Put there by somebody: looks as rock, or as LF_CMS_MAT_AUTO does, and has
+  // no ore in it whatever vein goes through there. Rock painted or dug stays so.
+  LF_CMS_MAT_FILLED_ROCK = 6,
+  LF_CMS_MAT_FILLED = 7,
 } LFCmsMaterial;
 
 /// Interleaved mesh vertex matching `LFVertex` (32 bytes) byte-for-byte.
@@ -647,6 +651,22 @@ void lf_cms_collision_block_corner(const LFCmsVolume *vol, const int32_t block[3
 /// Makes a block's mesh, NULL for one with no surface in it. Returns 0 when
 /// the volume's worker has the field and `wait` is 0, or there is no terrain.
 int32_t lf_cms_collision_block(LFCmsVolume *vol, const int32_t block[3], int32_t wait, LFCmsCollisionMesh **out);
+/// A sheet of ore in the rock, bent a little and of uneven thickness. The rock
+/// itself knows nothing of it: who draws the volume is told, and where it is
+/// natural or dug (LF_CMS_MAT_AUTO, LF_CMS_MAT_ROCK) it shows.
+typedef struct LFCmsVein {
+  double middle[3];
+  float along[3], across[3]; ///< unit vectors, at a right angle
+  float half_length, half_height, half_thick; ///< the last one goes `across`
+  uint32_t seed;
+  uint32_t kind; ///< 1 iron, 2 copper
+} LFCmsVein;
+/// How much of what is there is ore, 0 to 1, over a few decimetres.
+float lf_cms_vein_share(const LFCmsVein *vein, const double point[3]);
+/// Those that are drawn from now on, all of them.
+void lf_cms_set_veins(LFCmsVolume *vol, const LFCmsVein *veins, uint32_t count);
+/// What the ground there was painted or dug as (LFCmsMaterial).
+uint8_t lf_cms_material_at(const LFCmsVolume *vol, const float point[3]);
 /// Whether a point is in the ground; 0 while the volume's worker has it.
 int32_t lf_cms_solid_at(const LFCmsVolume *vol, const float point[3]);
 /// Positions are from the block's corner, triangles counter-clockwise.

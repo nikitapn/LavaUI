@@ -411,6 +411,33 @@ TEST_F(Net, TheyBuildTogether) {
 }
 
 /// More than a packet holds, and everything else goes on beside it.
+/// Ore is told of when it is found, and not before; who comes later knows it too.
+TEST_F(Net, GuestsAreToldOfOreThatWasFound) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({.recipe = kExamples / "ForgeWater/Flat.procedural", .planet = {}}, error)) << error;
+  Vein hidden;
+  for (uint32_t seed = 1; seed < 60 && hidden.halfLength == 0; ++seed) {
+    sim.setGeology(seed);
+    for (const OreSpot& s : sim.lodes({0, 0, 0}))
+      if (s.vein.middle.y + s.vein.halfHeight < 0 && length(DVec3{s.vein.middle.x, 0, s.vein.middle.z}) < 400) hidden = s.vein;
+  }
+  ASSERT_GT(hidden.halfLength, 0);
+  open();
+  Client& a = come();
+  ASSERT_TRUE(all()) << a.world->failure();
+  run(120);
+  const auto knows = [&](const Shown& w) { return std::ranges::count(w.veins(), hidden); };
+  EXPECT_EQ(knows(*a.world), 0);
+  sim.dig(hidden.middle, 3);
+  run(120);
+  EXPECT_EQ(knows(sim), 1);
+  EXPECT_EQ(knows(*a.world), 1);
+  Client& b = come({}, 2);
+  ASSERT_TRUE(all()) << b.world->failure();
+  run(30);
+  EXPECT_EQ(b.world->veins(), sim.veins());
+}
+
 TEST_F(Net, AGuestSeesDeepCores) {
   // A drill that runs by itself.
   std::ifstream in(FORGE_PARTS);

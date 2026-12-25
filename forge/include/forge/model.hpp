@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "forge/geology.hpp"
 #include "forge/math.hpp"
 #include "forge/parts.hpp"
 #include "forge/screen.hpp"
@@ -339,6 +340,13 @@ struct Changes {
     friend bool operator==(const Levels&, const Levels&) = default;
   };
   std::vector<Levels> levels;
+  /// Ore that was laid bare.
+  struct Found {
+    WorldId on = 0;
+    Vein vein;
+    friend bool operator==(const Found&, const Found&) = default;
+  };
+  std::vector<Found> veins;
   /// There is another sky, or none any more.
   bool sky = false;
   /// Saves that were asked for: empty when it went well, else the reason.
@@ -348,7 +356,7 @@ struct Changes {
 
   void clear() {
     added.clear(), removed.clear(), screens.clear(), readings.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
-    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), sky = false, saves.clear(), waterFailure.clear();
+    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), veins.clear(), sky = false, saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

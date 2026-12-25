@@ -4,6 +4,7 @@
 // order. Meshed on threads and swapped in whole, so nobody sees half a change.
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,8 @@ class GroundView {
   /// False when it has to be made again: one was taken back that was dug
   /// before anybody looked.
   bool cut(const Cut& cut);
+  /// All the ore that is to be seen.
+  void show(std::span<const Vein> veins);
   /// Once a frame: takes in what is meshed, a part of it, and asks for what
   /// the eye needs next. `focal` in pixels.
   void advance(DVec3 eye, float focal);

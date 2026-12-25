@@ -115,7 +115,7 @@ TOOLS: dict[str, dict] = {
         enabled={"type": "boolean"}, day_minutes={"type": "number"}, tilt_degrees={"type": "number"}, speed={"type": "number"}, hour={"type": "number"},
     ),
     "set_ray_tracing": tool("Ray tracing on or off, as Engine > Ray Tracing.", ["enabled"], enabled={"type": "boolean"}),
-    "prospect": tool("Where oil is, the nearest first: the middle of each trap, m; how wide it is; how deep the oil, m, or 0 for none; how hard it presses, bar; and how much there is, m3. With a seed the rock is another one first, everywhere: only before anybody drills. Nobody who plays is to be told.", near={"type": "array", "items": {"type": "number"}}, seed={"type": "integer"}, world={"type": "integer"}),
+    "prospect": tool("Where oil is, the nearest first: the middle of each trap, m; how wide it is; how deep the oil, m, or 0 for none; how hard it presses, bar; and how much there is, m3. And the veins of ore: the middle of each, which way it goes and which way it is thin, how long, high and thick it is, and whether anybody found it. With a seed the rock is another one first, everywhere: only before anybody drills. Nobody who plays is to be told.", near={"type": "array", "items": {"type": "number"}}, seed={"type": "integer"}, world={"type": "integer"}),
     "set_water_aging": tool("Whether thin water that nothing feeds dries up. Without enabled it only says.", enabled={"type": "boolean"}),
     "load_scripts": tool("Load a project's built scripts.", ["path"], path={"type": "string"}),
     "set_script": tool(

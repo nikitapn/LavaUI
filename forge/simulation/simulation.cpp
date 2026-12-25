@@ -297,6 +297,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   for (const Request& r : requests) answer(r);
   if (!stale.empty()) putUp();
   moveGates();
+  if (tick % kTickRate == 0) lookForOre();
   if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), drill(kPowerEvery * double(kTickSeconds)), openLines(kPowerEvery * double(kTickSeconds)), runWells(kPowerEvery * double(kTickSeconds)), fillTanks(kPowerEvery * double(kTickSeconds)), scan();
   if (tick % kWaterEvery == 0) {
     for (auto& in : lands) in->eyes.clear();
@@ -472,7 +473,7 @@ void Simulation::sculpt(const Cut& cut) {
 }
 void Simulation::setGeology(uint32_t seed) {
   world_->geologySeed = seed;
-  for (auto& in : world_->lands) in->geology.reset(), in->fields.clear();
+  for (auto& in : world_->lands) in->geology.reset(), in->fields.clear(), in->veins.clear();
 }
 std::vector<OilSpot> Simulation::prospect(DVec3 round, WorldId on) { return world_->prospect(on, round); }
 void Simulation::pour(DVec3 at, float radius, WorldId on) {
@@ -667,6 +668,7 @@ WaterLook Simulation::waterLook(WorldId on) {
   return in && in->water ? in->water->look() : WaterLook{};
 }
 void Simulation::lookFrom(DVec3 eye, WorldId on) {
+  if (Land* in = world_->land(on)) in->watched = eye;
   if (Land* in = world_->land(on); in && in->water) in->water->lookFrom(eye);
 }
 WaterReport Simulation::water(WorldId on) const {

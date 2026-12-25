@@ -34,7 +34,7 @@ struct Scene : testing::Test {
 };
 
 const std::string kFlat = R"({"id": 1, "parent": -1, "name": "Ground", "position": [0, 0, 0], "rotation": [0, 0, 0, 1],
-  "scale": [1, 1, 1], "color": [1, 1, 1, 1], "voxel": {"oilFields": [{"middle": {"x": 300, "y": 0, "z": 0}, "rest": -100, "water": -120, "pores": 1000, "oil": 650, "first": 1500000, "pressure": 1300000}],
+  "scale": [1, 1, 1], "color": [1, 1, 1, 1], "voxel": {"veins": [{"cell": [1, -2, 3], "is": {"middle": {"x": 200, "y": -40, "z": 50}, "along": {"x": 1, "y": 0, "z": 0}, "across": {"x": 0, "y": 0, "z": 1}, "halfLength": 40, "halfHeight": 30, "halfThick": 1.25, "seed": 77, "is": 8}, "open": false, "known": true}], "oilFields": [{"middle": {"x": 300, "y": 0, "z": 0}, "rest": -100, "water": -120, "pores": 1000, "oil": 650, "first": 1500000, "pressure": 1300000}],
         "wells": [{"at": {"x": 310, "y": 0, "z": 0}, "is": {"bore": {"depth": 105, "reach": 100, "mud": 1200, "oil": 0.5, "harm": 1}, "given": 40, "spilled": 10, "turn": {"x": 0, "y": 0, "z": 0, "w": 1}}}], "seed": 9, "extent": 16384, "brickDepth": 13, "procedural": ")" +
                           (kExamples / "ForgeWater/Flat.procedural").string() + "\"}}";
 
@@ -138,7 +138,7 @@ TEST_F(Scene, SavedForTheEditor) {
   std::string json = text.str();
   std::erase_if(json, [](char c) { return c == ' ' || c == '\n'; });
   for (const char* wanted : {"\"environment\":\"../sky.hdr\"", "\"news\":[1,2.5]", "\"path\":\"../lamp.glb\"", "\"script\":{\"name\":\"Glow\",\"parameters\":\"a=1\"}",
-                             "\"no.such\"", "\"openFraction\":0.75", "\"enabled\":false", "\"programRunning\":true", "\"controllerName\":\"dam\"", "\"drilled\":62.5", "\"oil\":0.25", "\"oilFields\":[{", "\"pores\":1000", "\"wells\":[{", "\"given\":40", "\"geology\":{\"seed\":4000000000}", "\"nextPartId\":10",
+                             "\"no.such\"", "\"openFraction\":0.75", "\"enabled\":false", "\"programRunning\":true", "\"controllerName\":\"dam\"", "\"drilled\":62.5", "\"oil\":0.25", "\"veins\":[{", "\"halfThick\":1.25", "\"known\":true", "\"oilFields\":[{", "\"pores\":1000", "\"wells\":[{", "\"given\":40", "\"geology\":{\"seed\":4000000000}", "\"nextPartId\":10",
                              "\"color\":[0.1,1,1,1]", "\"distance\":7", "\"scale\":[1.6666666,3.3333333,1.6666666]"})
     EXPECT_NE(json.find(wanted), std::string::npos) << wanted << "\n" << json;
   EXPECT_EQ(json.find("Gone"), std::string::npos);

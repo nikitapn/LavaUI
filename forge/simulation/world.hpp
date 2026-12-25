@@ -163,6 +163,14 @@ struct Hole {
   DVec3 at;
   Well is;
 };
+/// A vein, by which of the areas it is in.
+struct Lode {
+  std::array<int64_t, 3> cell{};
+  Vein is;
+  bool open = false;   ///< to be seen without digging
+  bool known = false;  ///< and guests are told of it
+};
+bool sound(const Lode& lode);
 /// What a tank or a generator has of oil, and can have, m3.
 struct OilIn {
   double held = 0, holds = 0;
@@ -256,6 +264,11 @@ struct Land {
   std::optional<Geology> geology;
   /// Of the traps somebody drilled near, those without oil as well.
   std::vector<OilField> fields;
+  /// Of ore, those somebody came near to.
+  std::vector<Lode> veins;
+  std::optional<DVec3> watched;  ///< from there, by who has no player
+  /// Dug out and not lying about yet, m3: iron and copper.
+  std::array<double, 2> crumbs{};
   bool waterStopped = false;
   std::vector<DVec3> sharedRound;
   std::vector<Cut> cuts;
@@ -552,6 +565,12 @@ struct Simulation::World {
   /// The share of water in what the well under a wellhead gives.
   double wetOf(entt::entity head);
   void mixMud();
+  void survey(Land& in, DVec3 place);
+  void find(Land& in, Lode& lode);
+  void lookForOre();
+  /// What of it was ore, m3: iron and copper.
+  std::array<double, 2> mine(Land& in, const Cut& cut);
+  void crumble(Land& in, const Cut& cut, const std::array<double, 2>& ore);
   void heap(Land& in, entt::entity tank, double from, double to);
   void spill(Land& in, entt::entity well);
   void tradeWater(Land& in);

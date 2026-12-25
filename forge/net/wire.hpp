@@ -296,6 +296,11 @@ void io(A& a, Input& i) {
 // MARK: What there is
 
 template <class A>
+void io(A& a, Vein& v) {
+  io(a, v.middle), io(a, v.along), io(a, v.across), io(a, v.halfLength), io(a, v.halfHeight), io(a, v.halfThick), io(a, v.seed), io(a, v.is);
+  needs(a, v.sound());
+}
+template <class A>
 void io(A& a, Cut& c) {
   io(a, c.at), io(a, c.radius), io(a, c.add), io(a, c.on), io(a, c.shape), io(a, c.material), io(a, c.paint), io(a, c.keep);
   if (c.shape != Cut::Shape::Ball) io(a, c.turn);

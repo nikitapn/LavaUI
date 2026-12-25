@@ -29,6 +29,7 @@ struct Voxel {
   std::optional<float> gravity;
   std::vector<Spring> springs;
   std::vector<OilField> oilFields;
+  std::vector<Lode> veins;
   std::vector<Hole> wells;
 };
 struct Primitive {
@@ -224,6 +225,10 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     for (const OilField& f : v.oilFields) {
       if (!sound(f)) return "an oil field of the scene makes no sense";
       w.land->fields.push_back(f);
+    }
+    for (const Lode& l : v.veins) {
+      if (!sound(l)) return "a vein of the scene makes no sense";
+      w.land->veins.push_back(l);
     }
     for (const auto& h : v.wells)
       if (!sound(h.is) || !well(*w.land, h.at, h.is)) return "a well of the scene makes no sense";

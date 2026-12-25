@@ -13,6 +13,11 @@
 #include "tracy/Tracy.hpp"
 
 namespace cms {
+
+// Filled ground (LF_CMS_MAT_FILLED_ROCK, LF_CMS_MAT_FILLED) stays that, or a
+// vein would come back in a hole that was dug and filled.
+static constexpr bool isFilled(u8 material) { return material == 6 || material == 7; }
+static constexpr u8 overFilled(u8 was, u8 to) { return isFilled(was) && to <= 1 ? u8(7 - to) : to; }
 namespace {
 
 // Root of f along [p0, p1] by bisection, given the two end values. The brushes
@@ -1270,7 +1275,7 @@ void BrickField::prepareEdit(const Stroke& s, EditRecord& rec, std::vector<u32>&
       const float reach = n.edited ? nodeScale(n.depth) : targetScale;
       if (s.distance(c) > halfDiag + margin + reach) hit = false;
       else if (!n.edited && !n.editsBelow && n.uniform != 0 && !s.paintOnly) {
-        if (s.add && n.uniform < 0 && s.material == 0) hit = false;
+        if (s.add && n.uniform < 0 && (s.material == 0 || isFilled(s.material))) hit = false;
         else if (!s.add && n.uniform > 0) hit = false;
       }
     }
@@ -1543,8 +1548,8 @@ EditStats BrickField::applyStroke(const Stroke& s) {
           const float v = unpackValue(b.corner[ci], b.scale);
           const float d = s.distance(p);
           if (s.paintOnly) {
-            if (d <= spacing && b.material(ci) != s.material) {
-              b.setMaterial(ci, s.material);
+            if (const u8 to = overFilled(b.material(ci), s.material); d <= spacing && b.material(ci) != to) {
+              b.setMaterial(ci, to);
               ++changed;
             }
             continue;
@@ -1555,8 +1560,9 @@ EditStats BrickField::applyStroke(const Stroke& s) {
             b.corner[ci] = q;
             ++changed;
           }
-          if (s.material != 0 && d <= spacing) {
-            b.setMaterial(ci, s.material);
+          // What was there already is not filled.
+          if (s.material != 0 && d <= spacing && !(isFilled(s.material) && v < 0.0f)) {
+            b.setMaterial(ci, overFilled(b.material(ci), s.material));
           }
         }
       }

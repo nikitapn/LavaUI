@@ -131,13 +131,15 @@ void Ground::unpin(DVec3 at, double reach) {
 bool apply(LFCmsVolume* to, const Cut& c) {
   if (c.undo) return lf_cms_undo(to) != 0;
   const Vec3 at(c.at), x = c.turn.turn({1, 0, 0}), y = c.turn.turn({0, 1, 0}), z = c.turn.turn({0, 0, 1});
+  // Rock that somebody put there has no ore in it.
+  const uint8_t material = c.add && !c.paint && c.material <= LF_CMS_MAT_ROCK ? uint8_t(LF_CMS_MAT_FILLED - c.material) : c.material;
   const float axes[9] = {x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z};
   switch (c.shape) {
-    case Cut::Shape::Ball: lf_cms_apply_sphere(to, at.x, at.y, at.z, c.radius, c.add, c.material, c.paint); break;
-    case Cut::Shape::Box: lf_cms_apply_box(to, at.x, at.y, at.z, c.radius, c.radius, c.radius, axes, c.add, c.material, c.paint); break;
+    case Cut::Shape::Ball: lf_cms_apply_sphere(to, at.x, at.y, at.z, c.radius, c.add, material, c.paint); break;
+    case Cut::Shape::Box: lf_cms_apply_box(to, at.x, at.y, at.z, c.radius, c.radius, c.radius, axes, c.add, material, c.paint); break;
     case Cut::Shape::Stamp:
       if (!c.stamp) return false;
-      lf_cms_apply_stamp(to, c.stamp->get(), at.x, at.y, at.z, axes, c.radius / c.stamp->half(), c.add, c.material, c.paint);
+      lf_cms_apply_stamp(to, c.stamp->get(), at.x, at.y, at.z, axes, c.radius / c.stamp->half(), c.add, material, c.paint);
       break;
   }
   return true;
@@ -198,6 +200,11 @@ std::shared_ptr<const Stamp> Stamp::make(std::span<const Vec3> vertices, std::sp
   return nullptr;
 }
 Stamp::~Stamp() { lf_cms_stamp_destroy(stamp_); }
+
+bool Ground::natural(DVec3 at) const {
+  const float p[3] = {float(at.x), float(at.y), float(at.z)};
+  return lf_cms_material_at(volume_, p) <= LF_CMS_MAT_ROCK;
+}
 
 bool Ground::solid(DVec3 at) const {
   const float p[3] = {float(at.x), float(at.y), float(at.z)};

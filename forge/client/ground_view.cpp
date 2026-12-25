@@ -56,6 +56,7 @@ std::unique_ptr<GroundView> GroundView::make(LFRenderer* renderer, const Shown& 
     error = why;
     return nullptr;
   }
+  view->show(world.veins(on));
   LFMaterial m{};
   std::ranges::fill(m.color, 1.0f);
   m.roughness = 0.9f, m.normal_strength = 1, m.shading_model = LF_SHADING_VOXEL;
@@ -92,6 +93,14 @@ bool GroundView::cut(const Cut& cut) {
   if (cut.undo && kept_) return false;
   if (!cut.undo) kept_ = cut.keep;
   return apply(volume_, cut);
+}
+
+void GroundView::show(std::span<const Vein> veins) {
+  drop(staging_);
+  quiet_ = 0;
+  std::vector<LFCmsVein> all;
+  for (const Vein& v : veins) all.push_back(toC(v));
+  lf_cms_set_veins(volume_, all.data(), uint32_t(all.size()));
 }
 
 void GroundView::advance(DVec3 eye, float focal) {

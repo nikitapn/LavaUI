@@ -284,6 +284,9 @@ void Host::greet(Observer& o, const Hello& hello) {
       say(o, written(ToClient(Rivers{WorldId(i), std::move(*rivers)})));
   }
 
+  for (size_t i = 0; i < files_.size(); ++i)
+    if (auto veins = world_.veins(WorldId(i)); !veins.empty()) say(o, written(ToClient(Veins{WorldId(i), std::move(veins)})));
+
   // Where they were, or will come in.
   o.expected = {options_.spawn, options_.on};
   if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) o.expected = placeOf(it->second).value_or(o.expected);
@@ -470,6 +473,7 @@ void Host::after(const Changes& changes) {
   std::vector<Cut> cuts;
   std::ranges::copy_if(changes.cuts, std::back_inserter(cuts), [](const Cut& c) { return !c.undo && !c.stamp; });
   if (!cuts.empty()) all.push_back(written(ToClient(Cuts{std::move(cuts)})));
+  for (const auto& found : changes.veins) all.push_back(written(ToClient(Veins{found.on, {found.vein}})));
   if (changes.sky) all.push_back(written(ToClient(Heavens{world_.sky()})));
   for (const auto& l : changes.levels) all.push_back(written(ToClient(Levels{l.on, l.change})));
   if (changes.tick % kRivers == 0)

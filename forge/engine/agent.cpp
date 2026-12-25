@@ -148,6 +148,12 @@ struct AgentNode {
   std::string name, kind, thing;
   uint32_t world = 0;
 };
+struct AgentVein {
+  std::string is;
+  Point at{}, along{}, across{};
+  double length = 0, height = 0, thick = 0;  ///< all of it, m
+  bool known = false;
+};
 struct AgentOil {
   std::array<double, 3> at;
   double wide, deep, bar, m3;
@@ -160,6 +166,7 @@ struct AgentReply {
   std::optional<std::vector<AgentPiece>> pieces;
   std::optional<std::vector<AgentReading>> readings;
   std::optional<std::vector<AgentOil>> oil;
+  std::optional<std::vector<AgentVein>> veins;
   /// What the middle of the picture is on, and where on a touchscreen.
   std::optional<uint32_t> aimed;
   std::optional<float> x, y;
@@ -521,6 +528,11 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (ask.seed) w.setGeology(uint32_t(*ask.seed));
       reply.oil.emplace();
       for (const OilSpot& s : w.prospect(ask.near ? place(*ask.near) : engine_.camera().eye(), on())) reply.oil->push_back({{s.at.x, s.at.y, s.at.z}, s.wide, s.deep, s.pressure / 1e5, s.oil});
+      reply.veins.emplace();
+      for (const OreSpot& s : w.lodes(ask.near ? place(*ask.near) : engine_.camera().eye(), on())) {
+        const Vein& v = s.vein;
+        reply.veins->push_back({nameOf(v.is), {v.middle.x, v.middle.y, v.middle.z}, {v.along.x, v.along.y, v.along.z}, {v.across.x, v.across.y, v.across.z}, v.halfLength * 2.0, v.halfHeight * 2.0, v.halfThick * 2.0, s.known});
+      }
     } else if (cmd == "things") {
       // The nearest first: of a kind, round a place.
       const Shown& w = shown();

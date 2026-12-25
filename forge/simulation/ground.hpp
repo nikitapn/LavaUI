@@ -47,6 +47,8 @@ class Ground {
   /// back.
   std::optional<Box> cut(const Cut& cut);
   bool solid(DVec3 at) const;
+  /// Nobody filled it in or soiled it.
+  bool natural(DVec3 at) const;
   /// Where a ray from anywhere meets it.
   std::optional<DVec3> along(DVec3 origin, Vec3 direction) const;
 

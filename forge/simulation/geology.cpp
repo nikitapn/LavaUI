@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
+
+#include "lava_forge_cms.h"
 
 namespace forge {
 
@@ -25,7 +28,7 @@ double dice(uint32_t seed, int64_t x, int64_t y, int64_t z) {
 }  // namespace
 
 const char* nameOf(Rock rock) {
-  constexpr std::array<const char*, kRocks> kNames{"soil", "clay", "sandstone", "shale", "limestone", "granite", "OIL"};
+  constexpr std::array<const char*, kRocks> kNames{"soil", "clay", "sandstone", "shale", "limestone", "granite", "OIL", "IRON ORE", "COPPER ORE"};
   return size_t(rock) < kNames.size() ? kNames[size_t(rock)] : "rock";
 }
 
@@ -96,6 +99,60 @@ std::optional<double> Geology::reservoir(const Trap& trap, double ground) const 
   return best;
 }
 
+std::vector<Geology::Lode> Geology::lodes(DVec3 place) const {
+  /// How wide the areas are that have one vein or none, m.
+  constexpr double kApart = 220;
+  std::vector<Lode> out;
+  const auto level = [&](DVec3 p) { return radius_ > 0 ? normalized(p) * radius_ : DVec3{p.x, 0, p.z}; };
+  const DVec3 here = level(place) * (1 / kApart);
+  const int64_t cx = int64_t(std::floor(here.x)), cy = int64_t(std::floor(here.y)), cz = int64_t(std::floor(here.z));
+  for (int64_t x = cx - 1; x <= cx + 1; ++x)
+    for (int64_t y = cy - 1; y <= cy + 1; ++y)
+      for (int64_t z = cz - 1; z <= cz + 1; ++z) {
+        const auto roll = [&](uint32_t what) { return dice(seed_ ^ (0x0fe0u + what * 0x2545f491u), x, y, z); };
+        // Only a shell as thick as one area counts, as for the traps.
+        const DVec3 at = DVec3{double(x) + roll(1), double(y) + roll(2), double(z) + roll(3)} * kApart;
+        if (roll(4) > 0.55 || std::abs(height(at)) > kApart / 2) continue;
+        Lode& lode = out.emplace_back(Lode{{x, y, z}, level(at), {}});
+        for (uint32_t i = 0; i < lode.rolls.size(); ++i) lode.rolls[i] = roll(5 + i);
+      }
+  return out;
+}
+
+Vein Geology::vein(const Lode& lode, DVec3 ground, Vec3 up, bool* open) const {
+  const auto& r = lode.rolls;
+  constexpr double kPi = std::numbers::pi;
+  const Vec3 side = normalized(cross(std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}, up)), front = cross(up, side);
+  const double way = r[0] * 2 * kPi, lean = (r[1] - 0.5) * 1.2;
+  const Vec3 along = normalized(side * float(std::cos(way)) + front * float(std::sin(way)));
+  const Vec3 flat = normalized(cross(along, up));
+  Vein v;
+  v.along = along, v.across = normalized(flat * float(std::cos(lean)) + up * float(std::sin(lean)));
+  v.halfLength = float(32 + 45 * r[2]), v.halfHeight = float(24 + 26 * r[3]), v.halfThick = float(0.7 + 0.8 * r[4]);
+  // Half of them can be seen at the top of the ground, and the rest is found
+  // with a drill, or by luck.
+  const bool shows = r[5] < 0.5;
+  v.middle = ground - DVec3(up) * (shows ? v.halfHeight * 0.65 : v.halfHeight + 8 + 60 * (r[5] - 0.5));
+  v.seed = uint32_t(r[6] * 4294967295.0), v.is = r[7] < 0.62 ? Rock::Iron : Rock::Copper;
+  if (open) *open = shows;
+  return v;
+}
+
+LFCmsVein toC(const Vein& v) {
+  return {{v.middle.x, v.middle.y, v.middle.z}, {v.along.x, v.along.y, v.along.z}, {v.across.x, v.across.y, v.across.z}, v.halfLength, v.halfHeight, v.halfThick, v.seed, v.is == Rock::Copper ? 2u : 1u};
+}
+
+double Vein::share(DVec3 at) const {
+  const LFCmsVein vein = toC(*this);
+  const double p[3] = {at.x, at.y, at.z};
+  return double(lf_cms_vein_share(&vein, p));
+}
+
+bool Vein::sound() const {
+  return std::isfinite(middle.x + middle.y + middle.z) && std::abs(length(along) - 1) < 1e-3f && std::abs(length(across) - 1) < 1e-3f && std::abs(dot(along, across)) < 1e-3f && halfLength > 1 && halfLength < 1000 &&
+         halfHeight > 1 && halfHeight < 1000 && halfThick > 0 && halfThick < 20 && (is == Rock::Iron || is == Rock::Copper);
+}
+
 double Geology::bend(DVec3 place) const {
   const DVec3 here = radius_ > 0 ? normalized(place) * radius_ : DVec3{place.x, 0, place.z};
   double up = 12 * hills(here, 1500, 0x0b1du) + 2 * hills(here, 300, 0x5afeu);
@@ -115,14 +172,16 @@ Rock Geology::at(DVec3 place, double under) const {
   return over == layers_.begin() ? Rock::Granite : std::prev(over)->is;
 }
 
-void Geology::log(DVec3 top, double to, std::vector<Bed>& beds) const {
+void Geology::log(DVec3 top, double to, std::vector<Bed>& beds, const std::function<std::optional<Rock>(DVec3)>& ore) const {
   const DVec3 up = radius_ > 0 ? normalized(top) : DVec3{0, 1, 0};
   // Counted in looks, or a log that grew bit by bit would differ from one made
   // at once.
   int look = beds.empty() ? 0 : int(std::lround(double(beds.back().to) / kLook));
   for (; (look + 1) * kLook <= to + 1e-6; ++look) {
     const double under = (look + 0.5) * kLook;
-    const Rock is = at(top - up * under, under);
+    const DVec3 there = top - up * under;
+    Rock is = at(there, under);
+    if (const auto other = ore ? ore(there) : std::nullopt) is = *other;
     if (beds.empty() || beds.back().is != is) {
       if (beds.size() == kMostBeds) return;
       beds.push_back({is, 0});

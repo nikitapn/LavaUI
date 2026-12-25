@@ -650,6 +650,10 @@ void View::apply(const Changes& changes) {
   }
   for (const EntityId id : changes.screens) screens_->changed(id);
   for (const EntityId id : changes.readings) screens_->changed(id);
+  std::set<WorldId> richer;
+  for (const auto& found : changes.veins) richer.insert(found.on);
+  for (const WorldId on : richer)
+    if (on < sides_.size() && sides_[on].ground) sides_[on].ground->show(world_->veins(on));
   std::set<WorldId> anew;
   for (const Cut& cut : changes.cuts) {
     Side& s = sides_[cut.on];

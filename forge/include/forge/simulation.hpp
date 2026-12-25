@@ -67,6 +67,12 @@ struct OilSpot {
   double oil = 0;       ///< m3
 };
 
+/// And of a vein, also of one nobody found yet.
+struct OreSpot {
+  Vein vein;
+  bool known = false;
+};
+
 /// Another world whose surface is nearer in the sky than that of its own, by
 /// enough not to be passed to and fro half way: where it is in that one.
 struct Nearer {
@@ -517,6 +523,8 @@ class Shown {
   virtual std::optional<GroundSpec> groundSpec(WorldId on = 0) const = 0;
   virtual std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const = 0;
   virtual bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const = 0;
+  /// The ore that was laid bare so far.
+  virtual std::vector<Vein> veins(WorldId on = 0) const = 0;
   /// How high the sea stands, m over the datum.
   virtual std::optional<double> sea(WorldId on = 0) const = 0;
   /// The one over all of them, or none: then the light stands still.
@@ -631,6 +639,7 @@ class Simulation : public Shown {
   void setGeology(uint32_t seed);
   /// The nearest traps, by looking them up.
   std::vector<OilSpot> prospect(DVec3 round, WorldId on = 0);
+  std::vector<OreSpot> lodes(DVec3 round, WorldId on = 0);
 
   /// What a player holds down from the next tick on. Older than what is known
   /// already, it is left out.
@@ -691,6 +700,7 @@ class Simulation : public Shown {
   std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
   std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
+  std::vector<Vein> veins(WorldId on = 0) const override;
   std::optional<double> sea(WorldId on = 0) const override;
   const std::optional<Sky>& sky() const override;
   double skyTime(double between = 1) const override;

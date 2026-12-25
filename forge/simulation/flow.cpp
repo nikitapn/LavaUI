@@ -77,13 +77,18 @@ void Simulation::World::receive(Land& in) {
 
 /// Nothing may be reading the ground, and the lakes know of what was dug before.
 void Simulation::World::dig(Land& in) {
-  for (const Cut& cut : std::exchange(in.cuts, {})) {
+  for (Cut cut : std::exchange(in.cuts, {})) {
+    // No undo puts ore back that lies about already.
+    const auto ore = mine(in, cut);
+    const bool mined = !cut.keep && ore[0] + ore[1] > 0;
+    cut.keep |= mined;
     const auto box = in.ground->cut(cut);
     next.cuts.push_back(cut);
     if (!box) continue;
     rouseIn(in, *box);
     if (in.water) in.water->disturbed(), in.water->opened(*box);
     in.unfollowed = true;
+    if (mined) crumble(in, cut, ore);
   }
 }
 

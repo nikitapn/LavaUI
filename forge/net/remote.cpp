@@ -434,6 +434,14 @@ void Remote::sure(const Bytes& bytes) {
       if (c.on >= copies_.size()) return fail(kNowhere);
       in(c.on).digs.push_back(c);
     }
+  } else if (auto* found = std::get_if<Veins>(&*message)) {
+    if (found->on >= copies_.size()) return fail(kNowhere);
+    veins_.resize(copies_.size());
+    for (const Vein& v : found->veins) {
+      // Never so many that drawing them would take for ever.
+      if (veins_[found->on].size() >= 4096) break;
+      veins_[found->on].push_back(v), next_.veins.push_back({found->on, v});
+    }
   } else if (auto* change = std::get_if<Levels>(&*message)) {
     if (change->on >= copies_.size()) return fail(kNowhere);
     in(change->on).levels.push_back(std::move(change->change));

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <mutex>
 #include "lava_forge_cms.h"
+#include "voxel/cms/vein.hpp"
 #include "voxel/cms/collision_mesh.hpp"
 #include "voxel/cms/compute_device.hpp"
 #include "voxel/cms/water_tiles.hpp"
@@ -200,6 +201,8 @@ struct LFCmsVolume {
   float pixelError = 2.0f;
   cms::LodView lastCutView{vec3(1e30f), 0.0f, 0.0f};
 
+  std::vector<cms::Vein> veins;
+
   bool gpuActive() const { return useGpu && gpuMesher != nullptr; }
 
   // The active mesher's per-block cache, whichever it is.
@@ -224,7 +227,7 @@ struct LFCmsVolume {
     const vec3 f = hlslpp::clamp(g - c0.asFloat(), vec3(0.0f), vec3(1.0f));
     cms::SurfaceLayers autoW;
     bool computedAuto = false;
-    float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f, wGrass = 0.0f, wOil = 0.0f;
+    float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f, wGrass = 0.0f, wOil = 0.0f, wDug = 0.0f, wSoil = 0.0f;
     for (int k = 0; k < 8; ++k) {
       const cms::ivec3 off = cms::cornerOffset(k);
       const float wt = (off.x ? f.x : 1.0f - f.x) *
@@ -234,6 +237,9 @@ struct LFCmsVolume {
       const u8 mat = field.cornerMaterial((c0 + off) * stride, stride);
       switch (mat) {
         case LF_CMS_MAT_ROCK:
+          wDug += wt;
+          break;
+        case LF_CMS_MAT_FILLED_ROCK:
           break;
         case LF_CMS_MAT_DIRT:
           wDirt += wt;
@@ -248,6 +254,7 @@ struct LFCmsVolume {
           wOil += wt;
           break;
         default:
+          if (mat == LF_CMS_MAT_AUTO) wSoil += wt;
           if (!computedAuto) {
             autoW = autoMaterialWeights(p, nm, field, flow, field.cellSize() * float(stride), sites);
             computedAuto = true;
@@ -263,6 +270,19 @@ struct LFCmsVolume {
     // Beyond what those two can be, oil: 3 is all of it.
     v.uv[0] = wDirt - wIce + 3.0f * wOil;
     v.uv[1] = wSnow - wGrass;
+    // Ore goes into how long the normal is, for there is no other place left:
+    // 1 of iron makes it 2, and 1 of copper 3.
+    if (!veins.empty() && wDug + wSoil > 0.0f) {
+      double most = 0.0;
+      uint32_t kind = 0;
+      for (const cms::Vein& vein : veins)
+        if (double share = vein.share(p.x, p.y, p.z); share > 0.0) {
+          share *= double(wDug) + (wSoil > 0.0f ? double(wSoil) * vein.worn(p.x, p.y, p.z) : 0.0);
+          if (share > most) most = share, kind = vein.is.kind;
+        }
+      const float longer = 1.0f + float(most) * float(kind);
+      for (float& n : v.normal) n *= longer;
+    }
     return v;
   }
 
@@ -3210,6 +3230,45 @@ int32_t lf_cms_solid_at(const LFCmsVolume* vol, const float point[3]) try {
 } catch (const cms::PlanetAsset::ReadError& error) {
   vol->failTerrain(error);
   return 0;
+}
+
+uint8_t lf_cms_material_at(const LFCmsVolume* vol, const float point[3]) try {
+  if (!vol || (vol->pending.valid() && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return 0;
+  if (!vol->terrainError.empty() || vol->field.empty()) return 0;
+  return vol->field.cornerMaterial(vol->field.cellIndexOf(vec3(point[0], point[1], point[2])));
+} catch (const cms::PlanetAsset::ReadError& error) {
+  vol->failTerrain(error);
+  return 0;
+}
+
+float lf_cms_vein_share(const LFCmsVein* vein, const double point[3]) {
+  return vein ? float(cms::Vein(*vein).share(point[0], point[1], point[2])) : 0.0f;
+}
+
+void lf_cms_set_veins(LFCmsVolume* vol, const LFCmsVein* veins, uint32_t count) {
+  if (!vol) return;
+  vol->finish();
+  std::vector<cms::Vein> now;
+  for (uint32_t i = 0; i < count; ++i) now.emplace_back(veins[i]);
+  const auto same = [](const cms::Vein& a, const cms::Vein& b) { return std::memcmp(&a.is, &b.is, sizeof a.is) == 0; };
+  std::vector<cms::Vein> other;
+  for (const cms::Vein& v : now)
+    if (std::ranges::none_of(vol->veins, [&](const auto& w) { return same(v, w); })) other.push_back(v);
+  for (const cms::Vein& v : vol->veins)
+    if (std::ranges::none_of(now, [&](const auto& w) { return same(v, w); })) other.push_back(v);
+  vol->veins = std::move(now);
+  if (other.empty() || !vol->terrainError.empty() || vol->field.empty()) return;
+  // The ground is as it was, so nothing is meshed again: only its colours are
+  // worked out anew, and those of all the veins in one go.
+  vol->schedule([vol, other = std::move(other)] {
+    if (!vol->meshed) return;
+    const vec3 margin(vol->field.cellSize() * 2.0f);
+    for (const cms::Vein& v : other) {
+      const vec3 middle(float(v.is.middle[0]), float(v.is.middle[1]), float(v.is.middle[2])), reach(float(v.reach));
+      const auto [a, b] = vol->field.updateBounds(middle - reach - margin, middle + reach + margin);
+      vol->forgetBrickChunks(a, b);
+    }
+  });
 }
 
 void lf_cms_collision_mesh_data(const LFCmsCollisionMesh* mesh, const float** xyz, uint32_t* vertex_count,

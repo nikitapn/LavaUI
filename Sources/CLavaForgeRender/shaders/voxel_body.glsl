@@ -366,6 +366,19 @@ void main() {
   float pooled = oil * smoothstep(0.62, 0.35, midN);
   albedo = mix(albedo, mix(vec3(0.020, 0.013, 0.008), vec3(0.006, 0.005, 0.004), pooled), oil);
 
+  // A vein of ore: see makeVertex in lava_forge_cms.cpp for the length of the
+  // normal. Copper has a rim of rust round it.
+  float lode = length(vNormal) - 1.0 + (midN - 0.5) * 0.35 + (fineN - 0.5) * 0.3;
+  float ore = length(vNormal) > 1.02 ? smoothstep(0.3, 0.6, lode) : 0.0;
+  float copper = ore * smoothstep(1.25, 1.6, lode);
+  float grain = triNoise(p * 17.0, triW);
+  float specks = 0.6 * smoothstep(0.62, 0.78, grain) * smoothstep(0.4, 0.6, fineN) * fineDetail;
+  vec3 rust = mix(vec3(0.045, 0.017, 0.012), vec3(0.215, 0.080, 0.032), clamp(midN * 0.9 + fineN * 0.8 - 0.35, 0.0, 1.0));
+  vec3 green = mix(vec3(0.020, 0.062, 0.048), vec3(0.060, 0.235, 0.165), clamp(midN * 0.9 + fineN * 0.8 - 0.35, 0.0, 1.0));
+  vec3 oreCol = mix(mix(rust, vec3(0.30, 0.27, 0.25), specks), mix(green, vec3(0.55, 0.24, 0.10), specks), copper);
+  oreCol *= mix(0.6, 1.1, rockH);
+  albedo = mix(albedo, oreCol, ore);
+
   // Triplanar bump perturbation in local space, from the analytic gradient.
   vec3 grad = terrainHeightGrad(p, triW, wRock, wDirt, wSnow, wIce, wGrass);
   // Project gradient onto the surface tangent plane so it only tilts N.
@@ -379,7 +392,8 @@ void main() {
                     mix(0.44, 0.20, glint) * wSnow + 0.14 * wIce + 0.95 * wGrass;
   float roughness = clamp(baseRough * clamp(mat.pbr.y / 0.88, 0.35, 1.4), 0.08, 0.98);
   roughness = mix(roughness, mix(0.42, 0.10, pooled), oil);
-  float metallic = clamp(mat.pbr.x, 0.0, 1.0);
+  roughness = mix(roughness, mix(0.62, 0.30, specks), ore);
+  float metallic = max(clamp(mat.pbr.x, 0.0, 1.0), ore * specks * 0.85);
   float alpha = roughness * roughness;
   vec3 F0 = mix(vec3(0.04), albedo, metallic);
 

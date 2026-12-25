@@ -1515,6 +1515,44 @@ TEST(CmsAsync, BackToBackEditsPreserveUnacknowledgedChanges) {
   lf_cms_set_uniform_level(vol, 1); // destroy while a job is outstanding
 }
 
+// Many veins at once are many regions, and the worker takes one at a time. Ore
+// makes the normals longer (makeVertex), and only of ground nobody filled.
+TEST(CmsAsync, VeinsShowInTheGroundAndNotInWhatWasFilled) {
+  std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
+  auto* vol = owner.get();
+  lf_cms_set_async(vol, 1);
+  // Generated, as all ground of the game is. Baked ground forgets what is deep
+  // inside of what was filled.
+  char why[256]{};
+  ASSERT_EQ(lf_cms_generate(vol, LF_CMS_SCENE_TERRAIN, 128, 5, 0, 0, 0, 0, 1, nullptr, why, sizeof why), 0) << why;
+  ASSERT_GE(waitForCut(vol), 0);
+  const auto longest = [&](float x0, float x1) {
+    const LFCmsVertex* v;
+    const uint32_t* i;
+    uint32_t n, m;
+    float most = 0;
+    lf_cms_mesh_data(vol, &v, &n, &i, &m);
+    for (uint32_t k = 0; k < n; ++k)
+      if (v[k].position[0] >= x0 && v[k].position[0] < x1) most = std::max(most, std::hypot(v[k].normal[0], v[k].normal[1], v[k].normal[2]));
+    return most;
+  };
+  EXPECT_LT(longest(-64, 64), 1.01f);
+  std::vector<LFCmsVein> veins;
+  for (int k = 0; k < 12; ++k) veins.push_back({{-44.0 + 8 * k, 0, 0}, {0, 0, 1}, {1, 0, 0}, 50, 60, 1.5f, uint32_t(k), k < 6 ? 1u : 2u});
+  for (int round = 0; round < 6; ++round) {
+    lf_cms_set_veins(vol, veins.data(), uint32_t(round % 2 ? veins.size() : 3));
+    if (round % 3 == 0) lf_cms_apply_sphere(vol, float(round), 0, 0, 6, 0, LF_CMS_MAT_ROCK, 0);
+  }
+  ASSERT_GE(waitForCut(vol), 0);
+  EXPECT_NEAR(longest(-64, -2), 2, 0.02f);
+  EXPECT_NEAR(longest(6, 64), 3, 0.02f);
+  // All of it filled over, and dug into again.
+  lf_cms_apply_box(vol, 0, 0, 0, 70, 60, 70, nullptr, 1, LF_CMS_MAT_FILLED_ROCK, 0);
+  lf_cms_apply_sphere(vol, 0, 60, 0, 20, 0, LF_CMS_MAT_ROCK, 0);
+  ASSERT_GE(waitForCut(vol), 0);
+  EXPECT_LT(longest(-64, 64), 1.01f);
+}
+
 // The chunk sync keeps each brick's chunk vertices between syncs. A paint
 // stroke changes materials without remeshing, and vertices sample the corner
 // materials around them, across brick borders too: the cache must drop every

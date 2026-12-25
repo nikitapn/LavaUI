@@ -89,7 +89,12 @@ void Simulation::World::bite(Land& in, DVec3 top, const Quat& turn, double from,
 /// What it brought up so far. Oil is where the fields are, which the layers
 /// know nothing of.
 void Simulation::World::logCore(Land& in, DVec3 at, Drill& drill) {
-  geology(in).log(at, drill.oil > 0 ? std::min(drill.depth, drill.oil) : drill.depth, drill.beds);
+  survey(in, at);
+  geology(in).log(at, drill.oil > 0 ? std::min(drill.depth, drill.oil) : drill.depth, drill.beds, [&](DVec3 p) -> std::optional<Rock> {
+    for (const Lode& l : in.veins)
+      if (l.is.share(p) >= 0.5) return l.is.is;
+    return std::nullopt;
+  });
   if (drill.oil <= 0 || drill.depth <= drill.oil) return;
   if (drill.beds.empty() || drill.beds.back().is != Rock::Oil) drill.beds.push_back({Rock::Oil, 0});
   drill.beds.back().to = float(drill.depth);

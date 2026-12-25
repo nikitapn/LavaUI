@@ -1,6 +1,6 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed. Steps 0 to 4 are built, the rest is not.** Numbers marked
+**Status: agreed. Steps 0 to 5 are built, the rest is not.** Numbers marked
 *guess* are to be tuned by playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
@@ -23,9 +23,8 @@ keep it under control.
 Geology goes into it as one more optional part, like `turning` and `motors` for
 the grid. It needs a file of its own only if core logs grow to megabytes.
 
-**Ore needs no saved layer.** It is a value of the [material byte](#ore) that the
-voxels have. The function gives it for untouched ground, and the ground's edits
-keep it where somebody dug.
+**Ore needs no saved layer.** The [few numbers of a vein](#ore) give it for every
+place, and the ground's edits keep where somebody filled something in.
 
 ### The seed is a secret
 
@@ -47,8 +46,8 @@ A guest who knew the geology seed could compute every oil field. So:
 One function, `Geology::at` ([geology.cpp](../forge/simulation/geology.cpp)), gives the kind of rock at any point: topsoil, clay,
 sandstone, shale, limestone, granite. Layers go by height over the planet's
 middle, bent by slow noise. They do not follow the surface, so a valley or a pit
-cuts through them. The walls of a pit do not show them yet: that comes with the
-[material byte](#ore).
+cuts through them. The walls of a pit do not show them, for the
+[reason given under ore](#ore).
 
 An oil trap bends the layers over it into a dome:
 
@@ -206,33 +205,36 @@ above, which is there to show how the numbers fit.
 ## Ore
 
 Veins are thin sheets that follow a crack through the layers, so one that shows on
-a hillside can be followed down.
+a hillside can be followed down. A vein is a few numbers: its middle, two
+directions, how long (64 to 154 m), high (48 to 100 m) and thick (1.4 to 3 m) it is, a
+seed for how it bends, and iron or copper. From those anybody works out alike how
+much of a place is ore ([vein.hpp](../Sources/CLavaForgeCMS/voxel/cms/vein.hpp)).
 
-A vein is a value of the material byte: today that is automatic, rock, dirt, snow
-or ice. The byte is not kept for a whole planet. `Generator::material` computes
-it for a point (procedural recipes use that already), and only bricks that
-somebody edited store it, a byte for each corner. So ore is one more function
-behind `cornerMaterial`, and what is dug comes from the same walk through the
-bricks that digs it: how much solid went from corners that say ore.
+**Where they are.** The server rolls them from the geology's seed, about one for
+each two areas of 220 m, and also on worlds without air. Half of them come out of the ground,
+in patches where the soil is worn off. The others are 8 to 38 m down, for cores or
+luck. The height goes by the ground when somebody first comes near, so a vein is
+saved with the world from then on.
 
-Four things have to change for it:
+**Who knows.** Guests never have the seed. They are told of a vein that comes out
+of the ground once somebody is within 250 m, and of any other once a cut or a
+drill touches it. A core log names the ore, `IRON ORE` or `COPPER ORE`.
 
-1. **Digging paints.** A cut leaves its own material, rock unless told otherwise,
-   on the wall that it makes. That would hide the vein it just laid bare. A cut that
-   digs has to leave the byte alone.
-2. **Filling has to paint.** Then filled ground says rock and never ore, and
-   nobody can fill a hole and mine it again. Filling with automatic material (0)
-   must become rock where the function says ore.
-3. **There is no room to draw it.** A vertex has 32 bytes, and its two spare
-   numbers hold the shares of dirt, ice, snow and grass. Ore needs a place of its
-   own in the vertex, or has to be worked out in the shader from the veins nearby.
-4. **Guests must not have the function.** The server tells them of a vein once it
-   is laid bare or cored: its few numbers, and they compute that one alike. That is
-   less to send than painted voxels, and it looks the same on both sides.
+**Drawing.** The ore is worked out for each vertex while the ground is meshed. A
+vertex had no number left, so it goes into the length of the normal: 2 is all iron
+and 3 all copper. The walls of a dug hole show it as natural ground does.
 
-Layers of rock are not in the byte. Sandstone and shale are asked of `rockAt`
-where they matter, by drills and seeping water. Drawn in a pit's wall they would
-give a guest the shape of a dome, so they wait until that is thought through.
+**Filled ground has none.** It gets material bytes of its own, which look as rock
+and soil do but never show or give ore, also when painted or dug into again. So
+nobody can fill a hole and mine it twice.
+
+**Digging it** leaves lumps, one for each half cubic metre, which can be carried.
+A cut leaves at most 12 of a kind and a world holds at most 400 loose things that
+way; the rest is dust. Such a cut cannot be undone, or its ore would be there
+twice. A drill grinds what it goes through and leaves no lumps.
+
+Nothing uses the lumps yet. Layers of rock are not drawn in a pit's wall either: that would give a
+guest the shape of a dome, so they wait until that is thought through.
 
 ## Groundwater
 
@@ -271,7 +273,7 @@ Each one can be played before the next is begun.
 | 2, built | One field, well, mud, preventer, choke, gusher | A careless well blows out, and a careful one flows until the pressure is gone |
 | 3, built | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
 | 4, built | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
-| 5 | Ore veins | One vein is followed 30 m into a hill |
+| 5, built | Ore veins | One vein is followed 30 m into a hill |
 | 6 | Groundwater, drawdown | A pit by the river drowns without pumps, and not with them |
 | 7 | Seismic thumper, fire | |
 
