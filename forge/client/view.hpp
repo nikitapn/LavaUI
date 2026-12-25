@@ -61,6 +61,8 @@ class View {
     uint32_t width = 0, height = 0;
     ScreenView::Touch touch{};
     const Ghost* ghost = nullptr;
+    /// Over flat ground, which has no sky: the light that is there to see by.
+    bool studio = true;
   };
   /// Into a buffer of a target of the renderer. What lf_renderer_draw_target
   /// gives back: a sync_file, -1 when it waited, -2 when it failed.
@@ -113,6 +115,17 @@ class View {
     LooseState before, now;
     Tick moved = 0;
     bool ship = false;
+    std::optional<Guise> guise{};
+  };
+  /// What stands still and is seen through, which the renderer does not keep.
+  struct Pane {
+    Pose pose;
+    Guise guise;
+    WorldId on = 0;
+  };
+  struct Shining {
+    LightSpec is;
+    WorldId on = 0;
   };
   struct PersonLook {
     PlayerState before, now;
@@ -134,6 +147,7 @@ class View {
   void meet(EntityId id);
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;
+  void dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into) const;
   void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
   void ship(const Pose& pose, const ShipState& state, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const;
   std::optional<Look> look(WorldId on, DVec3 eye, double time) const;
@@ -157,6 +171,8 @@ class View {
   Tick tick_ = 0;
   Vec3 sun_{0, 1, 0};
   std::map<EntityId, LooseLook> loose_;
+  std::map<EntityId, Pane> panes_;
+  std::map<EntityId, Shining> shining_;
   std::map<EntityId, PersonLook> people_;
   std::map<EntityId, LampLook> lamps_;
   struct GateLook {
@@ -205,7 +221,7 @@ class View {
   std::map<EntityId, std::vector<uint32_t>> merged_;
   std::map<EntityId, std::vector<Working>> working_;
   std::map<std::pair<uint32_t, uint32_t>, Rotor> rotors_;
-  uint32_t crate_ = 0;
+  uint32_t crate_ = 0, ball_ = 0, sheet_ = 0;
 };
 
 }  // namespace forge

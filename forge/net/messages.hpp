@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 9;
+constexpr uint32_t kVersion = 10;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -83,6 +83,7 @@ struct Added {
     /// Which part a machine is.
     PartRef part{};
     std::optional<ScreenState> screen{};
+    std::optional<Guise> guise{};
   };
   std::vector<One> things;
 };
@@ -175,7 +176,7 @@ void io(A& a, Welcome& m) { io(a, m.tick), io(a, m.sky), io(a, m.worlds), io(a, 
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
 template <class A>
-void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship), io(a, m.part), io(a, m.screen); }
+void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship), io(a, m.part), io(a, m.screen), io(a, m.guise); }
 template <class A>
 void io(A& a, Added& m) { io(a, m.tick), io(a, m.things); }
 template <class A>

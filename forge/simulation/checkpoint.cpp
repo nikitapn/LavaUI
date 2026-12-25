@@ -152,6 +152,12 @@ struct Saved {
     std::string name;
   };
   std::vector<Called> names;
+  struct Seen {
+    EntityId id;
+    Guise guise;
+  };
+  std::vector<Seen> guises;
+  std::vector<Of<LightSpec>> lights;
   std::vector<Of<SolidMesh>> meshes;
   std::vector<Of<SolidBox>> boxes;
   std::vector<Of<Structure>> structures;
@@ -271,6 +277,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   out.sky = sky;
   out.ids = directory.save();
   for (const auto& [id, name] : names) out.names.push_back({id, name});
+  for (const auto& [id, guise] : guises) out.guises.push_back({id, guise});
   char why[256]{};
   for (const auto& in : lands) {
     const WorldSettings& w = in->settings;
@@ -293,6 +300,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   }
   const auto at = [this](entt::entity e) { return registry.get<On>(e).on; };
   for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, at(e), mesh});
+  for (const auto [e, id, light] : registry.view<Id, LightSpec>().each()) out.lights.push_back({id.id, at(e), light});
   for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine, Gate>).each()) out.boxes.push_back({id.id, at(e), box});
   for (const auto [e, id, built] : registry.view<Id, Structure>(entt::exclude<Pieces>).each()) out.structures.push_back({id.id, at(e), built});
   for (const auto [e, id, l] : registry.view<Id, Loose>().each()) {
@@ -414,9 +422,10 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   bool good = true;
   const auto there = [&](const auto& things) { return std::ranges::all_of(things, [&](const auto& s) { return s.on < lands.size(); }); };
   if (!there(in.meshes) || !there(in.boxes) || !there(in.structures) || !there(in.loose) || !there(in.ships) || !there(in.players) || !there(in.springs) ||
-      !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers))
+      !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers) || !there(in.lights))
     return "world.json: something is in a world that is not there";
   for (auto& s : in.meshes) good &= bool(solid(*lands[s.on], std::move(s.is), s.id));
+  for (const auto& s : in.lights) good &= bool(light(*lands[s.on], s.is, s.id));
   for (const auto& s : in.boxes) good &= bool(box(*lands[s.on], s.is, s.id));
   for (auto& s : in.structures) good &= bool(structure(*lands[s.on], std::move(s.is), s.id));
   for (const auto& s : in.turbines) good &= bool(turbine(*lands[s.on], s.is.spec, s.is.on, s.id));
@@ -509,6 +518,8 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   }
   for (Saved::Called& n : in.names)
     if (directory.find(n.id) != entt::null) names[n.id] = std::move(n.name);
+  for (const Saved::Seen& l : in.guises)
+    if (directory.find(l.id) != entt::null) guises[l.id] = l.guise;
   if (!good || !directory.whole()) return "world.json names something twice, or that cannot be";
   for (size_t i = 0; i < lands.size(); ++i) {
     const Saved::Place& w = in.worlds[i];

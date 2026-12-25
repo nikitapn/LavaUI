@@ -905,7 +905,7 @@ void Engine::leaveScreen() {
 void Engine::draw() {
   const auto slot = freeSlot();
   if (!slot) return;
-  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost()};
+  View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost(), .studio = studio_};
   if (followed_ && room_ < 0.6f) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);

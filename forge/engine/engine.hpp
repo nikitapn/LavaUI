@@ -111,6 +111,9 @@ class Engine {
   Builder& builder() { return builder_; }
   Brush& brush() { return brush_; }
   Arranger& arranger() { return arranger_; }
+  /// Light to see by over flat ground.
+  bool studio() const { return studio_; }
+  void setStudio(bool on) { studio_ = on, changed(); }
   /// The last thing done with the tool in hand.
   void undo();
   void redo();
@@ -245,6 +248,7 @@ class Engine {
   Builder builder_{*this};
   Brush brush_{*this};
   Arranger arranger_{*this};
+  bool studio_ = true;
   /// What the app has in its list is out of date, and when it was told last.
   bool listStale_ = false;
   double sinceList_ = 0;

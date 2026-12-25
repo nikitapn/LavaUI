@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <set>
 
 #include "engine.hpp"
@@ -19,7 +20,18 @@ constexpr float kInner = 0.22f, kOuter = 0.48f, kRing = 0.86f, kNear = 0.07f;
 constexpr Vec3 kShip{3.2f, 1.7f, 5};
 
 float& of(Vec3& v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
-Vec3 halfOf(const Item& i) { return i.is == Item::Is::Ship ? kShip : i.sides * 0.5f; }
+Vec3 halfOf(const Item& i) {
+  switch (i.is) {
+    case Item::Is::Ship: return kShip;
+    case Item::Is::Light: return {0.15f, 0.15f, 0.15f};
+    case Item::Is::Sheet: return {i.sides.x / 2, 0.01f, i.sides.z / 2};
+    default: return i.sides * 0.5f;
+  }
+}
+const char* called(Item::Is is) {
+  static constexpr const char* names[] = {"Cube", "Ship", "Crate", "Sphere", "Plane", "Light"};
+  return names[size_t(is)];
+}
 
 /// How far along the ray a box is met.
 std::optional<double> meets(const Item& item, DVec3 from, Vec3 ray) {
@@ -72,7 +84,7 @@ std::vector<Arranger::Node> Arranger::nodes() {
     for (const EntityId id : world->everything())
       if (auto item = world->item(id)) {
         Node& n = out.emplace_back(nodeOf(id));
-        n.name = !item->name.empty() ? item->name : item->is == Item::Is::Ship ? "Ship" : "Box";
+        n.name = !item->name.empty() ? item->name : called(item->is);
         n.item = std::move(item);
       }
   // As they came, and not as places became free.
@@ -138,16 +150,22 @@ bool Arranger::change(int node, const Item& to, const char* what) {
   return true;
 }
 
-int Arranger::add(Kind kind) {
+int Arranger::add(Item::Is what) {
   const Simulation* world = engine_.world();
   if (!world) return engine_.say(engine_.shown() ? "This world runs on a server, and is not arranged from here." : "There is no world open."), -1;
   const Camera& c = engine_.camera();
   Item is;
-  is.on = c.on;
-  is.sides = kind == Kind::Crate ? Vec3{0.6f, 0.6f, 0.6f} : Vec3{1, 1, 1};
-  is.is = kind == Kind::Ship ? Item::Is::Ship : Item::Is::Box;
-  is.density = kind == Kind::Box ? 0 : 250;
-  const char* base = kind == Kind::Ship ? "Ship" : kind == Kind::Crate ? "Crate" : "Cube";
+  is.is = what, is.density = 0, is.on = c.on;
+  Surface& s = is.surface;
+  switch (what) {
+    case Item::Is::Box: s.color = {0.75f, 0.78f, 0.82f}; break;
+    case Item::Is::Ball: s.color = {0.85f, 0.55f, 0.35f}; break;
+    case Item::Is::Sheet: s.color = {0.65f, 0.68f, 0.72f}, is.sides = {4, 1, 4}; break;
+    case Item::Is::Crate: s.color = {0.64f, 0.47f, 0.3f}, s.roughness = 0.8f, is.sides = {0.6f, 0.6f, 0.6f}, is.density = 250; break;
+    case Item::Is::Ship: is.density = 250; break;
+    case Item::Is::Light: break;
+  }
+  const char* base = called(what);
   is.name = base;
   std::set<std::string> taken;
   for (const Node& n : nodes()) taken.insert(n.name);
@@ -158,7 +176,7 @@ int Arranger::add(Kind kind) {
   if (const auto hit = world->cast(c.eye(), c.forward() * float(far), c.on); hit.far >= 0 && hit.far < 1) far *= hit.far;
   const DVec3 at = c.eye() + DVec3(c.forward()) * far;
   const Vec3 up = engine_.upAt(at, c.on);
-  const double rise = kind == Kind::Ship ? 0.05 - ship::kFeet : is.sides.y / 2 + (is.density > 0 ? 0.05 : 0);
+  const double rise = what == Item::Is::Ship ? 0.05 - ship::kFeet : what == Item::Is::Light ? 2.2 : halfOf(is).y + (is.density > 0 ? 0.05 : 0);
   Vec3 back = c.forward() * -1.0f - up * dot(c.forward() * -1.0f, up);
   back = length(back) > 1e-3f ? normalized(back) : normalized(cross(up, std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}));
   is.pose = {at + DVec3(up) * rise, fromAxes(cross(up, back), up, back)};
@@ -291,7 +309,7 @@ Item Arranger::dragged(const Drag& d, float x, float y) const {
     const auto t = along(d.frame, axis, x, y);
     if (!t) return d.is;
     if (handles_ == Handles::Move) to.pose.at += DVec3(d.frame.axes[axis]) * (*t - d.along);
-    else if (to.is == Item::Is::Box) of(to.sides, axis) = std::clamp(of(to.sides, axis) * std::max(float(1 + (*t - d.along) / d.frame.size), 0.05f), 0.05f, 10000.0f);
+    else if (to.is != Item::Is::Ship && to.is != Item::Is::Light) of(to.sides, axis) = std::clamp(of(to.sides, axis) * std::max(float(1 + (*t - d.along) / d.frame.size), 0.05f), 0.05f, 10000.0f);
   }
   return to;
 }
@@ -346,10 +364,36 @@ void Arranger::pick(float x, float y) {
   choose(node);
 }
 
+/// A light by what it shines at, the rest by the box round it.
+void Arranger::mark(const Item& item, Vec3 color) {
+  const auto line = [&](Vec3 a, Vec3 b) { ghost_.lines.push_back({item.pose.at + DVec3(item.pose.turn.turn(a)), item.pose.at + DVec3(item.pose.turn.turn(b)), color}); };
+  const Vec3 h = halfOf(item) * 1.01f;
+  if (item.is != Item::Is::Light) {
+    const auto corner = [&](int i) { return Vec3{i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z}; };
+    for (int i = 0; i < 8; ++i)
+      for (const int bit : {1, 2, 4})
+        if (!(i & bit)) line(corner(i), corner(i | bit));
+    return;
+  }
+  const Vec3 ends[] = {{h.x, 0, 0}, {0, h.y, 0}, {-h.x, 0, 0}, {0, -h.y, 0}};
+  for (int i = 0; i < 4; ++i) line(ends[i], ends[(i + 1) % 4]), line(ends[i], {0, 0, h.z}), line(ends[i], {0, 0, -h.z});
+  if (item.light.kind == Light::Kind::Bulb) return;
+  const float wide = item.light.kind == Light::Kind::Spot ? std::tan(std::min(item.light.outer, 80.0f) * std::numbers::pi_v<float> / 180) : 0.15f;
+  for (const Vec3 e : {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{-1, 0, 0}, Vec3{0, -1, 0}}) line(e * 0.15f, e * wide + Vec3{0, 0, -1});
+}
+
 void Arranger::frame() {
   ghost_ = {};
+  const bool idle = !engine_.walking() && !engine_.brush().tool().active && !engine_.builder().tool().active;
+  // Lights are nothing to see, so they are shown.
+  if (const Simulation* world = idle ? engine_.world() : nullptr)
+    for (const auto& [node, id] : things_)
+      if (const auto thing = node != chosen_ ? world->item(id) : std::nullopt; thing && thing->is == Item::Is::Light && thing->on == engine_.camera().on) {
+        ghost_.on = thing->on;
+        mark(*thing, thing->light.color);
+      }
   const auto is = item(chosen_);
-  if (!is || is->on != engine_.camera().on || engine_.walking() || engine_.brush().tool().active || engine_.builder().tool().active) {
+  if (!is || is->on != engine_.camera().on || !idle) {
     drag_.reset();
     return;
   }
@@ -357,13 +401,9 @@ void Arranger::frame() {
   if (drag_ && !(is->pose == drag_->is.pose)) make(drag_->node, drag_->is), engine_.changed(false);
   const Item now = drag_ ? drag_->is : *is;
   ghost_.on = now.on;
-  const Vec3 h = halfOf(now) * 1.01f;
-  const auto corner = [&](int i) { return now.pose.at + DVec3(now.pose.turn.turn({i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z})); };
-  for (int i = 0; i < 8; ++i)
-    for (const int bit : {1, 2, 4})
-      if (!(i & bit)) ghost_.lines.push_back({corner(i), corner(i | bit), kChosen});
+  mark(now, kChosen);
 
-  if (now.is == Item::Is::Ship && handles_ == Handles::Scale) return;
+  if ((now.is == Item::Is::Ship || now.is == Item::Is::Light) && handles_ == Handles::Scale) return;
   const Frame f = frameOf(now);
   const int hot = drag_ ? drag_->handle : handleAt(f, x_, y_);
   const auto line = [&](Vec3 a, Vec3 b, Vec3 color) { ghost_.over.push_back({f.at + DVec3(a * f.size), f.at + DVec3(b * f.size), color}); };

@@ -841,6 +841,23 @@ class Arranging(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "cannot be so"):
                     engine("arrange", size=0)
 
+                # In colour, and lights where there are none.
+                engine("arrange", action="add", kind="sphere"), engine("arrange", at=[0, 1.5, 3], size=2, color=[0, 0.6, 0])
+                green = lambda rgb: rgb[1] > 60 and rgb[1] > 2 * max(rgb[0], rgb[2])
+                self.assertGreater(count(engine.picture(), green), 2000)
+                engine("arrange", color=[0, 0.6, 0, 0])
+                self.assertLess(count(engine.picture(), green), 700, "it is seen through")
+                self.assertEqual(engine("arrange")["undoes"], "Change Sphere")
+                engine("undo")
+                bright = light()
+                engine("studio", on=False)
+                dark = light()
+                self.assertLess(dark, bright * 0.3)
+                self.assertEqual(engine("arrange", action="add", kind="light")["name"], "Light")
+                engine("arrange", at=[0, 4, 3])
+                self.assertGreater(light(), dark * 1.25)
+                engine("undo"), engine("undo"), engine("studio", on=True)
+
                 # Its cabin is lit: that puts no light out.
                 engine("arrange", action="add", kind="ship")
                 engine("arrange", at=[30, 3, 0])
@@ -850,7 +867,7 @@ class Arranging(unittest.TestCase):
                 engine("save_scene", path=str(scene))
                 engine("load_scene", path=str(scene))
                 names = {n["name"] for n in json.loads(scene.read_text())["nodes"]}
-                self.assertEqual(names, {"Ground", "Cube", "Cube 2", "Ship", "Ship 2"})
+                self.assertEqual(names, {"Ground", "Cube", "Cube 2", "Ship", "Ship 2", "Sphere"})
             finally:
                 self.assertEqual(engine.stop(), 0)
 

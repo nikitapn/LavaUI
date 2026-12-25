@@ -126,6 +126,12 @@ EntityId Simulation::World::structure(Land& in, Structure built, EntityId as) {
   return enrol(e, as);
 }
 
+EntityId Simulation::World::light(Land& in, const LightSpec& spec, EntityId as) {
+  const entt::entity e = create(in);
+  registry.emplace<LightSpec>(e, spec);
+  return enrol(e, as);
+}
+
 EntityId Simulation::World::box(Land& in, const SolidBox& box, EntityId as) {
   const entt::entity e = create(in);
   if (!wall(e, box)) {
@@ -250,7 +256,7 @@ bool Simulation::World::remove(EntityId id) {
   for (auto* list : {&players, &machines, &cables, &moving, &in.lapped}) std::erase(*list, e);
   registry.destroy(e);
   directory.remove(id);
-  names.erase(id);
+  names.erase(id), guises.erase(id);
   // One that came and went between two ticks was never there.
   if (std::erase(next.added, id) == 0) next.removed.push_back(id);
   std::erase_if(next.loose, [id](const auto& of) { return of.id == id; });
@@ -570,12 +576,18 @@ std::optional<Thing> Simulation::thing(EntityId id) const {
   if (const auto* t = r.try_get<Pieces>(e)) return world_->pieces(*t);
   if (const auto* t = r.try_get<Gate>(e)) return t->spec;
   if (const auto* t = r.try_get<Plumbing>(e)) return t->spec;
+  if (const auto* t = r.try_get<LightSpec>(e)) return *t;
   if (const auto* t = r.try_get<SolidMesh>(e)) return *t;
   if (const auto* t = r.try_get<Structure>(e)) return *t;
   if (const auto* t = r.try_get<SolidBox>(e)) return BlocksSpec{t->pose, {{{}, Vec3(t->half), true}}};
   if (const auto* t = r.try_get<Cable>(e))
     return CableSpec{world_->id(t->a), world_->id(t->b), t->metres, t->aSide, t->bSide, t->from, t->to};
   return std::nullopt;
+}
+
+std::optional<Guise> Simulation::guise(EntityId id) const {
+  const auto it = world_->guises.find(id);
+  return it == world_->guises.end() ? std::nullopt : std::optional(it->second);
 }
 
 std::optional<GroundSpec> Simulation::groundSpec(WorldId on) const {

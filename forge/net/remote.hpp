@@ -77,6 +77,7 @@ class Remote : public Shown {
   std::vector<EntityId> machines() const override;
   std::vector<EntityId> ships() const override;
   std::optional<Thing> thing(EntityId id) const override;
+  std::optional<Guise> guise(EntityId id) const override;
   const std::shared_ptr<const Parts>& parts() const override { return known_; }
   PartRef partOf(EntityId machine) const override;
   EntityId part(PartRef part) const override;
@@ -169,6 +170,7 @@ class Remote : public Shown {
     /// Where it came to be. What moves says where it is itself.
     WorldId on;
     PartRef part;
+    std::optional<Guise> guise;
   };
   std::map<EntityId, Known> things_;
   std::map<PartRef, EntityId> named_;

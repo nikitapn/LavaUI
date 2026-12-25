@@ -360,7 +360,7 @@ void Remote::add(const Added& added) {
   for (const auto& one : added.things) {
     if (one.on >= copies_.size() || (one.loose && one.loose->on >= copies_.size()) || (one.player && one.player->on >= copies_.size()))
       return fail(kNowhere);
-    if (!things_.emplace(one.id, Known{one.thing, one.on, one.part}).second) continue;
+    if (!things_.emplace(one.id, Known{one.thing, one.on, one.part, one.guise}).second) continue;
     next_.added.push_back(one.id);
     if (one.part.construct) named_[one.part] = one.id;
     if (one.loose) {
@@ -854,6 +854,10 @@ std::vector<EntityId> Remote::ships() const {
 std::optional<Thing> Remote::thing(EntityId id) const {
   const auto it = things_.find(id);
   return it == things_.end() ? std::nullopt : std::optional(it->second.thing);
+}
+std::optional<Guise> Remote::guise(EntityId id) const {
+  const auto it = things_.find(id);
+  return it == things_.end() ? std::nullopt : it->second.guise;
 }
 void Remote::look(EntityId controller) { link_->sure(written(ToServer(Look{controller}))); }
 std::optional<ProgramState> Remote::program(EntityId id) const {

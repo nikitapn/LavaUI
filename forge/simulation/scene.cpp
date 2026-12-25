@@ -35,6 +35,14 @@ struct Primitive {
 struct Mesh {
   std::optional<Primitive> primitive;
 };
+struct Glass {
+  float ior = 1.5f, thickness = 0.5f;
+};
+struct Lamp {
+  uint32_t kind = 1;
+  std::array<float, 3> color{1, 0.82f, 0.55f};
+  float intensity = 4, range = 8, radius = 0.15f, innerAngleDegrees = 20, outerAngleDegrees = 35;
+};
 struct LooseBody {
   float density = 250;
 };
@@ -49,6 +57,10 @@ struct Node {
   std::optional<Mesh> mesh;
   std::optional<Voxel> voxel, terrain;
   std::optional<LooseBody> loose;
+  std::vector<float> color;
+  float emissive = 0, metallic = 0, roughness = 0.45f, checker = 0;
+  std::optional<Glass> glass;
+  std::optional<Lamp> light;
   std::optional<Script> script;
   std::optional<glz::raw_json> volume;
 };
@@ -221,34 +233,36 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
   for (const auto& n : scene.nodes) {
     if (n.script) left("the script " + n.script->name);
     if (n.volume) left("lava lamps");
-    if (!n.mesh) {
+    const std::string kind = n.mesh && n.mesh->primitive ? n.mesh->primitive->_0 : "";
+    static const std::map<std::string, std::pair<Item::Is, float>> known{{"cube", {Item::Is::Box, 1}}, {"crate", {Item::Is::Crate, 0.6f}},
+        {"sphere", {Item::Is::Ball, 1}}, {"plane", {Item::Is::Sheet, 1}}, {"ship", {Item::Is::Ship, 1}}};
+    const auto is = known.find(kind);
+    if (!n.mesh && !n.light) {
       if (n.loose) left("loose things without a shape");
       continue;
     }
-    const std::string kind = n.mesh->primitive ? n.mesh->primitive->_0 : "";
+    if ((n.mesh && is == known.end()) || (!n.rotation.empty() && n.rotation.size() != 4)) {
+      left(n.mesh && n.mesh->primitive ? "meshes of an unknown shape" : "imported models");
+      continue;
+    }
     Place at = placeOf(n, nodes);
     const Placed* host = landOf(&n, at.pose.at);
-    at.pose = within(host, at.pose);
-    if (kind == "ship" && n.loose && length(at.scale - Vec3{1, 1, 1}) < 1e-6f) {
-      if (const EntityId made = ship(in(host), {.pose = at.pose, .density = n.loose->density})) authored.things[n.id] = made, names[made] = n.name;
-      else left("ships of no weight");
+    Item item{.is = n.mesh ? is->second.first : Item::Is::Light, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
+    if (n.mesh) item.sides = at.scale * is->second.second;
+    // A ship is as large as it is.
+    if (item.is == Item::Is::Ship && (!n.loose || length(at.scale - Vec3{1, 1, 1}) > 1e-6f)) {
+      left("ships that are not loose, or of another size");
       continue;
     }
-    const float side = kind == "cube" ? 1 : kind == "crate" ? 0.6f : 0;
-    if (side == 0 || (!n.rotation.empty() && n.rotation.size() != 4)) {
-      left(n.loose ? "loose things that are no boxes" : "meshes that are no boxes");
-      continue;
-    }
-    if (n.loose) {
-      LooseSpec box = LooseSpec::box(at.scale * side, n.loose->density, at.pose.at);
-      box.pose.turn = at.pose.turn;
-      if (const EntityId made = loose(in(host), box)) authored.things[n.id] = made, names[made] = n.name;
-      else left("loose things of no size");
-    } else {
-      Structure one{at.pose, {{{}, at.scale * (side / 2), false}}};
-      if (const EntityId made = structure(in(host), std::move(one))) authored.things[n.id] = made, names[made] = n.name;
-      else left("boxes of no size");
-    }
+    if (item.is == Item::Is::Ship) item.sides = {1, 1, 1};
+    if (n.color.size() == 4) item.surface.color = {n.color[0], n.color[1], n.color[2]}, item.surface.opacity = n.color[3];
+    item.surface.emissive = n.emissive, item.surface.metallic = n.metallic, item.surface.roughness = n.roughness, item.surface.checker = n.checker;
+    if (n.glass) item.surface.bends = n.glass->ior, item.surface.thickness = n.glass->thickness;
+    if (n.light && n.light->kind <= 2)
+      item.light = {Light::Kind(n.light->kind), {n.light->color[0], n.light->color[1], n.light->color[2]}, n.light->intensity, n.light->range, n.light->radius,
+                    n.light->innerAngleDegrees, n.light->outerAngleDegrees};
+    if (const EntityId made = arrange(item)) authored.things[n.id] = made;
+    else left(n.loose ? "loose things that cannot be so" : "things of no size");
   }
 
   // MARK: Parts

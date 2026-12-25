@@ -39,6 +39,33 @@ uint32_t makeCube(LFRenderer* renderer, std::string& error) {
   return mesh;
 }
 
+/// A metre across, and seen from outside.
+Mesh ballMesh() {
+  constexpr uint32_t kRound = 48, kUp = 28;
+  Mesh m;
+  for (uint32_t j = 0; j <= kUp; ++j)
+    for (uint32_t i = 0; i <= kRound; ++i) {
+      const float u = float(i) / kRound, v = float(j) / kUp, t = u * 2 * std::numbers::pi_v<float>, r = std::sin(v * std::numbers::pi_v<float>);
+      const Vec3 n{r * std::cos(t), std::cos(v * std::numbers::pi_v<float>), r * std::sin(t)};
+      m.vertices.push_back({{n.x / 2, n.y / 2, n.z / 2}, {n.x, n.y, n.z}, {u, v}});
+    }
+  for (uint32_t j = 0; j < kUp; ++j)
+    for (uint32_t i = 0; i < kRound; ++i) {
+      const uint32_t a = j * (kRound + 1) + i, b = a + kRound + 1;
+      m.indices.insert(m.indices.end(), {a, a + 1, b, a + 1, b + 1, b});
+    }
+  return m;
+}
+/// A metre by a metre and level, seen from both sides.
+Mesh sheetMesh() {
+  Mesh m;
+  for (const float up : {1.0f, -1.0f})
+    for (const auto& [x, z] : {std::pair{-1.0f, up}, {1.0f, up}, {1.0f, -up}, {-1.0f, -up}})
+      m.vertices.push_back({{x / 2, 0, z / 2}, {0, up, 0}, {(x + 1) / 2, (z + 1) / 2}});
+  m.indices = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+  return m;
+}
+
 void put(float (&to)[3], DVec3 v) { to[0] = float(v.x), to[1] = float(v.y), to[2] = float(v.z); }
 DVec3 between(DVec3 a, DVec3 b, float t) { return a + (b - a) * double(t); }
 Quat between(Quat a, Quat b, float t) {
@@ -65,6 +92,13 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
     return nullptr;
   }
   lf_renderer_add_mesh_levels(renderer, view->crate_, crate.vertices.data(), uint32_t(crate.vertices.size()), crate.indices.data(), uint32_t(crate.indices.size()));
+  for (const auto& [to, m] : {std::pair{&view->ball_, ballMesh()}, {&view->sheet_, sheetMesh()}}) {
+    *to = lf_renderer_create_mesh(renderer, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
+    if (!*to) {
+      error = why;
+      return nullptr;
+    }
+  }
   for (size_t i = 0; i < kShipPieces; ++i) {
     const ShipMesh m = shipMesh(ShipPiece(i));
     view->ship_[i] = lf_renderer_create_mesh(renderer, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
@@ -95,6 +129,7 @@ void View::clear() {
   sides_.clear();  // waits for what reads the old world
   screens_->clear();
   merged_.clear(), working_.clear(), rotors_.clear(), gates_.clear();
+  panes_.clear(), shining_.clear();
   loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
   world_ = nullptr;
 }
@@ -154,6 +189,16 @@ void View::box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 ey
   i.mesh = cube_, i.emissive = emissive, i.roughness = 0.75f;
 }
 
+void View::dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into) const {
+  const Surface& s = guise.surface;
+  box(pose, guise.form == Guise::Form::Sheet ? Vec3{guise.sides.x, 1, guise.sides.z} : guise.sides, s.color, s.emissive, eye, into);
+  LFInstance& i = into.back();
+  const uint32_t meshes[] = {cube_, crate_, ball_, sheet_};
+  i.mesh = meshes[size_t(guise.form)];
+  i.color[3] = s.opacity, i.metallic = s.metallic, i.roughness = std::max(s.roughness, 0.04f), i.checker = s.checker;
+  if (s.bends > 0) i.glass = 1, i.ior = s.bends, i.thickness = s.thickness;
+}
+
 void View::meet(EntityId id) {
   const auto thing = world_->thing(id);
   if (!thing) return;
@@ -183,10 +228,24 @@ void View::meet(EntityId id) {
       hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
     }
     const LooseState now = world_->loose(id).value_or(LooseState{});
-    loose_[id] = {(lo + hi) * 0.5f, hi - lo, now, now};
+    loose_[id] = {(lo + hi) * 0.5f, hi - lo, now, now, 0, false, world_->guise(id)};
   } else if (std::get_if<ShipSpec>(&*thing)) {
     const LooseState now = world_->loose(id).value_or(LooseState{});
-    loose_[id] = {{}, {}, now, now, 0, true};
+    loose_[id] = {{}, {}, now, now, 0, true, {}};
+  } else if (const auto* light = std::get_if<LightSpec>(&*thing)) {
+    shining_[id] = {*light, on};
+  } else if (const auto guise = world_->guise(id)) {
+    const auto *mesh = std::get_if<MeshSpec>(&*thing);
+    const auto* box = std::get_if<BlocksSpec>(&*thing);
+    if (!mesh && !box) return;
+    const Pose& pose = mesh ? mesh->pose : box->pose;
+    if (guise->surface.opacity < 1 || guise->surface.bends > 0) {
+      panes_[id] = {pose, *guise, on};
+      return;
+    }
+    std::vector<LFInstance> all;
+    dressed(pose, *guise, pose.at, all);
+    put(pose, all);
   } else if (const auto* built = std::get_if<BlocksSpec>(&*thing)) {
     stand(built->pose, built->blocks, kConcrete);
   } else if (const auto* pieces = std::get_if<PiecesSpec>(&*thing); pieces && world_->parts()) {
@@ -221,6 +280,7 @@ void View::forget(EntityId id) {
     merged_.erase(it);
   }
   working_.erase(id);
+  panes_.erase(id), shining_.erase(id);
   loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id);
   screens_->forget(id);
 }
@@ -691,15 +751,43 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
       ship(p, world_->ship(id).value_or(ShipState{}), now, eye, instances, lights);
       continue;
     }
+    if (l.guise) {
+      dressed(p, *l.guise, eye, instances);
+      continue;
+    }
     box({p.at + DVec3(p.turn.turn(l.middle)), p.turn}, l.size, kWood, 0, eye, instances);
     instances.back().mesh = crate_;
   }
+  for (const auto& [id, pane] : panes_)
+    if (pane.on == on) dressed(pane.pose, pane.guise, eye, instances);
   for (const auto& [id, who] : people_)
     if (id != shot.self && who.now.on == on) person(who, shot.between, eye, instances);
 
   work(eye, on, now, shot.touch, instances);
   screens_->rest();
 
+  bool sun = look.has_value();
+  std::vector<std::pair<double, const LightSpec*>> near;
+  for (const auto& [id, s] : shining_)
+    if (s.on == on) {
+      const bool all = s.is.light.kind == Light::Kind::Sun;
+      sun |= all;
+      near.push_back({all ? 0 : length(s.is.pose.at - eye), &s.is});
+    }
+  std::ranges::sort(near, {}, &std::pair<double, const LightSpec*>::first);
+  for (const auto& [far, s] : near) {
+    // Lamps that burn have some left.
+    if (lights.size() >= 40) break;
+    const Light& is = s->light;
+    LFLight& l = lights.emplace_back();
+    const Vec3 at(s->pose.at - eye);
+    l.kind = is.kind == Light::Kind::Sun ? LF_LIGHT_DIRECTIONAL : is.kind == Light::Kind::Bulb ? LF_LIGHT_POINT : LF_LIGHT_SPOT;
+    if (is.kind != Light::Kind::Sun) l.position[0] = at.x, l.position[1] = at.y, l.position[2] = at.z;
+    put(l.direction, DVec3(s->pose.turn.turn({0, 0, -1})));
+    l.color[0] = is.color.x, l.color[1] = is.color.y, l.color[2] = is.color.z;
+    l.intensity = is.intensity, l.range = is.range, l.radius = is.radius;
+    l.inner_cos = std::cos(is.inner * std::numbers::pi_v<float> / 180), l.outer_cos = std::cos(is.outer * std::numbers::pi_v<float> / 180);
+  }
   std::vector<std::pair<double, const LampLook*>> lit;
   for (const auto& [id, gate] : gates_)
     if (gate.on == on && !gate.part) box(panelAt(gate.spec, gate.open), gate.spec.half * 2.0f, {0.62f, 0.3f, 0.13f}, 0, eye, instances);
@@ -767,17 +855,17 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
 
   LFCamera camera{};
   std::ranges::copy(shot.camera.viewProjection(aspect, planet ? 262144.0f : 5000.0f), camera.view_proj);
-  camera.eye[3] = 1;  // how much of the light from all round
+  camera.eye[3] = look || shot.studio ? 1 : 0.04f;  // how much of the light from all round
   camera.clear[0] = 0.11f, camera.clear[1] = 0.12f, camera.clear[2] = 0.14f, camera.clear[3] = 1;
   origin(on, eye);
   lf_renderer_set_sky(renderer_, look ? &look->sky : nullptr);
   lf_renderer_set_ocean(renderer_, ocean ? &*ocean : nullptr);
   // On flat ground there is the renderer's own light, which goes as soon as
   // anything else shines.
-  if (!look && !lights.empty()) {
+  if (!sun && (!lights.empty() || !shot.studio)) {
     LFLight key{};
     key.kind = LF_LIGHT_DIRECTIONAL, key.direction[0] = -0.45f, key.direction[1] = -0.85f, key.direction[2] = -0.35f;
-    key.color[0] = 1, key.color[1] = 0.99f, key.color[2] = 0.977f, key.intensity = 2.4f, key.radius = 0.1f;
+    key.color[0] = 1, key.color[1] = 0.99f, key.color[2] = 0.977f, key.intensity = shot.studio ? 2.4f : 0, key.radius = 0.1f;
     lights.insert(lights.begin(), key);
   }
   lf_renderer_set_lights(renderer_, lights.data(), uint32_t(std::min<size_t>(lights.size(), 64)));

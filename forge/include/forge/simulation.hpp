@@ -217,10 +217,49 @@ struct PlumbingSpec {
 };
 struct PersonSpec {};
 
+/// What something is made of, to look at.
+struct Surface {
+  Vec3 color{0.8f, 0.8f, 0.8f};  ///< sRGB
+  float opacity = 1;
+  /// The share of the colour that is there whatever the light.
+  float emissive = 0;
+  float metallic = 0, roughness = 0.45f;
+  /// Squares per side on its top.
+  float checker = 0;
+  /// It is glass when it bends light, and how far that goes through it, m.
+  float bends = 0, thickness = 0;
+  friend bool operator==(const Surface&, const Surface&) = default;
+};
+/// How something is drawn, where what it is does not say.
+struct Guise {
+  enum class Form : uint8_t { Box, Crate, Ball, Sheet };
+  Form form = Form::Box;
+  /// Of the box round it.
+  Vec3 sides{1, 1, 1};
+  Surface surface{};
+  friend bool operator==(const Guise&, const Guise&) = default;
+};
+/// Shines along its own -Z, as the camera of a scene looks.
+struct Light {
+  enum class Kind : uint8_t { Sun, Bulb, Spot };
+  Kind kind = Kind::Bulb;
+  Vec3 color{1, 0.82f, 0.55f};
+  float intensity = 4;
+  /// How far it goes, 0 for however far, and how large what shines is, m.
+  float range = 8, radius = 0.15f;
+  /// Of a spot's cone, from its middle, degrees.
+  float inner = 20, outer = 35;
+  friend bool operator==(const Light&, const Light&) = default;
+};
+struct LightSpec {
+  Pose pose;
+  Light light;
+};
+
 /// What something is, for whoever shows it or keeps a copy. How it is just
 /// now comes with the changes, and when asked for.
 using Thing = std::variant<PersonSpec, LooseSpec, MeshSpec, BlocksSpec, TurbineSpec, LampSpec, PoleSpec, TransformerSpec, CableSpec,
-                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec>;
+                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec, LightSpec>;
 
 /// A scene.json of the editor, and the list of what can be built
 /// (Sources/LavaForgeCore/Resources/parts.json).
@@ -231,16 +270,18 @@ struct SceneSpec {
   WaterSettings water{.filmSeconds = 3};
 };
 
-/// A box or a ship, as one arranges them in a scene.
+/// What one arranges in a scene.
 struct Item {
-  enum class Is : uint8_t { Box, Ship };
+  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light };
   Is is = Is::Box;
   Pose pose;
   Vec3 sides{1, 1, 1};
-  /// kg/m3; 0 for a box that is fixed where it is.
+  /// kg/m3; 0 for what is fixed where it is.
   float density = 250;
   WorldId on = 0;
   std::string name{};
+  Surface surface{};
+  Light light{};
   friend bool operator==(const Item&, const Item&) = default;
 };
 
@@ -362,6 +403,7 @@ class Shown {
   virtual std::vector<EntityId> machines() const = 0;
   virtual std::vector<EntityId> ships() const = 0;
   virtual std::optional<Thing> thing(EntityId id) const = 0;
+  virtual std::optional<Guise> guise(EntityId id) const = 0;
   /// What can be built there.
   virtual const std::shared_ptr<const Parts>& parts() const = 0;
   /// Which part a machine is, if any, and the machine that a part is.
@@ -518,6 +560,7 @@ class Simulation : public Shown {
   std::vector<EntityId> machines() const override;
   std::vector<EntityId> ships() const override;
   std::optional<Thing> thing(EntityId id) const override;
+  std::optional<Guise> guise(EntityId id) const override;
   std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
   std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;

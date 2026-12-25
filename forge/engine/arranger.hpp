@@ -33,9 +33,8 @@ class Arranger {
   std::optional<Item> item(int node) const;
   int nodeOf(EntityId thing);
 
-  enum class Kind : uint8_t { Box, Crate, Ship };
   /// Where the camera looks. Its node.
-  int add(Kind kind);
+  int add(Item::Is is);
   void remove(int node);
   /// Beside it.
   int duplicate(int node);
@@ -90,6 +89,7 @@ class Arranger {
   std::optional<double> along(const Frame& frame, int axis, float x, float y) const;
   Item dragged(const Drag& drag, float x, float y) const;
   void pick(float x, float y);
+  void mark(const Item& item, Vec3 color);
   bool make(int node, const std::optional<Item>& is);
   void record(Step step);
   void goBack(std::vector<Step>& from, std::vector<Step>& to);

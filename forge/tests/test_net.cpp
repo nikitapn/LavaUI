@@ -509,6 +509,31 @@ TEST_F(Net, WhatIsNotKnownYetIsNotLost) {
   agree(*c.world);
 }
 
+/// What it is made of, and what shines.
+TEST_F(Net, ThingsLookTheSame) {
+  floor();
+  const auto put = [&](Item::Is is, DVec3 at, float density) {
+    return sim.arrange({.is = is, .pose = {at, {}}, .sides = {1, 2, 1}, .density = density, .name = "x",
+                        .surface = {.color = {0.1f, 0.2f, 0.3f}, .opacity = 0.5f, .emissive = 0.25f, .metallic = 1, .roughness = 0.125f, .checker = 3, .bends = 1.5f, .thickness = 2},
+                        .light = {Light::Kind::Sun, {0.5f, 0.25f, 1}, 3, 0, 0.5f, 10, 30}});
+  };
+  const EntityId ball = put(Item::Is::Ball, {3, 1, 3}, 300), sheet = put(Item::Is::Sheet, {-3, 1, 3}, 0), far = put(Item::Is::Light, {50000, 1, 0}, 0);
+  ASSERT_TRUE(ball && sheet && far);
+  open();
+  Client& c = come();
+  ASSERT_TRUE(all());
+  const EntityId late = put(Item::Is::Crate, {0, 1, 4}, 0);
+  run(60);
+  for (const EntityId id : {ball, sheet, late}) {
+    ASSERT_TRUE(c.world->guise(id));
+    EXPECT_EQ(c.world->guise(id), sim.guise(id));
+  }
+  const auto light = c.world->thing(far);
+  ASSERT_TRUE(light && std::holds_alternative<LightSpec>(*light)) << "the sun shines from however far";
+  EXPECT_EQ(std::get<LightSpec>(*light).light, sim.item(far)->light);
+  EXPECT_EQ(std::get<LightSpec>(*light).pose, sim.item(far)->pose);
+}
+
 /// The ground is dug before and after somebody came, and while they did.
 TEST_F(Net, TheGroundIsTheSame) {
   std::string error;

@@ -196,7 +196,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     outbox->send("Failed", [text](idl::ForgeViewport& to) { to.Failed(text); });
   }
   static idl::ForgeTransform transform(const Item& is) {
-    const Vec3 s = is.is == Item::Is::Ship ? Vec3{1, 1, 1} : is.sides;
+    const Vec3 s = is.is == Item::Is::Ship || is.is == Item::Is::Light ? Vec3{1, 1, 1} : is.sides;
     const Quat q = is.pose.turn;
     return {float(is.pose.at.x), float(is.pose.at.y), float(is.pose.at.z), q.x, q.y, q.z, q.w, s.x, s.y, s.z};
   }
@@ -208,19 +208,26 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     s.selected = s.selectedSpring = s.previewCamera = -1;
     s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
-    s.studioLight = true, s.rayTracing = rayTracing, s.waterAging = true, s.gizmoMode = uint8_t(engine.arranger().handles());
+    s.studioLight = engine.studio(), s.rayTracing = rayTracing, s.waterAging = true, s.gizmoMode = uint8_t(engine.arranger().handles());
     s.paused = engine.paused(), s.walking = engine.walking();
     if (engine.shown()) {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
         idl::ForgeNode node;
-        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = n.item ? 1 : 5;
+        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : 1;
         s.nodes.push_back(node);
       }
       Arranger& things = engine.arranger();
       s.selected = things.chosen();
       s.undoLabel = engine.builder().tool().active ? (engine.builder().undoes() ? "Building" : "") : things.undone();
       s.redoLabel = engine.builder().tool().active ? (engine.builder().redoes() ? "Building" : "") : things.redone();
-      if (const auto is = things.item(s.selected)) s.selectedTransform = transform(*is), s.selectedDensity = is->density;
+      if (const auto is = things.item(s.selected)) {
+        s.selectedTransform = transform(*is);
+        const Surface& f = is->surface;
+        const Light& l = is->light;
+        s.selectedDensity = is->density;
+        s.selectedMaterial = {f.color.x, f.color.y, f.color.z, f.opacity, f.emissive, f.metallic, f.roughness};
+        s.selectedLight = {uint32_t(l.kind), l.color.x, l.color.y, l.color.z, l.intensity, l.range, l.radius, l.inner, l.outer};
+      }
       const WorldId on = things.world();
       s.voxelGravity = engine.shown()->settings(on).gravity;
       if (const auto spec = engine.shown()->groundSpec(on)) {
@@ -320,7 +327,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
 
   // Sent all the time, and nothing to say about.
   void Pick(float, float) override {}
-  void SetStudioLight(nprpc::flat::Boolean) override {}
+  void SetStudioLight(nprpc::flat::Boolean on) override { engine.setStudio(yes(on)); }
   void SetWaterAging(nprpc::flat::Boolean) override {}
   void AuditionClip(int32_t, nprpc::flat::Span<char>, float, uint8_t) override {}
 
@@ -331,7 +338,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     auto is = engine.arranger().item(node);
     if (!is) return unable("Moving a world");
     is->pose = {{t.px(), t.py(), t.pz()}, normalized(Quat{t.rx(), t.ry(), t.rz(), t.rw()})};
-    if (is->is == Item::Is::Box) is->sides = {std::abs(t.sx()), std::abs(t.sy()), std::abs(t.sz())};
+    if (is->is != Item::Is::Ship && is->is != Item::Is::Light) is->sides = {std::abs(t.sx()), std::abs(t.sy()), std::abs(t.sz())};
     engine.arranger().change(node, *is, "Change");
   }
   void SetLoose(int32_t node, float density) override {
@@ -342,9 +349,12 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   int32_t AddNode(uint8_t kind, int32_t) override {
     switch (kind) {
-      case 1: return engine.arranger().add(Arranger::Kind::Box);
-      case 8: return engine.arranger().add(Arranger::Kind::Crate);
-      case 10: return engine.arranger().add(Arranger::Kind::Ship);
+      case 1: return engine.arranger().add(Item::Is::Box);
+      case 2: return engine.arranger().add(Item::Is::Ball);
+      case 3: return engine.arranger().add(Item::Is::Sheet);
+      case 6: return engine.arranger().add(Item::Is::Light);
+      case 8: return engine.arranger().add(Item::Is::Crate);
+      case 10: return engine.arranger().add(Item::Is::Ship);
       default: return unable("Adding one of these"), -1;
     }
   }
@@ -375,8 +385,23 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetVolumeModel(int32_t, uint8_t) override { unable("Editing a scene"); }
   void SetLampClips(int32_t, nprpc::flat::Span<char>) override { later("Editing a scene"); }
   void SetCameraConfig(int32_t, idl::flat::ForgeCameraConfig_Direct) override { unable("Editing a scene"); }
-  void SetLightConfig(int32_t, idl::flat::ForgeLightConfig_Direct) override { unable("Editing a scene"); }
-  void SetMaterial(int32_t, idl::flat::ForgeMaterial_Direct) override { unable("Editing a scene"); }
+  void SetLightConfig(int32_t node, idl::flat::ForgeLightConfig_Direct l) override {
+    auto is = engine.arranger().item(node);
+    if (!is || is->is != Item::Is::Light) return;
+    const float outer = std::clamp(l.outerAngleDegrees(), 1.0f, 89.0f);
+    is->light = {Light::Kind(std::min<uint32_t>(l.kind(), 2)), {l.r(), l.g(), l.b()}, std::max(l.intensity(), 0.0f), std::max(l.range(), 0.0f),
+                 std::max(l.radius(), 0.01f), std::clamp(l.innerAngleDegrees(), 1.0f, outer), outer};
+    engine.arranger().change(node, *is, "Shine of");
+  }
+  void SetMaterial(int32_t node, idl::flat::ForgeMaterial_Direct m) override {
+    auto is = engine.arranger().item(node);
+    if (!is) return unable("Colouring a world");
+    if (is->is == Item::Is::Ship) return unable("Painting a ship");
+    Surface& s = is->surface;
+    s.color = {m.r(), m.g(), m.b()}, s.opacity = std::clamp(m.a(), 0.0f, 1.0f), s.emissive = std::clamp(m.emissive(), 0.0f, 1.0f);
+    s.metallic = std::clamp(m.metallic(), 0.0f, 1.0f), s.roughness = std::clamp(m.roughness(), 0.04f, 1.0f);
+    engine.arranger().change(node, *is, "Material of");
+  }
   void SaveScene(nprpc::flat::Span<char> path) override {
     tried([&] { engine.saveScene(str(path)); });
   }

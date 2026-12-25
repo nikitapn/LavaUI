@@ -30,6 +30,7 @@ struct AgentAsk {
   std::optional<double> patience, within;
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
+  std::optional<std::vector<float>> color;
   std::optional<std::string> widget;
   std::optional<float> x, y, dx, dy;
   std::optional<bool> hold;
@@ -644,6 +645,8 @@ void Agent::handle(const std::string& line, Answer answer) {
                            ask.pitch.value_or(0), ask.roll.value_or(0), ask.distance.has_value(), ask.distance.value_or(20), ask.height_over.value_or(0)});
       if (ask.flow) engine_.brush().setFlow(*ask.flow);
       if (ask.path) return engine_.brush().load(*ask.path, 64, [later](const std::string& error, float) { later(error); });
+    } else if (cmd == "studio") {
+      engine_.setStudio(ask.on.value_or(!engine_.studio()));
     } else if (cmd == "arrange") {
       // As the app does it: what is chosen, and what is done to it.
       Arranger& things = engine_.arranger();
@@ -656,8 +659,8 @@ void Agent::handle(const std::string& line, Answer answer) {
       }
       if (ask.thing) things.choose(things.nodeOf(idOf(*ask.thing)));
       if (what == "add") {
-        static const std::map<std::string, Arranger::Kind> known{{"cube", Arranger::Kind::Box}, {"crate", Arranger::Kind::Crate}, {"ship", Arranger::Kind::Ship}};
-        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate or a ship");
+        static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}};
+        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light or a ship");
         things.add(known.at(ask.kind.value_or("cube")));
       } else if (what == "duplicate") {
         things.duplicate(things.chosen());
@@ -665,11 +668,16 @@ void Agent::handle(const std::string& line, Answer answer) {
         things.remove(things.chosen());
       }
       auto is = things.item(things.chosen());
-      if (is && (ask.at || ask.size || ask.density || ask.name)) {
+      if (is && (ask.at || ask.size || ask.density || ask.name || ask.color)) {
         if (ask.at) is->pose.at = place(*ask.at);
         if (ask.size) is->sides = {*ask.size, *ask.size, *ask.size};
         if (ask.density) is->density = *ask.density;
         if (ask.name) is->name = *ask.name;
+        if (ask.color) {
+          const std::vector<float>& c = *ask.color;
+          if (c.size() != 3 && c.size() != 4) throw std::runtime_error("a colour is red, green, blue and how solid it is");
+          is->surface.color = is->light.color = {c[0], c[1], c[2]}, is->surface.opacity = c.size() == 4 ? c[3] : 1;
+        }
         if (!things.change(things.chosen(), *is, "Change")) throw std::runtime_error("that cannot be so");
         is = things.item(things.chosen());
       }

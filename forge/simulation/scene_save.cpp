@@ -102,6 +102,38 @@ Place placeOf(const Json& node, const std::map<int64_t, const Json*>& nodes, int
           {up.scale.x * own.scale.x, up.scale.y * own.scale.y, up.scale.z * own.scale.z}};
 }
 
+Vec3 scaleOf(const Item& is) {
+  if (is.is == Item::Is::Ship || is.is == Item::Is::Light) return {1, 1, 1};
+  return is.sides * (is.is == Item::Is::Crate ? 1 / 0.6f : 1);
+}
+
+/// What it is made of, or how it shines. What is as it was written stays so.
+void wear(Json& n, const Item& is) {
+  const auto near = [](const std::vector<double>& a, std::initializer_list<float> b) {
+    return std::ranges::equal(a, b, [](double x, float y) { return std::abs(x - y) < 1e-6; });
+  };
+  const auto say = [](Json& in, const char* key, float v, float usual) {
+    const Json* was = under(in, key);
+    const double now = was && !was->holds<std::nullptr_t>() ? was->as<double>() : usual;
+    if (std::abs(now - v) > 1e-6 * (1 + std::abs(v))) in[key] = number(v);
+  };
+  if (is.is == Item::Is::Light) {
+    const Light& l = is.light;
+    Json& to = n["light"];
+    to["kind"] = int64_t(l.kind);
+    if (!near(numbers(under(to, "color")), {l.color.x, l.color.y, l.color.z})) to["color"] = list(l.color.x, l.color.y, l.color.z);
+    // None of them may be missing.
+    say(to, "intensity", l.intensity, -1), say(to, "range", l.range, -1), say(to, "radius", l.radius, -1);
+    return say(to, "innerAngleDegrees", l.inner, -1), say(to, "outerAngleDegrees", l.outer, -1);
+  }
+  if (is.is == Item::Is::Ship) return;
+  const Surface& s = is.surface;
+  if (!near(numbers(under(n, "color")), {s.color.x, s.color.y, s.color.z, s.opacity})) n["color"] = list(s.color.x, s.color.y, s.color.z, s.opacity);
+  say(n, "emissive", s.emissive, 0), say(n, "metallic", s.metallic, 0), say(n, "roughness", s.roughness, 0.45f), say(n, "checker", s.checker, 0);
+  if (s.bends <= 0) return drop(n, "glass");
+  say(n["glass"], "ior", s.bends, -1), say(n["glass"], "thickness", s.thickness, -1);
+}
+
 }  // namespace
 
 std::string Simulation::World::writeScene(const SceneFile& to) {
@@ -256,8 +288,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       const auto over = known.find(whole(under(n, "parent")));
       const Place up = over == known.end() ? Place{} : placeOf(*over->second, known);
       const Pose pose = inScene(c.is.on, c.is.pose);
-      const float side = text(under(n, "mesh") && under(n["mesh"], "primitive") ? under(n["mesh"]["primitive"], "_0") : nullptr) == "crate" ? 0.6f : 1;
-      const Vec3 scale = c.is.is == Item::Is::Ship ? Vec3{1, 1, 1} : c.is.sides * (1 / side);
+      const Vec3 scale = c.is.is == Item::Is::Light ? kept.scale : scaleOf(c.is);
       // Written again only if it is another, or it would creep.
       const bool moved = length(kept.pose.at - was.pose.at) > 0 || std::abs((kept.pose.turn.inverse() * was.pose.turn).w) < 1 - 1e-7f || length(kept.scale - was.scale) > 0;
       if (!c.here || moved || length(pose.at - was.pose.at) > 1e-6 * (1 + length(pose.at)) || std::abs((was.pose.turn.inverse() * pose.turn).w) < 1 - 1e-7f) {
@@ -265,6 +296,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
         n["position"] = list(DVec3{p.x / up.scale.x, p.y / up.scale.y, p.z / up.scale.z});
         n["rotation"] = list(normalized(up.pose.turn.inverse() * pose.turn));
       }
+      wear(n, c.is);
       if (!c.here || moved || length(scale - was.scale) > 1e-5f * length(scale)) n["scale"] = list(scale.x / up.scale.x, scale.y / up.scale.y, scale.z / up.scale.z);
     }
     // Those that came since, as they came.
@@ -273,15 +305,16 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       if (!had.contains(id.id) && item(id.id)) came.insert(id.id);
     for (const EntityId id : came) {
       const Item is = *item(id);
-      const bool ship = is.is == Item::Is::Ship, crate = !ship && length(is.sides - Vec3{0.6f, 0.6f, 0.6f}) < 1e-5f;
-      const Vec3 scale = ship || crate ? Vec3{1, 1, 1} : is.sides;
+      const Vec3 scale = scaleOf(is);
       const Pose pose = inScene(is.on, is.pose);
+      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane", ""}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light"};
       Json n;
       n["id"] = int64_t(++last), n["parent"] = int64_t(-1);
-      n["name"] = !is.name.empty() ? is.name : ship ? "Ship" : crate ? "Crate" : "Box";
+      n["name"] = !is.name.empty() ? is.name : called[size_t(is.is)];
       n["position"] = list(pose.at), n["rotation"] = list(pose.turn), n["scale"] = list(scale.x, scale.y, scale.z);
-      n["color"] = list(1.0, 1.0, 1.0, 1.0);
-      n["mesh"]["primitive"]["_0"] = ship ? "ship" : crate ? "crate" : "cube";
+      if (is.is != Item::Is::Light) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
+      wear(n, is);
+      if (!under(n, "color")) n["color"] = list(0.8, 0.8, 0.8, 1.0);
       if (is.density > 0) n["loose"]["density"] = number(is.density);
       nodes.push_back(std::move(n));
       things[last] = id;

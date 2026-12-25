@@ -186,12 +186,13 @@ WORLD_TOOLS: dict[str, dict] = {
         flow={"type": "number"}, path={"type": "string"},
     ),
     "arrange": world_tool(
-        "Arrange boxes, crates and ships as the editor does, with undo. Without arguments it says what is chosen. action add (with kind cube, "
-        "crate or ship), duplicate or delete; mode move, turn or scale picks the handles that `pointer` drags; density 0 fixes a box.",
+        "Arrange things of a scene as the editor does, with undo. Without arguments it says what is chosen. action add (with kind cube, crate, "
+        "sphere, plane, light or ship), duplicate or delete; mode move, turn or scale picks the handles that `pointer` drags; density 0 fixes a box.",
         [],
         action={"type": "string"}, kind={"type": "string"}, mode={"type": "string"}, thing={"type": "string"}, at={"type": "array"},
-        size={"type": "number"}, density={"type": "number"}, name={"type": "string"},
+        size={"type": "number"}, density={"type": "number"}, name={"type": "string"}, color={"type": "array"},
     ),
+    "studio": world_tool("The light there is to see by over flat ground, on or off.", [], on={"type": "boolean"}),
     "brush_undo": world_tool("Take back the last stroke of the brush."),
     "remove": world_tool("Take a thing away for good.", ["thing"], thing={"type": "string"}),
     "undo": world_tool("Take back the last thing built or taken away with the tool.", []),

@@ -1,7 +1,9 @@
-// What somebody who builds a scene puts down and takes in hand: boxes, loose
-// or fixed, and ships. By name, as the editor has them.
+// What somebody who builds a scene puts down and takes in hand: boxes, crates
+// and balls, loose or fixed, sheets, ships and lights. By name, as the editor
+// has them.
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 #include "world.hpp"
 
@@ -15,35 +17,118 @@ std::optional<Vec3> sidesOf(const std::vector<Vec3>& hull) {
   return half * 2;
 }
 
+namespace {
+constexpr Surface kWood{.color = {0.64f, 0.47f, 0.3f}, .roughness = 0.8f}, kConcrete{.color = {0.6f, 0.6f, 0.58f}, .roughness = 0.75f};
+
+/// Round enough to roll.
+std::vector<Vec3> ballHull(Vec3 sides) {
+  std::vector<Vec3> out;
+  constexpr int kPoints = 60;
+  for (int i = 0; i < kPoints; ++i) {
+    const float y = 1 - 2 * (float(i) + 0.5f) / kPoints, r = std::sqrt(1 - y * y), t = float(i) * 2.3999632f;
+    out.push_back({r * std::cos(t) * sides.x / 2, y * sides.y / 2, r * std::sin(t) * sides.z / 2});
+  }
+  return out;
+}
+/// Solid from outside.
+SolidMesh ballMesh(const Pose& pose, Vec3 sides) {
+  constexpr uint32_t kRound = 24, kUp = 12;
+  SolidMesh out{{}, {}, pose};
+  for (uint32_t j = 0; j <= kUp; ++j)
+    for (uint32_t i = 0; i <= kRound; ++i) {
+      const float down = float(j) * std::numbers::pi_v<float> / kUp, t = float(i) * 2 * std::numbers::pi_v<float> / kRound, r = std::sin(down);
+      out.vertices.push_back({r * std::cos(t) * sides.x / 2, std::cos(down) * sides.y / 2, r * std::sin(t) * sides.z / 2});
+    }
+  for (uint32_t j = 0; j < kUp; ++j)
+    for (uint32_t i = 0; i < kRound; ++i) {
+      const uint32_t a = j * (kRound + 1) + i, b = a + kRound + 1;
+      if (j > 0) out.indices.insert(out.indices.end(), {a, a + 1, b});
+      if (j + 1 < kUp) out.indices.insert(out.indices.end(), {a + 1, b + 1, b});
+    }
+  return out;
+}
+/// From both sides.
+SolidMesh sheetMesh(const Pose& pose, Vec3 sides) {
+  const float x = sides.x / 2, z = sides.z / 2;
+  return {{{-x, 0, z}, {x, 0, z}, {x, 0, -z}, {-x, 0, -z}}, {0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0}, pose};
+}
+constexpr Item::Is isOf(Guise::Form form) {
+  switch (form) {
+    case Guise::Form::Box: return Item::Is::Box;
+    case Guise::Form::Crate: return Item::Is::Crate;
+    case Guise::Form::Ball: return Item::Is::Ball;
+    case Guise::Form::Sheet: return Item::Is::Sheet;
+  }
+  return Item::Is::Box;
+}
+constexpr std::optional<Guise::Form> formOf(Item::Is is) {
+  switch (is) {
+    case Item::Is::Box: return Guise::Form::Box;
+    case Item::Is::Crate: return Guise::Form::Crate;
+    case Item::Is::Ball: return Guise::Form::Ball;
+    case Item::Is::Sheet: return Guise::Form::Sheet;
+    case Item::Is::Ship:
+    case Item::Is::Light: break;
+  }
+  return std::nullopt;
+}
+}  // namespace
+
 std::optional<Item> Simulation::World::item(EntityId id) const {
   const entt::entity e = directory.find(id);
   if (e == entt::null) return std::nullopt;
   Item out;
-  out.on = registry.get<On>(e).on;
+  out.on = registry.get<On>(e).on, out.density = 0;
   if (const auto it = names.find(id); it != names.end()) out.name = it->second;
-  if (const Loose* loose = registry.try_get<Loose>(e)) {
-    out.pose = loose->state.pose, out.density = loose->spec.density;
-    if (loose->isShip) return out.is = Item::Is::Ship, out;
+  if (const LightSpec* light = registry.try_get<LightSpec>(e)) return out.is = Item::Is::Light, out.pose = light->pose, out.light = light->light, out;
+  const Loose* loose = registry.try_get<Loose>(e);
+  if (loose) out.pose = loose->state.pose, out.density = loose->spec.density;
+  if (loose && loose->isShip) return out.is = Item::Is::Ship, out;
+  if (const auto guise = guises.find(id); guise != guises.end()) {
+    out.is = isOf(guise->second.form), out.sides = guise->second.sides, out.surface = guise->second.surface;
+    if (const auto* mesh = registry.try_get<SolidMesh>(e)) out.pose = mesh->pose;
+    else if (const auto* built = registry.try_get<Structure>(e)) out.pose = built->pose;
+    return out;
+  }
+  // Put there by something else than an editor.
+  if (loose) {
     const auto sides = sidesOf(loose->spec.hull);
     if (!sides) return std::nullopt;
-    return out.sides = *sides, out;
+    return out.is = Item::Is::Crate, out.sides = *sides, out.surface = kWood, out;
   }
   const Structure* built = registry.try_get<Structure>(e);
   if (!built || built->blocks.size() != 1 || registry.all_of<Pieces>(e) || length(built->blocks[0].middle) > 0) return std::nullopt;
-  out.pose = built->pose, out.sides = built->blocks[0].half * 2.0f, out.density = 0;
+  out.pose = built->pose, out.sides = built->blocks[0].half * 2.0f, out.surface = kConcrete;
   return out;
 }
 
-EntityId Simulation::World::arrange(const Item& as, EntityId instead) {
+EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
+  Item as = item;
+  if (as.surface.bends <= 0) as.surface.thickness = 0;  // of no glass
   Land* in = land(as.on);
   const Vec3 s = as.sides;
   const auto good = [](double v) { return std::isfinite(v) && std::abs(v) < 1e7; };
-  if (!in || !good(as.pose.at.x) || !good(as.pose.at.y) || !good(as.pose.at.z) || !(as.density >= 0 && as.density <= 30000)) return {};
-  if (as.is == Item::Is::Box && !(std::min({s.x, s.y, s.z}) >= 0.01f && std::max({s.x, s.y, s.z}) <= 10000)) return {};
-  if (as.is == Item::Is::Ship && as.density == 0) return {};
-  if (const auto old = instead ? item(instead) : std::nullopt) {
+  const auto within = [](float v, float lo, float hi) { return v >= lo && v <= hi; };
+  if (!in || !good(as.pose.at.x) || !good(as.pose.at.y) || !good(as.pose.at.z) || !within(as.density, 0, 30000)) return {};
+  const auto form = formOf(as.is);
+  if (form && !(std::min({s.x, s.y, s.z}) >= 0.01f && std::max({s.x, s.y, s.z}) <= 10000)) return {};
+  const Surface& f = as.surface;
+  if (!within(f.opacity, 0, 1) || !within(f.emissive, 0, 100) || !within(f.metallic, 0, 1) || !within(f.roughness, 0, 1) || !within(f.checker, 0, 10000) ||
+      !within(f.bends, 0, 10) || !within(f.thickness, 0, 10000) || !within(std::min({f.color.x, f.color.y, f.color.z}), 0, 100) || !within(std::max({f.color.x, f.color.y, f.color.z}), 0, 100))
+    return {};
+  const Light& l = as.light;
+  if (as.is == Item::Is::Light && (as.density > 0 || !within(l.intensity, 0, 1e6f) || !within(l.range, 0, 1e6f) || !within(l.radius, 0, 1e4f) || !within(l.inner, 0, 90) ||
+                                   !within(l.outer, 0, 90) || !within(std::min({l.color.x, l.color.y, l.color.z}), 0, 100) || !within(std::max({l.color.x, l.color.y, l.color.z}), 0, 100)))
+    return {};
+  // What is flat has no weight.
+  if ((as.is == Item::Is::Ship) != (as.density > 0) && (as.is == Item::Is::Ship || as.is == Item::Is::Sheet)) return {};
+  if (const auto old = instead ? this->item(instead) : std::nullopt) {
     const entt::entity e = directory.find(instead);
-    if (old->is == as.is && old->density == as.density && old->on == as.on && (as.is == Item::Is::Ship || length(old->sides - as.sides) < 1e-5f)) {
+    Item same = *old;
+    same.pose = as.pose, same.name = as.name;
+    if (as.is == Item::Is::Ship) same.sides = as.sides, same.surface = as.surface;
+    if (as.is != Item::Is::Light) same.light = as.light;
+    if (same == as) {
       names[instead] = as.name;
       if (old->pose == as.pose) return instead;
       if (registry.all_of<Loose>(e)) {
@@ -63,17 +148,24 @@ EntityId Simulation::World::arrange(const Item& as, EntityId instead) {
     }
   }
   EntityId made;
+  const bool ball = as.is == Item::Is::Ball;
   if (as.is == Item::Is::Ship) {
     made = ship(*in, {.pose = as.pose, .density = as.density});
+  } else if (as.is == Item::Is::Light) {
+    made = light(*in, {as.pose, as.light});
   } else if (as.density > 0) {
     LooseSpec spec = LooseSpec::box(as.sides, as.density, as.pose.at);
+    if (ball) spec.hull = ballHull(as.sides);
     spec.pose.turn = as.pose.turn;
     made = loose(*in, spec);
+  } else if (ball || as.is == Item::Is::Sheet) {
+    made = solid(*in, ball ? ballMesh(as.pose, as.sides) : sheetMesh(as.pose, as.sides));
   } else {
     made = structure(*in, {as.pose, {{{}, as.sides * 0.5f, false}}});
   }
   if (!made) return {};
   names[made] = as.name;
+  if (form) guises[made] = {*form, as.sides, as.surface};
   if (instead) {
     for (auto& [node, thing] : authored.things)
       if (thing == instead) thing = made;

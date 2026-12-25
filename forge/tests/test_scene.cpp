@@ -54,7 +54,7 @@ TEST_F(Scene, PartsStandWhereTheEditorHasThem) {
         {"id": 3, "partId": "pipe.tank.small", "cell": [40, 0, 0], "rot": 0},
         {"id": 4, "partId": "no.such", "cell": [60, 0, 0], "rot": 0}]}]})"))
       << error;
-  EXPECT_EQ(skipped, (std::vector<std::string>{"meshes that are no boxes", "unknown parts \"no.such\""}));
+  EXPECT_EQ(skipped, (std::vector<std::string>{"unknown parts \"no.such\""}));
   // On the wall, two metres high, from x = 10 to 12.
   const EntityId on = sim->join({11, 2.5, 0.5}), beside = sim->join({9, 0.5, 0.5});
   run(120);
@@ -133,7 +133,7 @@ TEST_F(Scene, SavedForTheEditor) {
   std::erase_if(json, [](char c) { return c == ' ' || c == '\n'; });
   for (const char* wanted : {"\"environment\":\"../sky.hdr\"", "\"news\":[1,2.5]", "\"path\":\"../lamp.glb\"", "\"script\":{\"name\":\"Glow\",\"parameters\":\"a=1\"}",
                              "\"no.such\"", "\"openFraction\":0.75", "\"enabled\":false", "\"programRunning\":true", "\"controllerName\":\"dam\"", "\"nextPartId\":10",
-                             "\"color\":[0.1,1,1,1]", "\"distance\":7", "\"scale\":[1,2,1]"})
+                             "\"color\":[0.1,1,1,1]", "\"distance\":7", "\"scale\":[1.6666666,3.3333333,1.6666666]"})
     EXPECT_NE(json.find(wanted), std::string::npos) << wanted << "\n" << json;
   EXPECT_EQ(json.find("Gone"), std::string::npos);
   EXPECT_EQ(json.find("struct.cement.2"), std::string::npos);
@@ -260,6 +260,125 @@ TEST_F(Scene, ThingsAreArranged) {
     std::string json = text.str();
     std::erase_if(json, [](char c) { return c == ' ' || c == '\n'; });
     EXPECT_NE(json.find("\"color\":[0.2,1,1,1]"), std::string::npos) << "it is the node it was, though it was made anew";
+    sim = Simulation::open({folder / "scene.json", kParts}, nullptr, skipped, error);
+    ASSERT_TRUE(sim) << error;
+    same(*sim);
+  }
+}
+
+/// Of other shapes than boxes, of glass and gold, and what shines on them: as
+/// the scene has it, solid as it looks, and the same again from every save.
+TEST_F(Scene, ThingsLookAsTheyDid) {
+  ASSERT_TRUE(open(R"({"version": 1, "nodes": [)" + kFlat + R"(,
+      {"id": 2, "parent": -1, "name": "Dome", "position": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [8, 4, 8],
+       "color": [1, 0.75, 0.3, 1], "metallic": 1, "roughness": 0.25, "mesh": {"primitive": {"_0": "sphere"}}, "future": "kept"},
+      {"id": 3, "parent": -1, "name": "Table", "position": [20, 1.5, 0], "rotation": [0, 0, 0, 1], "scale": [4, 1, 2],
+       "color": [0.9, 1, 0.95, 0.5], "glass": {"ior": 1.5, "thickness": 0.2}, "mesh": {"primitive": {"_0": "plane"}}},
+      {"id": 4, "parent": -1, "name": "Marble", "position": [20, 2.5, 0], "rotation": [0, 0, 0, 1], "scale": [0.5, 0.5, 0.5],
+       "color": [0.2, 0.3, 0.9, 1], "emissive": 0.5, "mesh": {"primitive": {"_0": "sphere"}}, "loose": {"density": 2000}},
+      {"id": 5, "parent": -1, "name": "Tiles", "position": [40, 0.1, 0], "rotation": [0, 0, 0, 1], "scale": [6, 0.2, 6],
+       "color": [0.3, 0.3, 0.4, 1], "checker": 12, "mesh": {"primitive": {"_0": "cube"}}},
+      {"id": 6, "parent": -1, "name": "Spot", "position": [0, 5, 9], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "color": [1, 1, 1, 1],
+       "light": {"kind": 2, "color": [1, 0.5, 0.25], "intensity": 9, "range": 30, "radius": 0.1, "innerAngleDegrees": 10, "outerAngleDegrees": 25}},
+      {"id": 7, "parent": -1, "name": "Case", "position": [-20, 0.6, 0], "rotation": [0, 0, 0, 1], "scale": [2, 2, 2],
+       "color": [0.5, 0.5, 0.5, 1], "mesh": {"primitive": {"_0": "crate"}}},
+      {"id": 8, "parent": -1, "name": "Pebble", "position": [-20, 2, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1],
+       "color": [0.5, 0.5, 0.5, 1], "mesh": {"primitive": {"_0": "crate"}}, "loose": {"density": 250}}]})")) << error;
+  EXPECT_TRUE(skipped.empty()) << skipped[0];
+  const auto kept = [&](const Simulation& in) {
+    std::map<std::string, Item> out;
+    for (const EntityId id : in.everything())
+      if (const auto one = in.item(id)) out[one->name] = *one;
+    return out;
+  };
+  run(180);
+  const auto had = kept(*sim);
+  ASSERT_EQ(had.size(), 7u);
+  EXPECT_EQ(had.at("Dome").is, Item::Is::Ball);
+  EXPECT_EQ(had.at("Dome").surface, (Surface{.color = {1, 0.75f, 0.3f}, .metallic = 1, .roughness = 0.25f}));
+  EXPECT_EQ(had.at("Table").surface, (Surface{.color = {0.9f, 1, 0.95f}, .opacity = 0.5f, .bends = 1.5f, .thickness = 0.2f}));
+  EXPECT_EQ(had.at("Tiles").surface.checker, 12);
+  EXPECT_EQ(had.at("Spot").light, (Light{Light::Kind::Spot, {1, 0.5f, 0.25f}, 9, 30, 0.1f, 10, 25}));
+  EXPECT_NEAR(had.at("Marble").pose.at.y, 1.75, 0.03) << "it lies on the table";
+  EXPECT_NEAR(had.at("Pebble").pose.at.y, 1.5, 0.03) << "and that on the case";
+
+  // Round: half as high two thirds of the way out.
+  const auto top = [&](double x) {
+    const auto hit = sim->cast({x, 10, 0}, {0, -20, 0});
+    return 10 - 20 * double(hit.far);
+  };
+  EXPECT_NEAR(top(0.01), 2, 0.02);
+  EXPECT_NEAR(top(3), 2 * std::sqrt(1 - 0.5625), 0.06);
+  EXPECT_LT(top(4.1), 0.1);
+
+  const auto named = [&](const std::string& name) {
+    for (const EntityId id : sim->everything())
+      if (const auto is = sim->item(id); is && is->name == name) return id;
+    return EntityId{};
+  };
+  // It rolls down the dome's side, where a box would lie.
+  const EntityId rolls = sim->arrange({.is = Item::Is::Ball, .pose = {{1.6, 2.3, 0}, {}}, .sides = {0.6f, 0.6f, 0.6f}, .density = 500, .name = "Rolls"});
+  run(240);
+  EXPECT_GT(sim->loose(rolls)->pose.at.x, 4);
+  sim->remove(rolls);
+  const EntityId lies = sim->arrange({.is = Item::Is::Box, .pose = {{1.6, 2.3, 0}, {}}, .sides = {0.6f, 0.6f, 0.6f}, .density = 500, .name = "Lies"});
+  run(240);
+  EXPECT_LT(sim->loose(lies)->pose.at.x, 2);
+  sim->remove(lies);
+
+  // Painted, it is there anew, and once.
+  Item is = had.at("Dome");
+  is.surface.color = {0, 1, 0};
+  ASSERT_TRUE(sim->arrange(is, named("Dome")));
+  is = had.at("Spot"), is.light.intensity = 3;
+  ASSERT_TRUE(sim->arrange(is, named("Spot")));
+  is = had.at("Table"), is.surface.bends = 0;
+  ASSERT_TRUE(sim->arrange(is, named("Table")));
+  EXPECT_EQ(kept(*sim).size(), 7u);
+  // Not those.
+  is.density = 100;
+  EXPECT_FALSE(sim->arrange(is)) << "a sheet that is loose";
+  is = had.at("Spot"), is.density = 100;
+  EXPECT_FALSE(sim->arrange(is));
+  is = had.at("Dome"), is.surface.color.x = std::nanf("");
+  EXPECT_FALSE(sim->arrange(is));
+  ASSERT_TRUE(sim->arrange({.is = Item::Is::Light, .pose = {{1, 2, 3}, {}}, .density = 0, .name = "New", .light = {.kind = Light::Kind::Sun, .range = 0}}));
+  ASSERT_TRUE(sim->arrange({.is = Item::Is::Crate, .pose = {{-30, 2, 3}, {}}, .sides = {1.2f, 0.6f, 0.6f}, .density = 0, .name = "Long"}));
+  run(120);
+
+  const auto saved = [&](auto to) {
+    sim->save(to);
+    std::string answer = "never";
+    for (int i = 0; i < 60 && answer == "never"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    EXPECT_EQ(answer, "");
+  };
+  const auto now = kept(*sim);
+  ASSERT_EQ(now.size(), 9u);
+  const auto same = [&](const Simulation& in) {
+    const auto has = kept(in);
+    EXPECT_EQ(has.size(), 9u);
+    for (const auto& [name, one] : now) {
+      ASSERT_TRUE(has.contains(name)) << name;
+      Item other = has.at(name);
+      EXPECT_LT(length(other.pose.at - one.pose.at), 0.01) << name;
+      EXPECT_LT(length(other.sides - one.sides), 1e-4f) << name;
+      other.pose = one.pose, other.sides = one.sides;
+      EXPECT_EQ(other, one) << name;
+    }
+  };
+  saved(folder / "world");
+  const auto world = Simulation::load(folder / "world", nullptr, error);
+  ASSERT_TRUE(world) << error;
+  same(*world);
+  for (int again = 0; again < 2; ++again) {
+    saved(SceneFile{folder / "scene.json"});
+    std::stringstream text;
+    text << std::ifstream(folder / "scene.json").rdbuf();
+    std::string json = text.str();
+    std::erase_if(json, [](char c) { return c == ' ' || c == '\n'; });
+    EXPECT_NE(json.find("\"future\":\"kept\""), std::string::npos);
+    EXPECT_EQ(json.find("glass"), std::string::npos) << "it is none any more";
     sim = Simulation::open({folder / "scene.json", kParts}, nullptr, skipped, error);
     ASSERT_TRUE(sim) << error;
     same(*sim);

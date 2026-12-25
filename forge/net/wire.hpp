@@ -359,6 +359,21 @@ void io(A& a, TransformerSpec& s) { io(a, s.at), io(a, s.low), io(a, s.high), io
 template <class A>
 void io(A& a, CableSpec& s) { io(a, s.a), io(a, s.b), io(a, s.metres), io(a, s.aSide), io(a, s.bSide), io(a, s.from), io(a, s.to); }
 template <class A>
+void io(A& a, Surface& s) {
+  io(a, s.color), io(a, s.opacity), io(a, s.emissive), io(a, s.metallic), io(a, s.roughness), io(a, s.checker), io(a, s.bends), io(a, s.thickness);
+}
+template <class A>
+void io(A& a, Guise& l) {
+  io(a, l.form), io(a, l.sides), io(a, l.surface);
+  needs(a, l.form <= Guise::Form::Sheet);
+}
+template <class A>
+void io(A& a, LightSpec& s) {
+  Light& l = s.light;
+  io(a, s.pose), io(a, l.kind), io(a, l.color), io(a, l.intensity), io(a, l.range), io(a, l.radius), io(a, l.inner), io(a, l.outer);
+  needs(a, l.kind <= Light::Kind::Spot);
+}
+template <class A>
 void io(A& a, SpringSpec& s) { io(a, s.at), io(a, s.flow); }
 
 template <class A>
