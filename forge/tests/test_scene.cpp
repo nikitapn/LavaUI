@@ -345,7 +345,9 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
       {"id": 7, "parent": -1, "name": "Case", "position": [-20, 0.6, 0], "rotation": [0, 0, 0, 1], "scale": [2, 2, 2],
        "color": [0.5, 0.5, 0.5, 1], "mesh": {"primitive": {"_0": "crate"}}},
       {"id": 8, "parent": -1, "name": "Pebble", "position": [-20, 2, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1],
-       "color": [0.5, 0.5, 0.5, 1], "mesh": {"primitive": {"_0": "crate"}}, "loose": {"density": 250}}]})")) << error;
+       "color": [0.5, 0.5, 0.5, 1], "mesh": {"primitive": {"_0": "crate"}}, "loose": {"density": 250}},
+      {"id": 9, "parent": -1, "name": "Eye", "position": [0, 2, 30], "rotation": [0, 0.6, 0, 0.8], "scale": [1, 1, 1], "color": [1, 1, 1, 1],
+       "camera": {"fovDegrees": 30, "near": 0.5, "far": 90, "width": 320, "height": 200, "transparent": true, "future": 2}}]})")) << error;
   EXPECT_TRUE(skipped.empty()) << skipped[0];
   const auto kept = [&](const Simulation& in) {
     std::map<std::string, Item> out;
@@ -355,7 +357,9 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
   };
   run(180);
   const auto had = kept(*sim);
-  ASSERT_EQ(had.size(), 7u);
+  ASSERT_EQ(had.size(), 8u);
+  EXPECT_EQ(had.at("Eye").lens, (Lens{30, 0.5f, 90, 320, 200, true}));
+  EXPECT_LT(length(had.at("Eye").pose.turn.turn({0, 0, -1}) - Vec3{-0.96f, 0, -0.28f}), 1e-5f);
   EXPECT_EQ(had.at("Dome").is, Item::Is::Ball);
   EXPECT_EQ(had.at("Dome").surface, (Surface{.color = {1, 0.75f, 0.3f}, .metallic = 1, .roughness = 0.25f}));
   EXPECT_EQ(had.at("Table").surface, (Surface{.color = {0.9f, 1, 0.95f}, .opacity = 0.5f, .bends = 1.5f, .thickness = 0.2f}));
@@ -396,15 +400,20 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
   ASSERT_TRUE(sim->arrange(is, named("Spot")));
   is = had.at("Table"), is.surface.bends = 0;
   ASSERT_TRUE(sim->arrange(is, named("Table")));
-  EXPECT_EQ(kept(*sim).size(), 7u);
+  is = had.at("Eye"), is.lens.fov = 60, is.lens.clear = false;
+  ASSERT_TRUE(sim->arrange(is, named("Eye")));
+  EXPECT_EQ(kept(*sim).size(), 8u);
   // Not those.
   is.density = 100;
   EXPECT_FALSE(sim->arrange(is)) << "a sheet that is loose";
   is = had.at("Spot"), is.density = 100;
   EXPECT_FALSE(sim->arrange(is));
+  is = had.at("Eye"), is.lens.far = is.lens.near;
+  EXPECT_FALSE(sim->arrange(is));
   is = had.at("Dome"), is.surface.color.x = std::nanf("");
   EXPECT_FALSE(sim->arrange(is));
   ASSERT_TRUE(sim->arrange({.is = Item::Is::Light, .pose = {{1, 2, 3}, {}}, .density = 0, .name = "New", .light = {.kind = Light::Kind::Sun, .range = 0}}));
+  ASSERT_TRUE(sim->arrange({.is = Item::Is::Camera, .pose = {{1, 2, 3}, {}}, .density = 0, .name = "Other"}));
   ASSERT_TRUE(sim->arrange({.is = Item::Is::Crate, .pose = {{-30, 2, 3}, {}}, .sides = {1.2f, 0.6f, 0.6f}, .density = 0, .name = "Long"}));
   run(120);
 
@@ -416,10 +425,10 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
     EXPECT_EQ(answer, "");
   };
   const auto now = kept(*sim);
-  ASSERT_EQ(now.size(), 9u);
+  ASSERT_EQ(now.size(), 11u);
   const auto same = [&](const Simulation& in) {
     const auto has = kept(in);
-    EXPECT_EQ(has.size(), 9u);
+    EXPECT_EQ(has.size(), 11u);
     for (const auto& [name, one] : now) {
       ASSERT_TRUE(has.contains(name)) << name;
       Item other = has.at(name);

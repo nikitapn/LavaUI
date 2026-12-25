@@ -522,12 +522,16 @@ TEST_F(Net, ThingsLookTheSame) {
   Item lamp{.is = Item::Is::Model, .pose = {{0, 1, -9}, {}}, .sides = {1, 1, 1}, .density = 0, .name = "lamp", .surface = {.color = {0, 1, 0}},
             .model = (kExamples / "ForgeDemo/Assets/lamp.glb").string()};
   const EntityId model = sim.arrange(lamp);
+  const Lens lens{30, 0.5f, 90, 320, 200, true};
+  const EntityId camera = sim.arrange({.is = Item::Is::Camera, .pose = {{1, 3, -9}, {}}, .density = 0, .name = "eye", .lens = lens});
   ASSERT_TRUE(model);
   open();
   Client& c = come();
   ASSERT_TRUE(all());
   ASSERT_TRUE(c.world->guise(model));
   EXPECT_EQ(c.world->guise(model)->surface, lamp.surface);
+  ASSERT_TRUE(c.world->thing(camera));
+  EXPECT_EQ(std::get<CameraSpec>(*c.world->thing(camera)).lens, lens);
   EXPECT_EQ(c.world->guise(model)->model, "") << "where the server has it is nobody's business";
   EXPECT_EQ(std::get<MeshSpec>(*c.world->thing(model)).indices, std::get<MeshSpec>(*sim.thing(model)).indices);
   const EntityId late = put(Item::Is::Crate, {0, 1, 4}, 0);

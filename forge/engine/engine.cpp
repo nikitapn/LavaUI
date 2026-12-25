@@ -102,37 +102,53 @@ std::string Engine::start(const std::string& node, const std::vector<uint64_t>& 
   return view_->device();
 }
 
-void Engine::resize(uint32_t width, uint32_t height) {
+void Engine::resize(uint32_t width, uint32_t height) { allocate(0, width, height); }
+
+void Engine::allocate(uint32_t which, uint32_t width, uint32_t height) {
   if (!view_) throw std::runtime_error("The renderer has not started.");
+  Target& to = targets_[which];
   char why[512]{};
   std::vector<LFBufferInfo> buffers(kBuffers);
-  if (lf_renderer_allocate_target(view_->renderer(), 0, width, height, kBuffers, buffers.data(), why, sizeof why) != 0)
+  if (lf_renderer_allocate_target(view_->renderer(), which, width, height, kBuffers, buffers.data(), why, sizeof why) != 0)
     throw std::runtime_error("Could not make frames of " + std::to_string(width) + " by " + std::to_string(height) + ": " + why);
   const auto closeAll = [&] {
     for (const LFBufferInfo& b : buffers) ::close(b.fd);
   };
   try {
-    if (display_) display_->attach(generation_ + 1, buffers);
+    if (display_) display_->attach(which, to.generation + 1, buffers);
   } catch (...) {
     closeAll();
     throw;
   }
   closeAll();
-  ++generation_;
-  width_ = width, height_ = height;
-  free_.clear();
-  for (uint32_t i = 0; i < kBuffers; ++i) free_.insert(i);
-  lastSlot_ = kBuffers - 1;
+  ++to.generation;
+  to.width = width, to.height = height;
+  to.free.clear();
+  for (uint32_t i = 0; i < kBuffers; ++i) to.free.insert(i);
+  to.last = kBuffers - 1;
 }
 
-void Engine::released(uint32_t generation, uint32_t slot) {
-  if (generation == generation_) free_.insert(slot);
+void Engine::released(uint32_t target, uint32_t generation, uint32_t slot) {
+  if (target < 2 && generation == targets_[target].generation) targets_[target].free.insert(slot);
+}
+
+void Engine::preview(int node) {
+  if (node >= 0) {
+    const auto is = arranger_.item(node);
+    if (!is || is->is != Item::Is::Camera) throw std::runtime_error("That is not a camera.");
+    if (Target& to = targets_[1]; to.width != is->lens.width || to.height != is->lens.height) allocate(1, is->lens.width, is->lens.height);
+  } else if (targets_[1].width) {
+    if (view_) lf_renderer_release_target(view_->renderer(), 1);
+    // Those still on their way back are of the ones before.
+    targets_[1] = {.generation = targets_[1].generation + 1};
+  }
+  if (std::exchange(previewed_, node) != node) changed();
 }
 
 /// In turn, so that each has time to go quiet.
-std::optional<uint32_t> Engine::freeSlot() const {
+std::optional<uint32_t> Engine::Target::next() const {
   for (uint32_t i = 1; i <= kBuffers; ++i)
-    if (const uint32_t slot = (lastSlot_ + i) % kBuffers; free_.contains(slot)) return slot;
+    if (const uint32_t slot = (last + i) % kBuffers; free.contains(slot)) return slot;
   return std::nullopt;
 }
 
@@ -184,6 +200,7 @@ void Engine::close() {
   if (view_) view_->show(nullptr, camera_, ignored);
   world_.reset(), remote_.reset();
   builder_.reset(), brush_.reset(), arranger_.reset(), toldOf_.reset();
+  if (previewed_ >= 0) preview(-1);
   name_.clear(), path_.clear(), skipped_.clear();
   toCome_.reset(), shelf_.reset();
   owed_ = 0;
@@ -1017,7 +1034,8 @@ void Engine::leaveScreen() {
 // MARK: Pictures
 
 void Engine::draw() {
-  const auto slot = freeSlot();
+  Target& to = targets_[0];
+  const auto slot = to.next();
   if (!slot) return;
   View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost(), .studio = studio_};
   if (followed_ && room_ < 0.6f) shot.self = followed_;
@@ -1029,19 +1047,52 @@ void Engine::draw() {
     return;
   }
   ++drawn_;
-  lastSlot_ = *slot;
+  to.last = *slot;
   answerPictures(*slot);
   if (display_) {
-    free_.erase(*slot);
-    display_->present(generation_, *slot, fence);
-    display_->drew(1000 * std::exchange(sinceLast_, 0), since(began));
+    to.free.erase(*slot);
+    display_->present(0, to.generation, *slot, fence);
+  } else if (fence >= 0) {
+    ::close(fence);
+  }
+  if (previewed_ >= 0) drawPreview();
+  if (display_) display_->drew(1000 * std::exchange(sinceLast_, 0), since(began));
+}
+
+void Engine::drawPreview() {
+  const auto is = arranger_.item(previewed_);
+  if (!is || is->is != Item::Is::Camera) return preview(-1);
+  Target& to = targets_[1];
+  if (to.width != is->lens.width || to.height != is->lens.height) preview(previewed_);
+  const auto slot = to.next();
+  if (!slot) return;
+  View::Shot shot{.camera = {.target = is->pose.at, .on = is->on, .turn = is->pose.turn, .distance = 0, .fovY = is->lens.fov * std::numbers::pi_v<float> / 180},
+                  .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .width = to.width, .height = to.height, .studio = studio_, .aside = true, .lens = is->lens};
+  const int fence = view_->draw(1, *slot, shot);
+  if (fence == -2) return;
+  to.last = *slot;
+  if (display_) {
+    to.free.erase(*slot);
+    display_->present(1, to.generation, *slot, fence);
   } else if (fence >= 0) {
     ::close(fence);
   }
 }
 
-void Engine::takePicture(double patience, std::function<void(const Picture&, const std::string&)> then) {
+void Engine::takePicture(double patience, std::function<void(const Picture&, const std::string&)> then, bool preview) {
   if (!view_ || !width_) throw std::runtime_error("There is nothing to draw into yet.");
+  if (preview) {
+    if (previewed_ < 0) throw std::runtime_error("No camera is previewed.");
+    drawPreview();
+    if (previewed_ < 0) throw std::runtime_error("That camera is gone.");
+    char why[256]{};
+    size_t bytes = 0;
+    Picture picture;
+    uint8_t* png = lf_renderer_readback_png(view_->renderer(), 1, targets_[1].last, &bytes, &picture.width, &picture.height, why, sizeof why);
+    if (png) picture.png.assign(png, png + bytes);
+    lf_free(png);
+    return then(picture, png ? "" : why);
+  }
   pictures_.push_back({patience, std::move(then)});
 }
 

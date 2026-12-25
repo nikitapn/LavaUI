@@ -88,7 +88,8 @@ constexpr std::optional<Guise::Form> formOf(Item::Is is) {
     case Item::Is::Sheet: return Guise::Form::Sheet;
     case Item::Is::Model: return Guise::Form::Model;
     case Item::Is::Ship:
-    case Item::Is::Light: break;
+    case Item::Is::Light:
+    case Item::Is::Camera: break;
   }
   return std::nullopt;
 }
@@ -101,6 +102,7 @@ std::optional<Item> Simulation::World::item(EntityId id) const {
   out.on = registry.get<On>(e).on, out.density = 0;
   if (const auto it = names.find(id); it != names.end()) out.name = it->second;
   if (const LightSpec* light = registry.try_get<LightSpec>(e)) return out.is = Item::Is::Light, out.pose = light->pose, out.light = light->light, out;
+  if (const CameraSpec* camera = registry.try_get<CameraSpec>(e)) return out.is = Item::Is::Camera, out.pose = camera->pose, out.lens = camera->lens, out;
   const Loose* loose = registry.try_get<Loose>(e);
   if (loose) out.pose = loose->state.pose, out.density = loose->spec.density;
   if (loose && loose->isShip) return out.is = Item::Is::Ship, out;
@@ -149,6 +151,10 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   if (as.is == Item::Is::Light && (as.density > 0 || !within(l.intensity, 0, 1e6f) || !within(l.range, 0, 1e6f) || !within(l.radius, 0, 1e4f) || !within(l.inner, 0, 90) ||
                                    !within(l.outer, 0, 90) || !within(std::min({l.color.x, l.color.y, l.color.z}), 0, 100) || !within(std::max({l.color.x, l.color.y, l.color.z}), 0, 100)))
     return {};
+  const Lens& c = as.lens;
+  if (as.is == Item::Is::Camera && (as.density > 0 || !within(c.fov, 1, 170) || !within(c.near, 1e-3f, 1e4f) || !(c.far > c.near) || !(c.far <= 1e7f) ||
+                                    std::min(c.width, c.height) < 16 || std::max(c.width, c.height) > 8192))
+    return {};
   // What is flat has no weight.
   if ((as.is == Item::Is::Ship) != (as.density > 0) && (as.is == Item::Is::Ship || as.is == Item::Is::Sheet)) return {};
   if (const auto old = instead ? this->item(instead) : std::nullopt) {
@@ -157,6 +163,7 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
     same.pose = as.pose, same.name = as.name;
     if (as.is == Item::Is::Ship) same.sides = as.sides, same.surface = as.surface;
     if (as.is != Item::Is::Light) same.light = as.light;
+    if (as.is != Item::Is::Camera) same.lens = as.lens;
     if (same == as) {
       names[instead] = as.name;
       if (old->pose == as.pose) return instead;
@@ -182,6 +189,8 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
     made = ship(*in, {.pose = as.pose, .density = as.density});
   } else if (as.is == Item::Is::Light) {
     made = light(*in, {as.pose, as.light});
+  } else if (as.is == Item::Is::Camera) {
+    made = camera(*in, {as.pose, as.lens});
   } else if (as.density > 0) {
     LooseSpec spec = LooseSpec::box(as.sides, as.density, as.pose.at);
     if (ball) spec.hull = ballHull(as.sides);

@@ -21,10 +21,10 @@ class Display {
  public:
   virtual ~Display() = default;
   /// New buffers, `count` of them; throws when they are not taken.
-  virtual void attach(uint32_t generation, const std::vector<LFBufferInfo>& buffers) = 0;
+  virtual void attach(uint32_t target, uint32_t generation, const std::vector<LFBufferInfo>& buffers) = 0;
   /// `fence`: a sync_file that is now its own, or -1 when the frame is done.
   /// Engine::released gives the buffer back.
-  virtual void present(uint32_t generation, uint32_t slot, int fence) = 0;
+  virtual void present(uint32_t target, uint32_t generation, uint32_t slot, int fence) = 0;
   /// Another world, or it was paused, or somebody walks.
   virtual void sceneChanged() = 0;
   virtual void aimed(uint8_t at) = 0;
@@ -53,7 +53,11 @@ class Engine {
   /// The GPU's name.
   std::string start(const std::string& renderNode, const std::vector<uint64_t>& modifiers, bool rayTracing);
   void resize(uint32_t width, uint32_t height);
-  void released(uint32_t generation, uint32_t slot);
+  void released(uint32_t target, uint32_t generation, uint32_t slot);
+  /// Shows what one of the scene's cameras sees in a second picture, for as
+  /// long as there is that camera; -1 for none.
+  void preview(int node);
+  int previewed() const { return previewed_; }
 
   /// Once a frame: the ticks that are due after `delta` seconds, and a
   /// picture if anybody is there to see it.
@@ -203,7 +207,8 @@ class Engine {
     uint32_t width = 0, height = 0;
     bool settled = true;
   };
-  void takePicture(double patience, std::function<void(const Picture&, const std::string& error)> then);
+  /// `preview`: of what the scene's camera sees, as it is.
+  void takePicture(double patience, std::function<void(const Picture&, const std::string& error)> then, bool preview = false);
   uint32_t frames() const { return drawn_; }
   /// The slowest tick and frame since this was last asked, milliseconds.
   std::pair<double, double> slowest() { return {std::exchange(slowTick_, 0), std::exchange(slowFrame_, 0)}; }
@@ -237,8 +242,15 @@ class Engine {
   void carryCamera();
   /// What a click does to a machine.
   std::optional<Action> turned(EntityId machine);
-  std::optional<uint32_t> freeSlot() const;
+  /// What pictures are drawn into, by turns.
+  struct Target {
+    uint32_t width = 0, height = 0, generation = 0, last = 0;
+    std::set<uint32_t> free{};
+    std::optional<uint32_t> next() const;
+  };
+  void allocate(uint32_t which, uint32_t width, uint32_t height);
   void draw();
+  void drawPreview();
   void answerPictures(uint32_t slot);
 
   std::filesystem::path parts_;
@@ -310,8 +322,9 @@ class Engine {
   double sinceFlew_ = 0;
 
   double sinceLast_ = 0;
-  uint32_t width_ = 0, height_ = 0, generation_ = 0, lastSlot_ = 0;
-  std::set<uint32_t> free_;
+  Target targets_[2];
+  uint32_t &width_ = targets_[0].width, &height_ = targets_[0].height;
+  int previewed_ = -1;
   struct Wanted {
     double patience;
     std::function<void(const Picture&, const std::string&)> then;

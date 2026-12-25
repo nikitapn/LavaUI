@@ -374,6 +374,11 @@ void io(A& a, LightSpec& s) {
   needs(a, l.kind <= Light::Kind::Spot);
 }
 template <class A>
+void io(A& a, CameraSpec& s) {
+  Lens& l = s.lens;
+  io(a, s.pose), io(a, l.fov), io(a, l.near), io(a, l.far), io(a, l.width), io(a, l.height), io(a, l.clear);
+}
+template <class A>
 void io(A& a, SpringSpec& s) { io(a, s.at), io(a, s.flow); }
 
 template <class A>

@@ -106,7 +106,7 @@ Place placeOf(const Json& node, const std::map<int64_t, const Json*>& nodes, int
 }
 
 Vec3 scaleOf(const Item& is) {
-  if (is.is == Item::Is::Ship || is.is == Item::Is::Light) return {1, 1, 1};
+  if (is.is == Item::Is::Ship || is.is == Item::Is::Light || is.is == Item::Is::Camera) return {1, 1, 1};
   return is.sides * (is.is == Item::Is::Crate ? 1 / 0.6f : 1);
 }
 
@@ -128,6 +128,13 @@ void wear(Json& n, const Item& is) {
     // None of them may be missing.
     say(to, "intensity", l.intensity, -1), say(to, "range", l.range, -1), say(to, "radius", l.radius, -1);
     return say(to, "innerAngleDegrees", l.inner, -1), say(to, "outerAngleDegrees", l.outer, -1);
+  }
+  if (is.is == Item::Is::Camera) {
+    const Lens& l = is.lens;
+    Json& to = n["camera"];
+    say(to, "fovDegrees", l.fov, -1), say(to, "near", l.near, -1), say(to, "far", l.far, -1);
+    to["width"] = int64_t(l.width), to["height"] = int64_t(l.height), to["transparent"] = l.clear;
+    return;
   }
   if (is.is == Item::Is::Ship) return;
   const Surface& s = is.surface;
@@ -295,7 +302,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       const auto over = known.find(whole(under(n, "parent")));
       const Place up = over == known.end() ? Place{} : placeOf(*over->second, known);
       const Pose pose = inScene(c.is.on, c.is.pose);
-      const Vec3 scale = c.is.is == Item::Is::Light ? kept.scale : scaleOf(c.is);
+      const Vec3 scale = c.is.is == Item::Is::Light || c.is.is == Item::Is::Camera ? kept.scale : scaleOf(c.is);
       // Written again only if it is another, or it would creep.
       const bool moved = length(kept.pose.at - was.pose.at) > 0 || std::abs((kept.pose.turn.inverse() * was.pose.turn).w) < 1 - 1e-7f || length(kept.scale - was.scale) > 0;
       if (!c.here || moved || length(pose.at - was.pose.at) > 1e-6 * (1 + length(pose.at)) || std::abs((was.pose.turn.inverse() * pose.turn).w) < 1 - 1e-7f) {
@@ -314,13 +321,13 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       const Item is = *item(id);
       const Vec3 scale = scaleOf(is);
       const Pose pose = inScene(is.on, is.pose);
-      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane"}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light", "Model"};
+      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane"}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera"};
       Json n;
       n["id"] = int64_t(++last), n["parent"] = int64_t(-1);
       n["name"] = !is.name.empty() ? is.name : called[size_t(is.is)];
       n["position"] = list(pose.at), n["rotation"] = list(pose.turn), n["scale"] = list(scale.x, scale.y, scale.z);
       if (is.is == Item::Is::Model) n["mesh"]["asset"]["path"] = fs::proximate(is.model, folder, failed).string(), n["mesh"]["asset"]["index"] = int64_t(is.mesh);
-      else if (is.is != Item::Is::Light) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
+      else if (is.is != Item::Is::Light && is.is != Item::Is::Camera) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
       wear(n, is);
       if (!under(n, "color")) n["color"] = list(0.8, 0.8, 0.8, 1.0);
       if (is.density > 0) n["loose"]["density"] = number(is.density);

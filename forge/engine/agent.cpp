@@ -24,6 +24,7 @@ namespace forge {
 struct AgentAsk {
   std::string cmd;
   std::optional<std::string> path, player, thing, action, kind, name;
+  std::optional<bool> preview;
   std::optional<std::vector<double>> from, at, target, look_from, near, heading;
   std::optional<std::vector<std::string>> keys, content;
   std::optional<float> size, density, radius, distance, yaw, pitch, roll, nod;
@@ -684,8 +685,8 @@ void Agent::handle(const std::string& line, Answer answer) {
       }
       if (ask.thing) things.choose(things.nodeOf(idOf(*ask.thing)));
       if (what == "add") {
-        static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}};
-        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light or a ship");
+        static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}, {"camera", Item::Is::Camera}};
+        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light, a camera or a ship");
         things.add(known.at(ask.kind.value_or("cube")));
       } else if (what == "import") {
         reply.skipped.emplace();
@@ -694,10 +695,19 @@ void Agent::handle(const std::string& line, Answer answer) {
         things.duplicate(things.chosen());
       } else if (what == "delete") {
         things.remove(things.chosen());
+      } else if (what == "preview") {
+        engine_.preview(ask.on.value_or(true) ? things.chosen() : -1);
       }
       auto is = things.item(things.chosen());
-      if (is && (ask.at || ask.size || ask.density || ask.name || ask.color)) {
+      if (is && (ask.at || ask.size || ask.density || ask.name || ask.color || ask.target)) {
         if (ask.at) is->pose.at = place(*ask.at);
+        if (ask.target) {
+          // Its -Z is ahead, as of a light and a camera.
+          Camera c;
+          const Vec3 way(place(*ask.target) - is->pose.at);
+          if (!(length(way) > 0)) throw std::runtime_error("that is nowhere to look");
+          c.follow({}, normalized(way), engine_.upAt(is->pose.at, is->on), 1), is->pose.turn = c.turn;
+        }
         if (ask.size) is->sides = {*ask.size, *ask.size, *ask.size};
         if (ask.density) is->density = *ask.density;
         if (ask.name) is->name = *ask.name;
@@ -754,7 +764,7 @@ void Agent::handle(const std::string& line, Answer answer) {
         if (out.ok) out.png_base64 = base64(p.png), out.width = p.width, out.height = p.height, out.settled = p.settled;
         else out.error = error;
         answer(text(out));
-      });
+      }, ask.preview.value_or(false));
     } else if (cmd == "set_sky") {
       engine_.setSky(ask.enabled.value_or(true), {ask.day_minutes, ask.tilt_degrees, ask.speed});
       if (ask.hour && ask.enabled.value_or(true)) engine_.setHour(*ask.hour);

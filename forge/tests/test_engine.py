@@ -107,8 +107,8 @@ class Engine:
             raise RuntimeError(f"{cmd}: {answer['error']}")
         return answer
 
-    def picture(self):
-        return pixels(base64.b64decode(self("screenshot")["png_base64"]))
+    def picture(self, **how):
+        return pixels(base64.b64decode(self("screenshot", **how)["png_base64"]))
 
     def stop(self):
         self.process.terminate()
@@ -731,10 +731,11 @@ class TheBrush(unittest.TestCase):
                 engine("brush", kind="stamp", mode="add", radius=1)
                 point([0, 0, -6])
                 engine("brush", active=False)
-                other = lambda: sum(a != b for x, y in zip(before[2], engine.picture()[2]) for a, b in zip(x, y))
-                self.assertGreater(other(), 1000)
+                # Shadows come to rest over some pictures, a little at a time.
+                other = lambda: sum(max(abs(p - q) for p, q in zip(a, b)) > 6 for x, y in zip(before[2], engine.picture()[2]) for a, b in zip(x, y))
+                self.assertGreater(other(), 400)
                 engine("brush_undo")
-                self.assertLess(other(), 100)
+                self.assertLess(other(), 20)
                 with self.assertRaisesRegex(RuntimeError, "none.glb"):
                     engine("brush", kind="stamp", path="none.glb")
 
@@ -875,6 +876,36 @@ class Arranging(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "cannot be read"):
                     engine("arrange", action="import", path="/none.glb")
                 engine("undo"), engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+
+                # What a camera of the scene sees, in a picture of its own.
+                box = engine("arrange", action="add", kind="cube", at=[0, 4, -30], size=2, color=[1, 0, 0])
+                self.assertEqual(box["sides"], [2, 2, 2])
+                with self.assertRaisesRegex(RuntimeError, "not a camera"):
+                    engine("arrange", action="preview")
+                eye = engine("arrange", action="add", kind="camera", at=[0, 4, -20], target=[0, 4, -30])
+                with self.assertRaisesRegex(RuntimeError, "No camera"):
+                    engine.picture(preview=True)
+                # Shadows come to rest over some pictures.
+                usual = [engine.picture() for _ in range(4)][-1]
+                engine("arrange", action="preview")
+                red = lambda p: count(p, lambda rgb: rgb[0] > 60 and rgb[0] > 2 * max(rgb[1], rgb[2]))
+                seen = engine.picture(preview=True)
+                self.assertEqual(seen[:2], (420, 760))
+                # Two metres of 9 m off, in 45 degrees from top to bottom.
+                side = 760 * 2 / (2 * 9 * math.tan(math.radians(22.5)))
+                self.assertLess(abs(red(seen) - side * side), 0.08 * side * side)
+                other = sum(max(abs(a - b) for a, b in zip(p, q)) > 6 for a, b in zip(engine.picture()[2], usual[2]) for p, q in zip(a, b))
+                self.assertLess(other, 50)
+                engine("arrange", target=[0, 4, -10])
+                self.assertEqual(red(engine.picture(preview=True)), 0)
+                engine("undo")
+                self.assertGreater(red(engine.picture(preview=True)), 0)
+                engine("arrange", action="delete")
+                with self.assertRaisesRegex(RuntimeError, "camera is gone|No camera"):
+                    engine.picture(preview=True)
+                self.assertEqual(eye["name"], "Camera")
+                for _ in range(4):
+                    engine("undo")
 
                 # Its cabin is lit: that puts no light out.
                 engine("arrange", action="add", kind="ship")

@@ -248,10 +248,24 @@ struct LightSpec {
   Light light;
 };
 
+/// Looks along its own -Z.
+struct Lens {
+  float fov = 45;  ///< from top to bottom, degrees
+  float near = 0.1f, far = 200;
+  uint32_t width = 420, height = 760;
+  /// Nothing behind what is there, for a picture to be laid over another.
+  bool clear = false;
+  friend bool operator==(const Lens&, const Lens&) = default;
+};
+struct CameraSpec {
+  Pose pose;
+  Lens lens;
+};
+
 /// What something is, for whoever shows it or keeps a copy. How it is just
 /// now comes with the changes, and when asked for.
 using Thing = std::variant<PersonSpec, LooseSpec, MeshSpec, BlocksSpec, TurbineSpec, LampSpec, PoleSpec, TransformerSpec, CableSpec,
-                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec, LightSpec>;
+                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec, LightSpec, CameraSpec>;
 
 /// A scene.json of the editor, and the list of what can be built
 /// (Sources/LavaForgeCore/Resources/parts.json).
@@ -264,7 +278,7 @@ struct SceneSpec {
 
 /// What one arranges in a scene.
 struct Item {
-  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light, Model };
+  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light, Model, Camera };
   Is is = Is::Box;
   Pose pose;
   Vec3 sides{1, 1, 1};
@@ -274,6 +288,7 @@ struct Item {
   std::string name{};
   Surface surface{};
   Light light{};
+  Lens lens{};
   /// As of a Guise.
   std::string model{};
   uint32_t mesh = 0;

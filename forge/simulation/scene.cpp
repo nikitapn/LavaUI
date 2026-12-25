@@ -54,6 +54,11 @@ struct LooseBody {
 struct Script {
   std::string name;
 };
+struct Lens {
+  float fovDegrees = 45, near = 0.1f, far = 200;
+  uint32_t width = 420, height = 760;
+  bool transparent = false;
+};
 struct Node {
   int32_t id = 0, parent = -1;
   std::string name;
@@ -66,6 +71,7 @@ struct Node {
   float emissive = 0, metallic = 0, roughness = 0.45f, checker = 0;
   std::optional<Glass> glass;
   std::optional<Lamp> light;
+  std::optional<Lens> camera;
   std::optional<Script> script;
   std::optional<glz::raw_json> volume;
 };
@@ -244,7 +250,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     static const std::map<std::string, std::pair<Item::Is, float>> known{{"cube", {Item::Is::Box, 1}}, {"crate", {Item::Is::Crate, 0.6f}},
         {"sphere", {Item::Is::Ball, 1}}, {"plane", {Item::Is::Sheet, 1}}, {"ship", {Item::Is::Ship, 1}}};
     const auto is = known.find(kind);
-    if (!n.mesh && !n.light) {
+    if (!n.mesh && !n.light && !n.camera) {
       if (n.loose) left("loose things without a shape");
       continue;
     }
@@ -255,7 +261,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     }
     Place at = placeOf(n, nodes);
     const Placed* host = landOf(&n, at.pose.at);
-    Item item{.is = asset ? Item::Is::Model : n.mesh ? is->second.first : Item::Is::Light, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
+    Item item{.is = asset ? Item::Is::Model : n.mesh ? is->second.first : n.light ? Item::Is::Light : Item::Is::Camera, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
     if (asset) {
       item.sides = at.scale, item.model = beside(asset->path).string(), item.mesh = asset->index;
       if (std::string why; !model(item.model, why)) {
@@ -277,6 +283,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     if (n.light && n.light->kind <= 2)
       item.light = {Light::Kind(n.light->kind), {n.light->color[0], n.light->color[1], n.light->color[2]}, n.light->intensity, n.light->range, n.light->radius,
                     n.light->innerAngleDegrees, n.light->outerAngleDegrees};
+    if (n.camera) item.lens = {n.camera->fovDegrees, n.camera->near, n.camera->far, n.camera->width, n.camera->height, n.camera->transparent};
     if (const EntityId made = arrange(item)) authored.things[n.id] = made;
     else left(n.loose ? "loose things that cannot be so" : "things of no size");
   }

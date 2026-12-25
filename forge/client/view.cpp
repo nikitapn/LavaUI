@@ -863,13 +863,16 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   const float aspect = float(shot.width) / float(std::max(shot.height, 1u));
   const WorldId on = shot.camera.on;
   const bool planet = world_ && world_->settings(on).planetRadius > 0;
-  from_ = on, pictured_ = 0, ++frame_;
+  const bool aside = shot.aside && on == from_;
+  from_ = on;
+  if (!aside) pictured_ = 0, ++frame_;
   const double now = (double(tick_) + shot.between - 1) * double(kTickSeconds);
   const float pixel = 2 * std::tan(shot.camera.fovY / 2) / float(std::max(shot.height, 1u));
   std::string error;
-  for (Side& s : sides_) s.drawn = false;
+  if (!aside)
+    for (Side& s : sides_) s.drawn = false;
   Side* const here = world_ ? &side(on, eye, error) : nullptr;
-  if (here) {
+  if (here && !aside) {
     here->drawn = true, here->detailFrom = eye;
     world_->lookFrom(eye, on), here->water->advance(*world_, eye, now);
     if (here->ground) here->ground->advance(eye, 1 / pixel);
@@ -877,7 +880,8 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   // The other worlds first, for the sky of this one to show.
   const double time = world_ ? world_->skyTime(shot.between) : 0;
   auto look = this->look(on, eye, time);
-  if (look) {
+  // Those of the picture before are the same ones.
+  if (look && !aside) {
     uint32_t k = 0;
     for (const Far& f : others(shot, time)) picture(k++, f, time, now, pixel, *look);
   }
@@ -998,9 +1002,10 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   }
 
   LFCamera camera{};
-  std::ranges::copy(shot.camera.viewProjection(aspect, planet ? 262144.0f : 5000.0f), camera.view_proj);
+  std::ranges::copy((shot.lens ? shot.camera.viewProjection(aspect, shot.lens->far, shot.lens->near) : shot.camera.viewProjection(aspect, planet ? 262144.0f : 5000.0f)), camera.view_proj);
   camera.eye[3] = look || shot.studio ? 1 : 0.04f;  // how much of the light from all round
   camera.clear[0] = 0.11f, camera.clear[1] = 0.12f, camera.clear[2] = 0.14f, camera.clear[3] = 1;
+  if (shot.lens && shot.lens->clear) std::ranges::fill(camera.clear, 0.0f);
   origin(on, eye);
   lf_renderer_set_sky(renderer_, look ? &look->sky : nullptr);
   lf_renderer_set_ocean(renderer_, ocean ? &*ocean : nullptr);
@@ -1013,7 +1018,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     lights.insert(lights.begin(), key);
   }
   lf_renderer_set_lights(renderer_, lights.data(), uint32_t(std::min<size_t>(lights.size(), 64)));
-  return lf_renderer_draw_target(renderer_, target, index, &camera, instances.data(), uint32_t(instances.size()), nullptr, 0, 1,
+  return lf_renderer_draw_target(renderer_, target, index, &camera, instances.data(), uint32_t(instances.size()), nullptr, 0, !aside,
                                  lines.data(), uint32_t(lines.size()), uint32_t(hidden.value_or(lines.size())), nullptr, 0);
 }
 

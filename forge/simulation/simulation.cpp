@@ -132,6 +132,12 @@ EntityId Simulation::World::light(Land& in, const LightSpec& spec, EntityId as) 
   return enrol(e, as);
 }
 
+EntityId Simulation::World::camera(Land& in, const CameraSpec& spec, EntityId as) {
+  const entt::entity e = create(in);
+  registry.emplace<CameraSpec>(e, spec);
+  return enrol(e, as);
+}
+
 EntityId Simulation::World::box(Land& in, const SolidBox& box, EntityId as) {
   const entt::entity e = create(in);
   if (!wall(e, box)) {
@@ -577,6 +583,7 @@ std::optional<Thing> Simulation::thing(EntityId id) const {
   if (const auto* t = r.try_get<Gate>(e)) return t->spec;
   if (const auto* t = r.try_get<Plumbing>(e)) return t->spec;
   if (const auto* t = r.try_get<LightSpec>(e)) return *t;
+  if (const auto* t = r.try_get<CameraSpec>(e)) return *t;
   if (const auto* t = r.try_get<SolidMesh>(e)) return *t;
   if (const auto* t = r.try_get<Structure>(e)) return *t;
   if (const auto* t = r.try_get<SolidBox>(e)) return BlocksSpec{t->pose, {{{}, Vec3(t->half), true}}};

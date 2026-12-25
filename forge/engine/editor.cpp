@@ -128,20 +128,20 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
 
   // MARK: To the app
 
-  void attach(uint32_t generation, const std::vector<LFBufferInfo>& buffers) override {
+  void attach(uint32_t target, uint32_t generation, const std::vector<LFBufferInfo>& buffers) override {
     for (uint32_t slot = 0; slot < buffers.size(); ++slot) {
       const LFBufferInfo& b = buffers[slot];
       const idl::ForgeBufferLayout layout{b.width, b.height, b.fourcc, b.modifier, b.offset, b.stride};
-      outbox->ask([&](idl::ForgeViewport& to) { to.AttachBuffer(0, generation, slot, uint32_t(buffers.size()), b.fd, layout, false); });
+      outbox->ask([&](idl::ForgeViewport& to) { to.AttachBuffer(target, generation, slot, uint32_t(buffers.size()), b.fd, layout, false); });
     }
   }
-  void present(uint32_t generation, uint32_t slot, int fence) override {
+  void present(uint32_t target, uint32_t generation, uint32_t slot, int fence) override {
     outbox->send("Present", [=](idl::ForgeViewport& to) {
-      if (fence >= 0) to.Present(0, generation, slot, fence);
-      else to.PresentFinished(0, generation, slot);
-    }, [this, generation, slot, fence] {
+      if (fence >= 0) to.Present(target, generation, slot, fence);
+      else to.PresentFinished(target, generation, slot);
+    }, [this, target, generation, slot, fence] {
       if (fence >= 0) ::close(fence);
-      loop.post([this, generation, slot] { engine.released(generation, slot); });
+      loop.post([this, target, generation, slot] { engine.released(target, generation, slot); });
     });
   }
   void aimed(uint8_t at) override {
@@ -196,7 +196,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     outbox->send("Failed", [text](idl::ForgeViewport& to) { to.Failed(text); });
   }
   static idl::ForgeTransform transform(const Item& is) {
-    const Vec3 s = is.is == Item::Is::Ship || is.is == Item::Is::Light ? Vec3{1, 1, 1} : is.sides;
+    const Vec3 s = is.is == Item::Is::Ship || is.is == Item::Is::Light || is.is == Item::Is::Camera ? Vec3{1, 1, 1} : is.sides;
     const Quat q = is.pose.turn;
     return {float(is.pose.at.x), float(is.pose.at.y), float(is.pose.at.z), q.x, q.y, q.z, q.w, s.x, s.y, s.z};
   }
@@ -205,7 +205,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void sceneChanged() override {
     idl::ForgeScene s{};
-    s.selected = s.selectedSpring = s.previewCamera = -1;
+    s.selected = s.selectedSpring = -1, s.previewCamera = engine.previewed();
     s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
     s.studioLight = engine.studio(), s.rayTracing = rayTracing, s.waterAging = true, s.gizmoMode = uint8_t(engine.arranger().handles());
@@ -213,7 +213,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     if (engine.shown()) {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
         idl::ForgeNode node;
-        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : 1;
+        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : n.item->is == Item::Is::Camera ? 3 : 1;
         s.nodes.push_back(node);
       }
       Arranger& things = engine.arranger();
@@ -225,6 +225,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         const Surface& f = is->surface;
         const Light& l = is->light;
         s.selectedDensity = is->density;
+        s.selectedCamera = {is->lens.fov, is->lens.near, is->lens.far, is->lens.width, is->lens.height, is->lens.clear};
         s.selectedMaterial = {f.color.x, f.color.y, f.color.z, f.opacity, f.emissive, f.metallic, f.roughness};
         s.selectedLight = {uint32_t(l.kind), l.color.x, l.color.y, l.color.z, l.intensity, l.range, l.radius, l.inner, l.outer};
       }
@@ -342,7 +343,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     auto is = engine.arranger().item(node);
     if (!is) return unable("Moving a world");
     is->pose = {{t.px(), t.py(), t.pz()}, normalized(Quat{t.rx(), t.ry(), t.rz(), t.rw()})};
-    if (is->is != Item::Is::Ship && is->is != Item::Is::Light) is->sides = {std::abs(t.sx()), std::abs(t.sy()), std::abs(t.sz())};
+    if (is->is != Item::Is::Ship && is->is != Item::Is::Light && is->is != Item::Is::Camera) is->sides = {std::abs(t.sx()), std::abs(t.sy()), std::abs(t.sz())};
     engine.arranger().change(node, *is, "Change");
   }
   void SetLoose(int32_t node, float density) override {
@@ -356,6 +357,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
       case 1: return engine.arranger().add(Item::Is::Box);
       case 2: return engine.arranger().add(Item::Is::Ball);
       case 3: return engine.arranger().add(Item::Is::Sheet);
+      case 5: return engine.arranger().add(Item::Is::Camera);
       case 6: return engine.arranger().add(Item::Is::Light);
       case 8: return engine.arranger().add(Item::Is::Crate);
       case 10: return engine.arranger().add(Item::Is::Ship);
@@ -393,7 +395,13 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetBulbIntensity(int32_t, float) override { unable("Editing a scene"); }
   void SetVolumeModel(int32_t, uint8_t) override { unable("Editing a scene"); }
   void SetLampClips(int32_t, nprpc::flat::Span<char>) override { later("Editing a scene"); }
-  void SetCameraConfig(int32_t, idl::flat::ForgeCameraConfig_Direct) override { unable("Editing a scene"); }
+  void SetCameraConfig(int32_t node, idl::flat::ForgeCameraConfig_Direct c) override {
+    auto is = engine.arranger().item(node);
+    if (!is || is->is != Item::Is::Camera) return;
+    const float near = std::max(c.near(), 0.01f);
+    is->lens = {std::clamp(c.fovDegrees(), 10.0f, 140.0f), near, std::max(c.far(), near + 0.1f), std::clamp(c.width(), 64u, 3840u), std::clamp(c.height(), 64u, 2160u), yes(c.transparent())};
+    engine.arranger().change(node, *is, "Camera Settings of");
+  }
   void SetLightConfig(int32_t node, idl::flat::ForgeLightConfig_Direct l) override {
     auto is = engine.arranger().item(node);
     if (!is || is->is != Item::Is::Light) return;
@@ -415,7 +423,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     tried([&] { engine.saveScene(str(path)); });
   }
   void SetPreviewCamera(int32_t node) override {
-    if (node >= 0) later("A preview");
+    tried([&] { engine.preview(node); });
   }
   idl::ForgeScripts LoadScripts(nprpc::flat::Span<char>) override { later("Running scripts"); }
   void SetScript(int32_t, nprpc::flat::Span<char>, nprpc::flat::Span<char>) override { later("Running scripts"); }

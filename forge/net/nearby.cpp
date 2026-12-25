@@ -69,6 +69,7 @@ Reach reachOf(const Thing& thing, std::optional<DVec3> at) {
   if (const auto* t = std::get_if<PoleSpec>(&thing)) return {t->at, kTold};
   if (const auto* t = std::get_if<TransformerSpec>(&thing)) return {t->at, kTold};
   if (const auto* t = std::get_if<LightSpec>(&thing)) return {t->pose.at, t->light.kind == Light::Kind::Sun ? kEverywhere : kTold};
+  if (const auto* t = std::get_if<CameraSpec>(&thing)) return {t->pose.at, kTold};
   if (const auto* t = std::get_if<SpringSpec>(&thing)) return {t->at, kTold};
   const auto& cable = std::get<CableSpec>(thing);
   return {(cable.from + cable.to) * 0.5, kTold + length(cable.to - cable.from) / 2};

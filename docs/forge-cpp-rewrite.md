@@ -70,11 +70,11 @@ its screen and its program with all it remembered; not the water of a tank.
 The [brush](../forge/engine/brush.hpp) digs, fills, paints, stamps models,
 pours water and sets springs, with undo of what it dug; only in a world of
 one's own, so stamps and undo are not sent to guests.
-Boxes, crates, spheres, planes, lights, ships and models out of .glb files are
+Boxes, crates, spheres, planes, lights, cameras, ships and models out of .glb files are
 [arranged](../forge/engine/arranger.hpp) by the handles, the scene's list and
 its properties, with undo. Their colours, metal, glass and glow are part of the
 world, so guests see them too; of a model they get the shape and not yet the
-pictures. Not yet groups, .gltf files, lava lamps, scripts and cameras.
+pictures. Not yet groups, .gltf files, lava lamps and scripts.
 Worlds are added, taken away and given other ground by
 [putting the scene away](../forge/engine/engine.cpp), changing its file and
 opening that: a second or so, eight for the rivers example in a debug build.

@@ -63,6 +63,11 @@ class View {
     const Ghost* ghost = nullptr;
     /// Over flat ground, which has no sky: the light that is there to see by.
     bool studio = true;
+    /// By another camera than the one before, at the same moment: what is loaded
+    /// and how finely is left to that one, and nothing moves on.
+    bool aside = false;
+    /// Instead of what is usual, with nothing behind if it is so.
+    std::optional<Lens> lens{};
   };
   /// Into a buffer of a target of the renderer. What lf_renderer_draw_target
   /// gives back: a sync_file, -1 when it waited, -2 when it failed.
