@@ -25,7 +25,7 @@ its `Changes`, and [engine](../forge/engine) is the program around it, with
 the [agent](../forge/engine/agent.cpp) and the peers of `forge.npidl`. The
 Swift app runs on it when `LAVA_FORGE_ENGINE` names it: walking, the camera,
 pause, reset and the numbers over the picture work, and what comes with a
-later stage says so. Parts are plain boxes so far. The
+later stage says so. The
 [sky](../forge/include/forge/sky.hpp) is the first part of stage 5: its time
 follows from the tick, so guests are told of it once. A scene can have
 [several worlds](../forge/tests/test_worlds.cpp). Each has its own ground,
@@ -53,7 +53,9 @@ run ten times a second for as long as it has power, with so many steps a time.
 Its state goes into a save, so nothing is compiled again. A guest asks how a
 program does rather than being told all the time. [Where a part goes](../forge/include/forge/snap.hpp)
 that somebody points at is worked out from what is shown, alike for a guest,
-the owner and the agent. Still to come are laying pipes with a brush, touchscreens, and how parts look. [Tests](../forge/tests/test_engine.py) drive the running
+the owner and the agent. Still to come are laying pipes with a brush and what touchscreens show. [Parts look](../forge/client/part_models.hpp)
+as they do in the editor: shapes made by the names in parts.json, the .glb
+models, and walls of one piece of the grid as one mesh. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
 Several can be in it (stage 4): [net](../forge/net) and
@@ -70,7 +72,9 @@ they and the server have, also once the server went on from a save. A player
 is told of what is [near them](../forge/net/nearby.hpp), the farther the larger
 it is, by cells that they watch: so a tick costs as much as is seen, not as much
 as there is. The world itself goes on everywhere the same. Digging, lakes and
-rivers are still told to all. Not sent yet: flying drops.
+rivers are told to all, which is cheap so far: only the owner digs, a cut is
+30 bytes, and a river that dries up 41. Once players dig, cuts are to wait until
+somebody comes near, with those before them that they overlap. Not sent yet: flying drops.
 [A benchmark](../forge/tests/bench_net.cpp) has the numbers of a large world.
 
 This is the target architecture. The Swift engine remains the working

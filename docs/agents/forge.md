@@ -66,6 +66,10 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
   and `unbuild` change it, and `putUp` makes the pieces of its grid (`Pieces`)
   again that are stale, under new ids. A part that does something is a `Machine`
   too, by its `PartRef`. Rules about what fits where belong in `building.cpp`.
+- How a part looks is in `client/part_models.cpp`, by name from parts.json, and is
+  no business of the simulation. A new `ModelPiece::Moves` is drawn in
+  `View::work` every frame; all else goes into the group of its piece. Upload
+  many meshes in one batch, as each waits for the GPU otherwise.
 - `Controller` knows nothing of the world but `Hardware`. Its number for a
   machine is `construct * 100000 + part`. Tests need `stc`; `LAVA_STC_PATH`
   says where it is, if not in `third-party/llvm-opt-prebuilt`.

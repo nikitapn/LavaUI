@@ -1,0 +1,369 @@
+#include "part_models.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <functional>
+#include <glaze/glaze.hpp>
+#include <numbers>
+#include <sstream>
+
+namespace forge {
+
+/// parts.json once more, for how they look.
+namespace lookfile {
+struct Source {
+  struct Name {
+    std::string _0;
+  };
+  std::optional<Name> procedural, model;
+};
+struct Panel {
+  Source mesh;
+  std::array<float, 4> color{1, 1, 1, 1};
+  float metallic = 0, roughness = 0.45f;
+};
+struct Part {
+  std::string id;
+  Source mesh;
+  std::array<float, 4> defaultColor{1, 1, 1, 1};
+  float metallic = 0, roughness = 0.45f;
+  std::optional<Panel> panel;
+};
+}  // namespace lookfile
+
+namespace {
+/// All parts stand on grids of this.
+constexpr float kCell = 0.25f;
+/// Shapes are given in cells.
+struct Builder {
+  Mesh m;
+  float scale = kCell;
+
+  void vertex(Vec3 p, Vec3 n, float u, float v) {
+    p = p * scale;
+    m.vertices.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {u, v}});
+  }
+  void box(Vec3 lo, Vec3 hi) {
+    const Vec3 middle = (lo + hi) * 0.5f, half = (hi - lo) * 0.5f;
+    struct Face {
+      Vec3 n, u, v;
+    };
+    static constexpr Face kFaces[] = {{{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}}, {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},
+                                      {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},  {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}}};
+    const auto by = [&](Vec3 way) { return Vec3{way.x * half.x, way.y * half.y, way.z * half.z}; };
+    for (const Face& f : kFaces) {
+      const uint32_t first = uint32_t(m.vertices.size());
+      for (const auto& [s, t] : {std::pair{-1.f, -1.f}, {1.f, -1.f}, {1.f, 1.f}, {-1.f, 1.f}})
+        vertex(middle + by(f.n) + by(f.u) * s + by(f.v) * t, f.n, (s + 1) / 2, (1 - t) / 2);
+      for (const uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) m.indices.push_back(first + k);
+    }
+  }
+  /// From `a` to `b`, so wide at each end, and closed.
+  void tube(Vec3 a, Vec3 b, float wide, std::optional<float> wideThere = {}, int sides = 16) {
+    const float there = wideThere.value_or(wide), far = length(b - a);
+    const Vec3 way = (b - a) * (1 / far);
+    const Vec3 u = normalized(cross(std::abs(way.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}, way)), v = cross(way, u);
+    const auto out = [&](int i) {
+      const float turn = float(i) / float(sides) * 2 * std::numbers::pi_v<float>;
+      return u * std::cos(turn) + v * std::sin(turn);
+    };
+    const uint32_t first = uint32_t(m.vertices.size());
+    for (int i = 0; i <= sides; ++i) {
+      const Vec3 n = normalized(out(i) + way * ((wide - there) / far));
+      vertex(a + out(i) * wide, n, float(i) / float(sides), 0), vertex(b + out(i) * there, n, float(i) / float(sides), 1);
+    }
+    for (uint32_t i = 0; i < uint32_t(sides); ++i)
+      for (const uint32_t k : {0u, 2u, 3u, 0u, 3u, 1u}) m.indices.push_back(first + 2 * i + k);
+    for (const bool end : {false, true}) {
+      const uint32_t middle = uint32_t(m.vertices.size());
+      const Vec3 n = end ? way : way * -1.0f;
+      vertex(end ? b : a, n, 0.5f, 0.5f);
+      for (int i = 0; i < sides; ++i) vertex((end ? b : a) + out(i) * (end ? there : wide), n, 0.5f, 0.5f);
+      for (uint32_t i = 0; i < uint32_t(sides); ++i) {
+        const uint32_t p = middle + 1 + i, q = middle + 1 + (i + 1) % uint32_t(sides);
+        for (const uint32_t k : {middle, end ? p : q, end ? q : p}) m.indices.push_back(k);
+      }
+    }
+  }
+  static constexpr float kPipe = 0.38f;
+  /// The ring at the end of a pipe that looks `out` there.
+  void flange(Vec3 at, Vec3 out) { tube(at - out * 0.09f, at, kPipe * 1.28f); }
+  void pipe(Vec3 a, Vec3 b, bool ringA = true, bool ringB = true) {
+    tube(a, b, kPipe);
+    const Vec3 way = normalized(b - a);
+    if (ringA) flange(a, way * -1.0f);
+    if (ringB) flange(b, way);
+  }
+  /// Round a quarter of the way from -Z to +X.
+  void elbow() {
+    constexpr int kSteps = 10, kSides = 14;
+    const uint32_t first = uint32_t(m.vertices.size());
+    for (int s = 0; s <= kSteps; ++s) {
+      const float turn = float(s) / kSteps * std::numbers::pi_v<float> / 2;
+      const Vec3 out{-std::cos(turn), 0, std::sin(turn)}, at = Vec3{0.5f, 0, -0.5f} + out * 0.5f;
+      for (int j = 0; j <= kSides; ++j) {
+        const float round = float(j) / kSides * 2 * std::numbers::pi_v<float>;
+        const Vec3 n = out * std::cos(round) + Vec3{0, std::sin(round), 0};
+        vertex(at + n * kPipe, n, float(s) / kSteps, float(j) / kSides);
+      }
+    }
+    for (uint32_t s = 0; s < uint32_t(kSteps); ++s)
+      for (uint32_t j = 0; j < uint32_t(kSides); ++j) {
+        const uint32_t a = first + s * (kSides + 1) + j, b = a + kSides + 1;
+        for (const uint32_t k : {a, b + 1, a + 1, a, b, b + 1}) m.indices.push_back(k);
+      }
+  }
+};
+
+Vec3 low(const Cell& c) { return {float(c[0]) - 0.5f, float(c[1]) - 0.5f, float(c[2]) - 0.5f}; }
+Vec3 high(const Cell& c) { return {float(c[0]) + 0.5f, float(c[1]) + 0.5f, float(c[2]) + 0.5f}; }
+
+void straight(Builder& b, int cells) { b.pipe({0, 0, -0.5f}, {0, 0, float(cells) - 0.5f}); }
+/// The screen of a touch panel, in cells.
+constexpr struct {
+  float l = -0.28f, r = 3.28f, lo = -0.28f, hi = 2.28f;
+} kScreen;
+
+/// By the names that parts.json has for them.
+const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::less<>>& shapes() {
+  static const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::less<>> all{
+      {"pipe.straight.1", [](Builder& b, const PartDef&) { straight(b, 1); }},
+      {"pipe.straight.2", [](Builder& b, const PartDef&) { straight(b, 2); }},
+      {"pipe.straight.4", [](Builder& b, const PartDef&) { straight(b, 4); }},
+      {"pipe.elbow90", [](Builder& b, const PartDef&) { b.elbow(), b.flange({0, 0, -0.5f}, {0, 0, -1}), b.flange({0.5f, 0, 0}, {1, 0, 0}); }},
+      {"pipe.tee", [](Builder& b, const PartDef&) { straight(b, 1), b.pipe({}, {0.5f, 0, 0}, false); }},
+      {"pipe.cross", [](Builder& b, const PartDef&) { straight(b, 1), b.pipe({-0.5f, 0, 0}, {0.5f, 0, 0}); }},
+      {"pipe.valve",
+       [](Builder& b, const PartDef&) {
+         straight(b, 1);
+         b.box({-0.28f, -0.28f, -0.22f}, {0.28f, 0.32f, 0.22f});
+         b.tube({0, 0.3f, 0}, {0, 0.48f, 0}, 0.08f, {}, 10), b.tube({0, 0.44f, 0}, {0, 0.5f, 0}, 0.36f, {}, 14);
+       }},
+      {"pipe.pump",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.45f, -0.5f, -0.45f}, {1.45f, -0.28f, 2.45f});
+         straight(b, 3);
+         b.tube({0, 0.15f, 0.35f}, {0, 0.15f, 1.65f}, 0.52f, {}, 18);
+         // The motor beside it, its box, and an arrow the way the water goes.
+         b.tube({0.95f, 0.55f, 0.15f}, {0.95f, 0.55f, 1.85f}, 0.48f);
+         b.box({0.55f, 1, 0.55f}, {1.3f, 1.42f, 1.45f});
+         b.tube({0, 0.72f, 0.45f}, {0, 0.72f, 1.25f}, 0.08f, {}, 8), b.tube({0, 0.72f, 1.25f}, {0, 0.72f, 1.65f}, 0.22f, 0.01f, 8);
+       }},
+      {"pipe.intake", [](Builder& b, const PartDef&) { b.pipe({0, 0, 0.2f}, {0, 0, 1.5f}, false), b.tube({0, 0, -0.5f}, {0, 0, 0.25f}, 0.48f, b.kPipe); }},
+      {"pipe.outlet",
+       [](Builder& b, const PartDef&) { b.pipe({0, 0, -0.5f}, {0, 0, 0.65f}, true, false), b.tube({0, 0, 0.65f}, {0, 0, 1.5f}, b.kPipe, 0.26f); }},
+      {"pipe.tank.small",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.42f, -0.5f, -0.42f}, {3.42f, -0.22f, 3.42f});
+         b.tube({1.5f, -0.25f, 1.5f}, {1.5f, 5.25f, 1.5f}, 1.75f, {}, 24), b.tube({1.5f, 5.15f, 1.5f}, {1.5f, 5.38f, 1.5f}, 1.85f, {}, 24);
+         b.pipe({1, 0, -0.5f}, {1, 0, 3.5f}), b.pipe({-0.5f, 0, 1}, {3.5f, 0, 1}), b.pipe({1, 5, 1}, {1, 5.5f, 1}, false);
+       }},
+      {"struct.foundation",
+       [](Builder& b, const PartDef&) { b.box({-0.5f, -0.5f, -0.5f}, {3.5f, 0.425f, 3.5f}), b.box({-0.44f, 0.425f, -0.44f}, {3.44f, 0.5f, 3.44f}); }},
+      {"struct.gate.sluice.panel",
+       [](Builder& b, const PartDef& def) {
+         if (!def.panel) return;
+         // A plate with ribs across both of its faces.
+         const Vec3 lo = low(def.panel->cells.lo), hi = high(def.panel->cells.hi);
+         constexpr float kRib = 0.45f;
+         b.box({lo.x, lo.y, lo.z + kRib}, {hi.x, hi.y, hi.z - kRib});
+         for (int k = 0; k < 4; ++k) {
+           const float y = lo.y + (hi.y - lo.y - kRib) * float(k) / 3;
+           b.box({lo.x, y, lo.z}, {hi.x, y + kRib, lo.z + kRib}), b.box({lo.x, y, hi.z - kRib}, {hi.x, y + kRib, hi.z});
+         }
+       }},
+      {"logic.plc",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.44f, -0.46f, -0.44f}, {1.44f, 1.44f, 0.4f});
+         b.box({-0.32f, 0.25f, 0.4f}, {1.32f, 1.3f, 0.48f}), b.box({-0.34f, -0.34f, 0.4f}, {1.34f, 0.12f, 0.47f});
+         b.tube({1.15f, 1.44f, 0}, {1.15f, 1.85f, 0}, 0.04f, {}, 8);
+       }},
+      {"logic.plc.led", [](Builder& b, const PartDef&) { b.box({-0.26f, 1.14f, 0.48f}, {1.26f, 1.26f, 0.54f}); }},
+      {"logic.hmi",
+       [](Builder& b, const PartDef&) {
+         const auto [l, r, lo, hi] = kScreen;
+         b.box({-0.46f, -0.46f, -0.42f}, {3.46f, 2.46f, 0.42f});
+         // A rim round the screen.
+         b.box({-0.46f, hi, 0.42f}, {3.46f, 2.46f, 0.48f}), b.box({-0.46f, -0.46f, 0.42f}, {3.46f, lo, 0.48f});
+         b.box({-0.46f, lo, 0.42f}, {l, hi, 0.48f}), b.box({r, lo, 0.42f}, {3.46f, hi, 0.48f});
+         b.tube({1.5f, 2.46f, 0}, {1.5f, 2.64f, 0}, 0.08f, {}, 10);
+       }},
+      {"logic.hmi.screen",
+       [](Builder& b, const PartDef&) {
+         const auto [l, r, lo, hi] = kScreen;
+         b.vertex({l, lo, 0.46f}, {0, 0, 1}, 0, 1), b.vertex({r, lo, 0.46f}, {0, 0, 1}, 1, 1);
+         b.vertex({r, hi, 0.46f}, {0, 0, 1}, 1, 0), b.vertex({l, hi, 0.46f}, {0, 0, 1}, 0, 0);
+         b.m.indices = {0, 1, 2, 0, 2, 3};
+       }},
+      {"prop.gauge", [](Builder& b, const PartDef&) { b.tube({0, -0.5f, 0}, {0, -0.05f, 0}, 0.1f, {}, 10), b.tube({0, 0.14f, -0.12f}, {0, 0.14f, 0.12f}, 0.34f); }},
+      {"prop.bracket",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.38f, -0.5f, -0.3f}, {0.38f, -0.36f, 0.3f}), b.box({-0.12f, -0.36f, -0.12f}, {0.12f, 0.18f, 0.12f});
+         b.box({-0.42f, 0.1f, -0.18f}, {0.42f, 0.24f, 0.18f});
+       }},
+  };
+  return all;
+}
+}  // namespace
+
+std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, const std::filesystem::path& models, std::vector<std::string>& wrong) {
+  std::map<std::string, PartModel, std::less<>> out;
+  std::ifstream in(parts.file, std::ios::binary);
+  std::ostringstream text;
+  text << in.rdbuf();
+  std::vector<lookfile::Part> looks;
+  constexpr glz::opts kLoose{.error_on_unknown_keys = false};
+  if (glz::read<kLoose>(looks, std::move(text).str())) {
+    wrong.push_back(parts.file.string() + ": how parts look makes no sense");
+    return out;
+  }
+  using Moves = ModelPiece::Moves;
+  for (const lookfile::Part& look : looks) {
+    const PartDef* def = parts.find(look.id);
+    if (!def) continue;
+    PartModel& model = out[look.id];
+    const auto add = [&](const lookfile::Source& from, Moves moves, const std::array<float, 4>& c, float metallic, float roughness) {
+      if (from.procedural) {
+        const auto shape = shapes().find(from.procedural->_0);
+        if (shape == shapes().end()) return wrong.push_back(look.id + ": there is no shape " + from.procedural->_0);
+        Builder b;
+        shape->second(b, *def);
+        if (!b.m.indices.empty()) model.pieces.push_back({std::move(b.m), moves, {}, {c[0], c[1], c[2]}, metallic, roughness});
+      } else if (from.model) {
+        std::vector<ModelNode> nodes;
+        std::string error;
+        if (!readModel(models / from.model->_0, nodes, error)) return wrong.push_back(error);
+        const Vec3 origin = def->origin() * kCell;
+        for (ModelNode& n : nodes) {
+          const Moves by = n.name.starts_with("rotor") ? Moves::Rotor : n.name.starts_with("glow") ? Moves::Glow : moves;
+          ModelPiece piece{std::move(n.mesh), by, n.at + origin, n.color, n.metallic, n.roughness};
+          model.pieces.push_back(std::move(piece));
+        }
+      }
+    };
+    // Walls, and the frame of a gate, are nothing but the cells they take.
+    if (look.mesh.procedural && !shapes().contains(look.mesh.procedural->_0) && !def->solids.empty()) model.blocks = true;
+    else add(look.mesh, Moves::No, look.defaultColor, look.metallic, look.roughness);
+    if (look.panel) add(look.panel->mesh, Moves::Panel, look.panel->color, look.panel->metallic, look.panel->roughness);
+    if (def->controller) add({.procedural = {{"logic.plc.led"}}, .model = {}}, Moves::Status, {0.15f, 0.15f, 0.18f, 1}, 0.1f, 0.2f);
+    if (look.id == "logic.hmi") add({.procedural = {{"logic.hmi.screen"}}, .model = {}}, Moves::Screen, {0.05f, 0.07f, 0.09f, 1}, 0, 0.25f);
+  }
+  return out;
+}
+
+void addBlock(Mesh& to, const Grid& grid, const CellBox& box) {
+  Builder b;
+  const auto [middle, half] = metres(grid, box);
+  b.scale = 1;
+  b.box(middle - half, middle + half);
+  // A square metre of it lies the same way everywhere on the grid.
+  for (LFVertex& v : b.m.vertices) {
+    const float *p = v.position, *n = v.normal;
+    v.uv[0] = std::abs(n[0]) > 0.5f ? -n[0] * p[2] : std::abs(n[1]) > 0.5f ? p[0] : n[2] * p[0];
+    v.uv[1] = std::abs(n[1]) > 0.5f ? n[1] * p[2] : -p[1];
+  }
+  const uint32_t first = uint32_t(to.vertices.size());
+  to.vertices.insert(to.vertices.end(), b.m.vertices.begin(), b.m.vertices.end());
+  for (const uint32_t i : b.m.indices) to.indices.push_back(first + i);
+}
+
+Mesh crateMesh() {
+  Builder b;
+  b.scale = 1;
+  constexpr float h = 0.5f, beam = 0.13f, back = 0.035f, gap = 0.012f, inner = h - back - 0.03f;
+  // Dark between the boards.
+  b.box({-inner, -inner, -inner}, {inner, inner, inner});
+  for (int axis = 0; axis < 3; ++axis) {
+    // Given with the way out along Z.
+    const auto put = [&](Vec3 p, Vec3 q) {
+      const auto turn = [&](Vec3 v) { return axis == 0 ? v : axis == 1 ? Vec3{v.z, v.x, v.y} : Vec3{v.y, v.z, v.x}; };
+      p = turn(p), q = turn(q);
+      b.box({std::min(p.x, q.x), std::min(p.y, q.y), std::min(p.z, q.z)}, {std::max(p.x, q.x), std::max(p.y, q.y), std::max(p.z, q.z)});
+    };
+    for (const float s : {-1.0f, 1.0f}) {
+      for (const float t : {-1.0f, 1.0f}) put({s * h, t * h, -h}, {s * (h - beam), t * (h - beam), h});
+      constexpr int kBoards = 4;
+      constexpr float wide = (1 - 2 * beam) / kBoards;
+      for (int k = 0; k < kBoards; ++k) {
+        const float x = -h + beam + wide * float(k);
+        put({x + gap / 2, -h + beam, s * (h - back)}, {x + wide - gap / 2, h - beam, s * (inner - 0.001f)});
+      }
+    }
+  }
+  return std::move(b.m);
+}
+
+BlockMaterial blockMaterial(size_t which) {
+  constexpr int n = int(BlockMaterial::kSize);
+  constexpr std::array<std::pair<float, float>, kBlockMaterials> kSurface{{{0, 0.9f}, {0, 0.86f}, {0.05f, 0.82f}, {0.65f, 0.42f}}};
+  BlockMaterial out;
+  std::tie(out.metallic, out.roughness) = kSurface.at(which);
+  out.color.assign(size_t(n * n * 4), 255), out.normal.assign(size_t(n * n * 4), 255);
+  std::vector<float> height(size_t(n * n));
+  // Uneven, the same every time.
+  const auto noise = [](int x, int y) {
+    uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return float((h ^ (h >> 16)) & 0xffff) / 65535.0f - 0.5f;
+  };
+  const auto byte = [](float v) { return uint8_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x) {
+      const float u = float(x) / n, v = float(y) / n, grain = noise(x, y) * 0.06f, coarse = noise(x >> 2, y >> 2) * 0.05f;
+      Vec3 c;
+      float& up = height[size_t(y * n + x)];
+      // Courses of so many bricks or stones, every other one half a stone on.
+      struct Laid {
+        int row, column;
+        float across, along;
+      };
+      const auto laid = [&](float rows, float columns, bool evenFirst) {
+        const int row = int(v * rows);
+        const float at = std::fmod(u * columns + ((row % 2 == 0) == evenFirst ? 0.0f : 0.5f), columns);
+        return Laid{row, int(at), v * rows - float(row), at - std::floor(at)};
+      };
+      if (which == 0) {
+        // The seams of its forms, every half metre.
+        const auto near = [](float t) { return std::min(std::fmod(t, 0.5f), 0.5f - std::fmod(t, 0.5f)) < 0.008f; };
+        const float seam = near(u) || near(v) ? -0.07f : 0, base = 0.64f + grain + coarse + seam;
+        c = {base * 1.02f, base, base * 0.96f}, up = 0.5f + grain * 1.2f + seam * 3;
+      } else if (which == 1) {
+        const Laid at = laid(8, 4, true);
+        if (at.across < 0.11f || at.across > 0.956f || at.along < 0.055f || at.along > 0.978f) {
+          const float m = 0.72f + grain * 0.8f;
+          c = {m, m * 0.97f, m * 0.92f}, up = 0.18f + grain * 0.5f;
+        } else {
+          const float tint = noise(at.column + at.row * 17, at.row * 31 + 7) * 0.16f;
+          c = {0.68f + tint + grain + coarse * 0.7f, 0.24f + tint * 0.45f + grain * 0.6f, 0.17f + tint * 0.35f + grain * 0.5f};
+          up = 0.78f + grain * 1.4f + coarse;
+        }
+      } else if (which == 2) {
+        const Laid at = laid(4, 2, true);
+        if (at.across < 0.045f || at.along < 0.025f) {
+          const float j = 0.22f + grain * 0.5f;
+          c = {j, j, j * 1.04f}, up = 0.2f;
+        } else {
+          const float s = 0.37f + noise(at.column * 13 + at.row, at.row * 29) * 0.1f + grain + coarse;
+          c = {s * 0.97f, s, s * 1.05f}, up = 0.72f + (grain + coarse) * 1.5f;
+        }
+      } else {
+        const float a = std::fmod(u * 2, 1.0f), b = std::fmod(v * 2, 1.0f), brush = noise(x >> 3, y) * 0.04f;
+        const bool seam = std::min(a, b) < 0.02f || std::max(a, b) > 0.98f;
+        const float base = (seam ? 0.28f : 0.48f) + brush + grain * 0.4f;
+        c = {base * 0.94f, base * 0.98f, base * 1.05f}, up = seam ? 0.25f : 0.72f + brush;
+      }
+      uint8_t* to = &out.color[size_t(y * n + x) * 4];
+      to[0] = byte(c.x), to[1] = byte(c.y), to[2] = byte(c.z);
+    }
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x) {
+      const auto at = [&](int p, int q) { return height[size_t(((q + n) % n) * n + (p + n) % n)]; };
+      const Vec3 up = normalized(Vec3{(at(x - 1, y) - at(x + 1, y)) * 2.6f, (at(x, y - 1) - at(x, y + 1)) * 2.6f, 1});
+      uint8_t* to = &out.normal[size_t(y * n + x) * 4];
+      to[0] = byte(up.x / 2 + 0.5f), to[1] = byte(up.y / 2 + 0.5f), to[2] = byte(up.z / 2 + 0.5f);
+    }
+  return out;
+}
+
+}  // namespace forge

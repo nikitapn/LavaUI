@@ -121,7 +121,9 @@ if libdrm_dep.found() and nprpc_peers
     override_options: ['optimization=2'],
   )
   forge_client_lib = static_library(
-    'forge_client', 'client/ground_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
+    'forge_client', 'client/glb.cpp', 'client/ground_view.cpp', 'client/part_models.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
+    cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
+               '-DFORGE_MODELS="' + (forge_root / 'Sources/LavaForgeEngine/Resources/Parts') + '"'],
     include_directories: include_directories('..', render_src / 'include'),
     link_with: forge_render_lib,
     dependencies: [forge_simulation_dep, cms_dep],
@@ -180,6 +182,16 @@ if libdrm_dep.found() and nprpc_peers
 endif
 
 if forge_gtest_dep.found()
+  # How parts look, without a GPU.
+  test('forge_model_tests', executable(
+    'forge_model_tests', 'tests/test_models.cpp', 'client/glb.cpp', 'client/part_models.cpp',
+    cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
+               '-DFORGE_MODELS="' + (forge_root / 'Sources/LavaForgeEngine/Resources/Parts') + '"',
+               '-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"'],
+    include_directories: [include_directories('..'), include_directories('../Sources/CLavaForgeRender/include')],
+    dependencies: [forge_simulation_dep, forge_gtest_dep],
+    override_options: ['warning_level=3'],
+  ))
   test('forge_net_tests', executable(
     'forge_net_tests', 'tests/test_net.cpp',
     # To bake small planets.

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <numbers>
 #include <utility>
 
@@ -37,19 +38,6 @@ uint32_t makeCube(LFRenderer* renderer, std::string& error) {
   return mesh;
 }
 
-/// Until parts have their models.
-Vec3 colorOf(const Piece& piece, const Parts& parts) {
-  const PartDef* def = parts.find(piece.kind);
-  if (!def) return kConcrete;
-  if (std::holds_alternative<PartDef::Tank>(def->plumbing)) return {0.35f, 0.5f, 0.62f};
-  if (std::holds_alternative<PartDef::Pump>(def->plumbing)) return {0.2f, 0.42f, 0.68f};
-  if (std::holds_alternative<PartDef::Valve>(def->plumbing)) return {0.75f, 0.22f, 0.16f};
-  if (def->plumbing.index()) return {0.55f, 0.6f, 0.64f};
-  if (!def->stopsWater) return kSteel;
-  constexpr std::array<Vec3, 4> kMaterials{kConcrete, Vec3{0.68f, 0.25f, 0.19f}, Vec3{0.36f, 0.37f, 0.39f}, Vec3{0.44f, 0.48f, 0.53f}};
-  return piece.material < kMaterials.size() ? kMaterials[piece.material] : kConcrete;
-}
-
 void put(float (&to)[3], DVec3 v) { to[0] = float(v.x), to[1] = float(v.y), to[2] = float(v.z); }
 DVec3 between(DVec3 a, DVec3 b, float t) { return a + (b - a) * double(t); }
 Quat between(Quat a, Quat b, float t) {
@@ -69,6 +57,13 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
   std::unique_ptr<View> view(new View(renderer));
   view->cube_ = makeCube(renderer, error);
   if (!view->cube_) return nullptr;
+  const Mesh crate = crateMesh();
+  view->crate_ = lf_renderer_create_mesh(renderer, crate.vertices.data(), uint32_t(crate.vertices.size()), crate.indices.data(), uint32_t(crate.indices.size()), why, sizeof why);
+  if (!view->crate_) {
+    error = why;
+    return nullptr;
+  }
+  lf_renderer_add_mesh_levels(renderer, view->crate_, crate.vertices.data(), uint32_t(crate.vertices.size()), crate.indices.data(), uint32_t(crate.indices.size()));
   for (size_t i = 0; i < kShipPieces; ++i) {
     const ShipMesh m = shipMesh(ShipPiece(i));
     view->ship_[i] = lf_renderer_create_mesh(renderer, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
@@ -86,6 +81,7 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
 
 View::~View() {
   clear();
+  unlearn();
   compute_.reset();
   lf_renderer_destroy(renderer_);
 }
@@ -93,7 +89,10 @@ View::~View() {
 void View::clear() {
   for (const Side& s : sides_)
     for (const auto& [id, group] : s.standing) lf_renderer_remove_group(renderer_, group);
+  for (const auto& [id, meshes] : merged_)
+    for (const uint32_t mesh : meshes) lf_renderer_destroy_mesh(renderer_, mesh);
   sides_.clear();  // waits for what reads the old world
+  merged_.clear(), working_.clear(), rotors_.clear(), gates_.clear();
   loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
   world_ = nullptr;
 }
@@ -106,7 +105,11 @@ bool View::show(Shown* world, const Camera& camera, std::string& error) {
   tick_ = world->tick(), from_ = camera.on;
   sides_.resize(world->worlds());
   for (size_t i = 0; i < sides_.size(); ++i) sides_[i].water = std::make_unique<WaterView>(renderer_, WorldId(i));
+  if (world->parts()) learn(world->parts());
+  // Walls together, or each of them is waited for.
+  lf_renderer_begin_mesh_batch(renderer_);
   for (const EntityId id : world->everything()) meet(id);
+  if (!lf_renderer_end_mesh_batch(renderer_)) std::fprintf(stderr, "forge: what is built did not get onto the GPU\n");
   // Without a sky it stands still: an afternoon where one looks first.
   const Vec3 top = up(eye, camera.on), side = normalized(cross(top, std::abs(top.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
   sun_ = normalized(top * 0.75f + side * 0.55f + cross(side, top) * 0.35f);
@@ -153,6 +156,8 @@ void View::meet(EntityId id) {
   const auto thing = world_->thing(id);
   if (!thing) return;
   const WorldId on = world_->on(id);
+  // Drawn with the piece of the grid that it is in.
+  const bool part = world_->partOf(id).construct != 0;
   const auto lay = [&](const Pose& pose, std::span<const BlocksSpec::Block> blocks, Vec3 color, std::vector<LFInstance>& all) {
     for (const auto& b : blocks) box({pose.at + DVec3(pose.turn.turn(b.middle)), pose.turn}, b.half * 2.0f, color, 0, pose.at, all);
   };
@@ -183,12 +188,11 @@ void View::meet(EntityId id) {
   } else if (const auto* built = std::get_if<BlocksSpec>(&*thing)) {
     stand(built->pose, built->blocks, kConcrete);
   } else if (const auto* pieces = std::get_if<PiecesSpec>(&*thing); pieces && world_->parts()) {
-    std::vector<LFInstance> all;
-    for (const Piece& p : pieces->pieces) lay(pieces->grid.pose, blocksOf({0, pieces->grid, {p}}, *world_->parts()), colorOf(p, *world_->parts()), all);
-    put(pieces->grid.pose, all);
+    build(id, *pieces, on);
   } else if (const auto* gate = std::get_if<GateSpec>(&*thing)) {
-    gates_[id] = {*gate, on, world_->machine(id).value_or(MachineState{}).open};
+    gates_[id] = {*gate, on, world_->machine(id).value_or(MachineState{}).open, part};
   } else if (const auto* t = std::get_if<TurbineSpec>(&*thing)) {
+    if (part) return;
     // Its wall, open where the water goes through.
     const float half = t->bore / 2, wide = t->size.x / 2, deep = t->size.z / 2, low = -1, high = t->size.y - 1;
     const auto part = [&](float x0, float x1, float y0, float y1) {
@@ -198,7 +202,7 @@ void View::meet(EntityId id) {
                     part(-half, half, t->height + half, high)}, kSteel);
   } else if (const auto* lamp = std::get_if<LampSpec>(&*thing)) {
     const MachineState now = world_->machine(id).value_or(MachineState{});
-    lamps_[id] = {lamp->at, on, now.level, now.on, lamp->watts >= 100};
+    lamps_[id] = {lamp->at, on, now.level, now.on, lamp->watts >= 100, part};
   } else if (const auto* cable = std::get_if<CableSpec>(&*thing)) {
     wires_[id] = {cable->from, cable->to, on};
   }
@@ -210,6 +214,11 @@ void View::forget(EntityId id) {
       lf_renderer_remove_group(renderer_, it->second);
       s.standing.erase(it);
     }
+  if (const auto it = merged_.find(id); it != merged_.end()) {
+    for (const uint32_t mesh : it->second) lf_renderer_destroy_mesh(renderer_, mesh);
+    merged_.erase(it);
+  }
+  working_.erase(id);
   loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id);
 }
 
@@ -244,6 +253,154 @@ DVec3 View::feetOf(EntityId id, float t) const {
   const auto it = people_.find(id);
   if (it == people_.end()) return {};
   return it->second.moved == tick_ ? between(it->second.before.at, it->second.now.at, t) : it->second.now.at;
+}
+
+// MARK: What is built
+
+void View::unlearn() {
+  for (const auto& [kind, model] : models_)
+    for (const Drawn& d : model.pieces) lf_renderer_destroy_mesh(renderer_, d.mesh);
+  for (uint32_t& m : blockMaterials_)
+    if (m) lf_renderer_destroy_material(renderer_, std::exchange(m, 0));
+  if (learned_)
+    for (const int32_t t : blockTextures_) lf_renderer_destroy_texture(renderer_, t);
+  models_.clear(), learned_.reset();
+}
+
+void View::learn(const std::shared_ptr<const Parts>& parts) {
+  if (learned_ == parts) return;
+  unlearn();
+  learned_ = parts;
+  const char* folder = std::getenv("LAVA_FORGE_MODELS");
+  std::vector<std::string> wrong;
+  auto all = partModels(*parts, folder ? folder : FORGE_MODELS, wrong);
+  char why[256]{};
+  lf_renderer_begin_mesh_batch(renderer_);
+  for (auto& [kind, model] : all) {
+    Model& to = models_[kind];
+    const PartDef& def = *parts->find(kind);
+    to.blocks = model.blocks;
+    if (def.panel) to.travel = float(def.panel->travel) * Grid{}.cell;
+    for (const ModelPiece& p : model.pieces) {
+      const Mesh& m = p.mesh;
+      const uint32_t mesh = lf_renderer_create_mesh(renderer_, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
+      if (!mesh) {
+        wrong.push_back(kind + ": " + why);
+        continue;
+      }
+      lf_renderer_add_mesh_levels(renderer_, mesh, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()));
+      to.pieces.push_back({mesh, p.moves, p.pivot, p.color, p.metallic, p.roughness});
+      to.moves |= p.moves != ModelPiece::Moves::No;
+    }
+  }
+  if (!lf_renderer_end_mesh_batch(renderer_)) wrong.push_back("the models of parts did not get onto the GPU"), models_.clear();
+  for (size_t i = 0; i < kBlockMaterials; ++i) {
+    const BlockMaterial m = blockMaterial(i);
+    const auto texture = [&](const std::vector<uint8_t>& texels, bool srgb) {
+      return lf_renderer_create_texture_rgba8(renderer_, texels.data(), m.kSize, m.kSize, srgb, why, sizeof why);
+    };
+    LFMaterial out{};
+    std::ranges::fill(out.color, 1.0f);
+    out.metallic = m.metallic, out.roughness = m.roughness, out.normal_strength = 1, out.shading_model = LF_SHADING_PBR;
+    out.albedo_tex = blockTextures_[2 * i] = texture(m.color, true), out.normal_tex = blockTextures_[2 * i + 1] = texture(m.normal, false);
+    out.mr_tex = out.emissive_tex = -1;
+    blockMaterials_[i] = lf_renderer_create_material(renderer_, &out, why, sizeof why);
+    if (!blockMaterials_[i]) wrong.push_back(std::string("what walls are made of: ") + why);
+  }
+  for (const std::string& w : wrong) std::fprintf(stderr, "forge: %s\n", w.c_str());
+}
+
+LFInstance View::instance(const Drawn& piece, const Pose& part, DVec3 eye) {
+  LFInstance i{};
+  std::ranges::copy(placed({part.at + DVec3(part.turn.turn(piece.pivot)), part.turn}, {1, 1, 1}, eye), i.model);
+  i.color[0] = piece.color.x, i.color[1] = piece.color.y, i.color[2] = piece.color.z, i.color[3] = 1;
+  i.mesh = piece.mesh, i.metallic = piece.metallic, i.roughness = piece.roughness;
+  return i;
+}
+
+void View::build(EntityId id, const PiecesSpec& spec, WorldId on) {
+  learn(world_->parts());
+  if (spec.pieces.empty()) return;
+  // Everything round a corner of its own, near enough to be exact.
+  const Grid& grid = spec.grid;
+  const Cell first = spec.pieces[0].cell;
+  const Vec3 corner = Vec3{float(first[0]), float(first[1]), float(first[2])} * grid.cell;
+  const DVec3 origin = grid.out(corner);
+  std::vector<LFInstance> all;
+  std::array<Mesh, kBlockMaterials> walls;
+  const Grid own{{{}, {}}, grid.cell};
+  for (const Piece& p : spec.pieces) {
+    const auto model = models_.find(p.kind);
+    if (model == models_.end()) continue;
+    if (model->second.blocks) {
+      Mesh& into = walls[p.material < kBlockMaterials ? p.material : 0];
+      const size_t from = into.vertices.size();
+      for (const CellBox& box : learned_->find(p.kind)->solids) addBlock(into, own, p.on(box));
+      for (size_t i = from; i < into.vertices.size(); ++i)
+        into.vertices[i].position[0] -= corner.x, into.vertices[i].position[1] -= corner.y, into.vertices[i].position[2] -= corner.z;
+    }
+    const Pose pose{grid.out(grid.middle(p.cell)), grid.turnOf(p)};
+    for (const Drawn& d : model->second.pieces)
+      if (d.moves == ModelPiece::Moves::No) all.push_back(instance(d, pose, origin));
+    if (model->second.moves) working_[id].push_back({{spec.construct, p.part}, pose, &model->second, on});
+  }
+  char why[256]{};
+  for (size_t i = 0; i < walls.size(); ++i) {
+    const Mesh& m = walls[i];
+    if (m.indices.empty()) continue;
+    const uint32_t mesh = lf_renderer_create_mesh(renderer_, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
+    if (!mesh) {
+      std::fprintf(stderr, "forge: walls cannot be drawn: %s\n", why);
+      continue;
+    }
+    merged_[id].push_back(mesh);
+    LFInstance& w = all.emplace_back();
+    std::ranges::copy(placed({{}, grid.pose.turn}, {1, 1, 1}, {}), w.model);
+    std::ranges::fill(w.color, 1.0f);
+    w.mesh = mesh, w.material = blockMaterials_[i], w.roughness = 0.9f;
+  }
+  const double at[3] = {origin.x + kApart * on, origin.y, origin.z};
+  if (!all.empty()) sides_[on].standing[id] = lf_renderer_add_group(renderer_, at, all.data(), uint32_t(all.size()));
+}
+
+/// What of the parts moves or shines, by how their machines are.
+void View::work(DVec3 eye, WorldId on, double now, std::vector<LFInstance>& into) {
+  constexpr double kFar = 1500, kSmall = 250;
+  using Moves = ModelPiece::Moves;
+  for (const auto& [id, all] : working_)
+    for (const Working& w : all) {
+      const double far = length(w.pose.at - eye);
+      if (w.on != on || far > kFar) continue;
+      const EntityId machine = world_->part(w.part);
+      const MachineState s = machine ? world_->machine(machine).value_or(MachineState{}) : MachineState{};
+      for (const Drawn& d : w.model->pieces) {
+        if (d.moves == Moves::No || (far > kSmall && (d.moves == Moves::Status || d.moves == Moves::Screen))) continue;
+        Pose pose = w.pose;
+        if (d.moves == Moves::Panel) pose.at += DVec3(pose.turn.turn({0, s.open * w.model->travel, 0}));
+        LFInstance& i = into.emplace_back(instance(d, pose, eye));
+        const auto shine = [&](Vec3 color, float much) { i.color[0] = color.x, i.color[1] = color.y, i.color[2] = color.z, i.emissive = much; };
+        if (d.moves == Moves::Rotor) {
+          Rotor& r = rotors_[{w.part.construct, w.part.part}];
+          const float passed = float(std::clamp(now - std::exchange(r.at, now), 0.0, 0.25));
+          // Its governor holds the speed over a wide range of flows, and under
+          // that it follows the water. Tonnes of it, so it takes seconds.
+          const float wanted = 2.4f * std::numbers::pi_v<float> * std::min(1.0f, s.flow / 0.4f);
+          r.speed += (wanted - r.speed) * (1 - std::exp(-passed / 1.5f));
+          r.angle = std::fmod(r.angle + r.speed * passed, 2 * std::numbers::pi_v<float>);
+          const Pose turned{pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({0, 0, 1}, r.angle)};
+          std::ranges::copy(placed(turned, {1, 1, 1}, eye), i.model);
+        } else if (d.moves == Moves::Glow) {
+          i.emissive = s.on ? std::clamp(s.level, 0.0f, 1.0f) : 0;
+        } else if (d.moves == Moves::Status) {
+          // Green when it runs, amber when it only could.
+          if (s.level < 0.5f) shine({0.14f, 0.15f, 0.18f}, 0);
+          else if (s.on) shine({0.16f, 0.94f, 0.4f}, 1);
+          else shine({0.95f, 0.68f, 0.14f}, 0.85f);
+        } else if (d.moves == Moves::Screen && s.on && s.level >= 0.5f) {
+          shine({0.1f, 0.22f, 0.3f}, 0.8f);
+        }
+      }
+    }
 }
 
 /// Boxes, until there is a figure: legs that stride, a body, and arms that
@@ -521,19 +678,22 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
       continue;
     }
     box({p.at + DVec3(p.turn.turn(l.middle)), p.turn}, l.size, kWood, 0, eye, instances);
+    instances.back().mesh = crate_;
   }
   for (const auto& [id, who] : people_)
     if (id != shot.self && who.now.on == on) person(who, shot.between, eye, instances);
 
+  work(eye, on, now, instances);
+
   std::vector<std::pair<double, const LampLook*>> lit;
   for (const auto& [id, gate] : gates_)
-    if (gate.on == on) box(panelAt(gate.spec, gate.open), gate.spec.half * 2.0f, {0.62f, 0.3f, 0.13f}, 0, eye, instances);
+    if (gate.on == on && !gate.part) box(panelAt(gate.spec, gate.open), gate.spec.half * 2.0f, {0.62f, 0.3f, 0.13f}, 0, eye, instances);
   for (const auto& [id, lamp] : lamps_) {
     if (!lamp.glows || lamp.on != on) continue;
     const float glow = lamp.lit ? std::clamp(lamp.level, 0.0f, 1.0f) : 0;
     const DVec3 bulb = lamp.at + DVec3(up(lamp.at, on) * 3.4f);
     const Vec3 top = up(lamp.at, on), side = normalized(cross(top, std::abs(top.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
-    box({bulb, fromAxes(side, top, cross(side, top))}, {0.3f, 0.3f, 0.3f}, {1, 0.85f, 0.6f}, glow, eye, instances);
+    if (!lamp.part) box({bulb, fromAxes(side, top, cross(side, top))}, {0.3f, 0.3f, 0.3f}, {1, 0.85f, 0.6f}, glow, eye, instances);
     if (glow > 0.05f) lit.push_back({length(bulb - eye), &lamp});
   }
   std::ranges::sort(lit, {}, &std::pair<double, const LampLook*>::first);

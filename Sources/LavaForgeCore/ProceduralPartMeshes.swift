@@ -192,7 +192,7 @@ public enum ProceduralPartMeshes {
                 for j in 0..<UInt32(sides) {
                     let a = base + s * ringStride + j
                     let b = a + ringStride
-                    indices += [a, a + 1, b + 1, a, b + 1, b]
+                    indices += [a, b + 1, a + 1, a, b, b + 1]
                 }
             }
         }

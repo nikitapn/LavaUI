@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "forge/client/ground_view.hpp"
+#include "forge/client/part_models.hpp"
 #include "forge/client/ship_model.hpp"
 #include "forge/client/water_view.hpp"
 
@@ -106,6 +107,7 @@ class View {
     float level = 0;
     bool lit = true;
     bool glows = true;  ///< or it is a device, which only draws
+    bool part = false;  ///< which has its model
   };
   struct Wire {
     DVec3 from, to;
@@ -143,9 +145,49 @@ class View {
     GateSpec spec;
     WorldId on = 0;
     float open = 0;
+    bool part = false;
   };
   std::map<EntityId, GateLook> gates_;
   std::map<EntityId, Wire> wires_;
+
+  // What is built. What of it never moves is in the group of its piece.
+  struct Drawn {
+    uint32_t mesh;
+    ModelPiece::Moves moves;
+    Vec3 pivot, color;
+    float metallic, roughness;
+  };
+  struct Model {
+    std::vector<Drawn> pieces;
+    bool blocks = false, moves = false;
+    float travel = 0;  ///< of its panel, m
+  };
+  /// A part of which something moves or shines.
+  struct Working {
+    PartRef part;
+    /// Its first cell's middle.
+    Pose pose;
+    const Model* model;
+    WorldId on;
+  };
+  struct Rotor {
+    double at = 0;
+    float angle = 0, speed = 0;
+  };
+  /// Of these parts, once.
+  void learn(const std::shared_ptr<const Parts>& parts);
+  void unlearn();
+  void build(EntityId id, const PiecesSpec& pieces, WorldId on);
+  void work(DVec3 eye, WorldId on, double now, std::vector<LFInstance>& into);
+  static LFInstance instance(const Drawn& piece, const Pose& part, DVec3 eye);
+  std::shared_ptr<const Parts> learned_;
+  std::map<std::string, Model, std::less<>> models_;
+  std::array<uint32_t, kBlockMaterials> blockMaterials_{};
+  std::array<int32_t, 2 * kBlockMaterials> blockTextures_{};
+  std::map<EntityId, std::vector<uint32_t>> merged_;
+  std::map<EntityId, std::vector<Working>> working_;
+  std::map<std::pair<uint32_t, uint32_t>, Rotor> rotors_;
+  uint32_t crate_ = 0;
 };
 
 }  // namespace forge
