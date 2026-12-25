@@ -160,6 +160,7 @@ struct Saved {
   std::vector<Seen> guises;
   std::vector<Of<LightSpec>> lights;
   std::vector<Of<CameraSpec>> cameras;
+  std::vector<Of<WaxSpec>> waxes;
   std::vector<Of<SolidMesh>> meshes;
   std::vector<Of<SolidBox>> boxes;
   std::vector<Of<Structure>> structures;
@@ -304,6 +305,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, at(e), mesh});
   for (const auto [e, id, light] : registry.view<Id, LightSpec>().each()) out.lights.push_back({id.id, at(e), light});
   for (const auto [e, id, camera] : registry.view<Id, CameraSpec>().each()) out.cameras.push_back({id.id, at(e), camera});
+  for (const auto [e, id, wax] : registry.view<Id, WaxSpec>().each()) out.waxes.push_back({id.id, at(e), wax});
   for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine, Gate>).each()) out.boxes.push_back({id.id, at(e), box});
   for (const auto [e, id, built] : registry.view<Id, Structure>(entt::exclude<Pieces>).each()) out.structures.push_back({id.id, at(e), built});
   for (const auto [e, id, l] : registry.view<Id, Loose>().each()) {
@@ -426,11 +428,12 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   bool good = true;
   const auto there = [&](const auto& things) { return std::ranges::all_of(things, [&](const auto& s) { return s.on < lands.size(); }); };
   if (!there(in.meshes) || !there(in.boxes) || !there(in.structures) || !there(in.loose) || !there(in.ships) || !there(in.players) || !there(in.springs) ||
-      !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers) || !there(in.lights) || !there(in.cameras))
+      !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers) || !there(in.lights) || !there(in.cameras) || !there(in.waxes))
     return "world.json: something is in a world that is not there";
   for (auto& s : in.meshes) good &= bool(solid(*lands[s.on], std::move(s.is), s.id));
   for (const auto& s : in.lights) good &= bool(light(*lands[s.on], s.is, s.id));
   for (const auto& s : in.cameras) good &= bool(camera(*lands[s.on], s.is, s.id));
+  for (const auto& s : in.waxes) good &= bool(lava(*lands[s.on], s.is, s.id));
   for (const auto& s : in.boxes) good &= bool(box(*lands[s.on], s.is, s.id));
   for (auto& s : in.structures) good &= bool(structure(*lands[s.on], std::move(s.is), s.id));
   for (const auto& s : in.turbines) good &= bool(turbine(*lands[s.on], s.is.spec, s.is.on, s.id));

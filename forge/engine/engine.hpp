@@ -30,6 +30,8 @@ class Display {
   virtual void aimed(uint8_t at) = 0;
   /// The thing that is chosen is somewhere else now.
   virtual void moved(int node, const Item& to) = 0;
+  /// Where the clip is that is looked at; none when that is over.
+  virtual void playing(int node, const std::optional<LavaLamp::At>& at) = 0;
   /// Somebody wants to change what a touchscreen shows.
   virtual void designing(PartRef screen) = 0;
   /// Or a controller's program.
@@ -58,6 +60,8 @@ class Engine {
   /// long as there is that camera; -1 for none.
   void preview(int node);
   int previewed() const { return previewed_; }
+  /// One clip of a lava lamp, to look at.
+  void show(int node, LavaLamp::Show how, const std::string& clip, float time);
 
   /// Once a frame: the ticks that are due after `delta` seconds, and a
   /// picture if anybody is there to see it.
@@ -325,6 +329,9 @@ class Engine {
   Target targets_[2];
   uint32_t &width_ = targets_[0].width, &height_ = targets_[0].height;
   int previewed_ = -1;
+  /// The lamp whose clip somebody looks at.
+  int clipOf_ = -1;
+  uint32_t clipTold_ = 0;
   struct Wanted {
     double patience;
     std::function<void(const Picture&, const std::string&)> then;

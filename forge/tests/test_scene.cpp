@@ -456,6 +456,109 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
   }
 }
 
+/// Of both lamps of the demo, one of which has clips: no wax is lost, none is
+/// outside of the glass, and nothing that is drawn ever jumps.
+TEST_F(Scene, LavaLampsGoOn) {
+  sim = Simulation::open({kExamples / "ForgeDemo/scene.json", kParts}, nullptr, skipped, error);
+  ASSERT_TRUE(sim) << error;
+  std::vector<Item> lamps;
+  for (const EntityId id : sim->everything())
+    if (const auto is = sim->item(id); is && is->is == Item::Is::Wax) lamps.push_back(*is);
+  ASSERT_EQ(lamps.size(), 2u);
+  EXPECT_NEAR(std::max(lamps[0].wax.drive.heater, lamps[1].wax.drive.heater), 1.5213169, 1e-6);
+  const auto wide = [](const WaxBone& b) { return std::ranges::max(b.radii); };
+  for (const Item& is : lamps) {
+    LavaLamp lamp(is.wax);
+    const float all = lamp.volume();
+    size_t most = 0, least = 9, changes = 0, blobs = lamp.blobs();
+    std::set<std::string> clips;
+    auto before = lamp.bones();
+    for (int i = 0; i < 60 * 600; ++i) {
+      lamp.step(1.0f / 60);
+      ASSERT_NEAR(lamp.volume(), all, all * 0.01f) << i;
+      if (lamp.blobs() != blobs) ++changes, blobs = lamp.blobs();
+      most = std::max(most, blobs), least = std::min(least, blobs);
+      if (const auto at = lamp.playing()) clips.insert(at->clip);
+      const auto& now = lamp.bones();
+      for (const WaxBone& b : now) {
+        const auto had = std::ranges::find(before, b.id, &WaxBone::id);
+        if (had == before.end()) ASSERT_LT(wide(b), 0.05f) << "it is there at once, at " << i;
+        else ASSERT_LT(length(b.from - had->from) + std::abs(wide(b) - wide(*had)), 0.05f) << b.id << " jumped at " << i;
+        ASSERT_TRUE(b.glow >= 0 && b.glow <= 1);
+        if (b.id > 2 && wide(b) > 0.05f) {
+          ASSERT_LT(std::hypot(b.from.x, b.from.z) + 0.5f * wide(b), lamp.glass(b.from.y) + 0.05f) << b.id << " at " << i;
+        }
+      }
+      for (const WaxBone& b : before)
+        if (std::ranges::find(now, b.id, &WaxBone::id) == now.end()) {
+          ASSERT_LT(wide(b), 0.05f) << "it is gone at once, at " << i;
+        }
+      before = now;
+    }
+    EXPECT_GT(changes, 12u) << "blobs rise and come down again";
+    EXPECT_GE(most, 3u);
+    EXPECT_LE(most, 7u);
+    EXPECT_LE(least, 2u);
+    EXPECT_EQ(clips.size(), is.wax.clips.empty() ? 0u : 3u);
+  }
+
+  // Looked at: held still where it is asked for, and played over and over.
+  const Item& with = lamps[0].wax.clips.empty() ? lamps[1] : lamps[0];
+  LavaLamp lamp(with.wax);
+  lamp.show(LavaLamp::Show::Hold, "mushroom and drip", 5.5f);
+  for (int i = 0; i < 100; ++i) lamp.step(1.0f / 60);
+  EXPECT_EQ(lamp.playing()->time, 5.5f);
+  const float all = lamp.volume();
+  Wax other = with.wax;
+  other.clips = R"([{"name": "mushroom and drip", "keys": [{"time": 0, "bones": [{"name": "head", "at": [0, 0, 0], "radius": 0.1}]}, {"time": 2, "bones": []}]}])";
+  lamp.set(other);
+  ASSERT_TRUE(lamp.playing()) << "it goes on as what it is now";
+  lamp.show(LavaLamp::Show::Loop, "mushroom and drip", 0);
+  for (int i = 0; i < 600; ++i) lamp.step(1.0f / 60);
+  EXPECT_EQ(lamp.shown(), LavaLamp::Show::Loop);
+  lamp.show(LavaLamp::Show::Once, "mushroom and drip", 1);
+  for (int i = 0; i < 600; ++i) lamp.step(1.0f / 60);
+  EXPECT_EQ(lamp.shown(), LavaLamp::Show::Off);
+  EXPECT_NEAR(lamp.volume(), all, all * 0.01f);
+  for (const char* bad : {"{", "[{\"name\": 3}]", R"([{"name": "a", "keys": [{"time": 1e9, "bones": []}]}])", R"([{"name": "a", "keys": [{"time": 1, "bones": [{"name": "b", "at": [0, 0, 0], "radius": -1}]}]}])"})
+    EXPECT_FALSE(LampClip::read(bad, error)) << bad;
+  Item wrong = with;
+  wrong.wax.clips = "{";
+  EXPECT_FALSE(sim->arrange(wrong));
+  wrong = with, wrong.wax.cells[1] = 1000;
+  EXPECT_FALSE(sim->arrange(wrong));
+
+  // Changed, and saved both ways. What nobody changed is as it was written.
+  Item to = with;
+  to.wax.bulb = 3, to.wax.drive.heater = 1, to.name = "Mine";
+  const auto find = [&](const std::string& name) {
+    for (const EntityId id : sim->everything())
+      if (const auto is = sim->item(id); is && is->is == Item::Is::Wax && (is->name == name || is->wax.clips == name)) return id;
+    return EntityId{};
+  };
+  ASSERT_TRUE(sim->arrange(to, find(with.wax.clips)));
+  const auto saved = [&](auto where) {
+    sim->save(where);
+    std::string answer = "never";
+    for (int i = 0; i < 60 && answer == "never"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    EXPECT_EQ(answer, "");
+  };
+  saved(SceneFile{folder / "scene.json"});
+  saved(folder / "world");
+  for (const bool scene : {true, false}) {
+    sim = scene ? Simulation::open({folder / "scene.json", kParts}, nullptr, skipped, error) : Simulation::load(folder / "world", nullptr, error);
+    ASSERT_TRUE(sim) << error;
+    const auto again = sim->item(find("Mine"));
+    ASSERT_TRUE(again);
+    EXPECT_EQ(again->surface, to.surface);
+    EXPECT_EQ(again->wax.drive, to.wax.drive);
+    EXPECT_EQ(again->wax.bulb, 3);
+    ASSERT_EQ(LampClip::read(again->wax.clips, error)->size(), 3u);
+    EXPECT_LT(length(again->sides - to.sides), 1e-6f);
+  }
+}
+
 /// What of a world stays when it is made another, in the file.
 TEST_F(Scene, AWorldIsChangedInItsFile) {
   const std::string was = R"({"news": 7, "nodes": [{"id": 1, "name": "Home", "parent": -1, "position": [0, 0, 0], "voxel": {"seed": 9, "extent": 4096, "brickDepth": 11,

@@ -31,7 +31,7 @@ Vec3 halfOf(const Item& i) {
   }
 }
 const char* called(Item::Is is) {
-  static constexpr const char* names[] = {"Cube", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera"};
+  static constexpr const char* names[] = {"Cube", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera", "Lava lamp"};
   return names[size_t(is)];
 }
 
@@ -98,6 +98,10 @@ std::pair<Vec3, Vec3> Arranger::boundsOf(const Item& item) const {
   std::string ignored;
   if (const auto glb = item.is == Item::Is::Model && engine_.world() ? engine_.world()->model(item.model, ignored) : nullptr; glb && item.mesh < glb->meshes.size()) {
     const Vec3 lo = glb->meshes[item.mesh].lo, hi = glb->meshes[item.mesh].hi, s = item.sides;
+    return {{lo.x * s.x, lo.y * s.y, lo.z * s.z}, {hi.x * s.x, hi.y * s.y, hi.z * s.z}};
+  }
+  if (item.is == Item::Is::Wax) {
+    const Vec3 lo = item.wax.lo, hi = item.wax.hi, s = item.sides;
     return {{lo.x * s.x, lo.y * s.y, lo.z * s.z}, {hi.x * s.x, hi.y * s.y, hi.z * s.z}};
   }
   const Vec3 h = halfOf(item);
@@ -216,6 +220,7 @@ int Arranger::add(Item::Is what) {
     case Item::Is::Ship: is.density = 250; break;
     case Item::Is::Light:
     case Item::Is::Camera: break;
+    case Item::Is::Wax: s.color = {1, 0.55f, 0.12f}, s.emissive = 0.75f; break;
     case Item::Is::Model: return -1;  // they are imported
   }
   const char* base = called(what);
@@ -229,7 +234,7 @@ int Arranger::add(Item::Is what) {
   if (const auto hit = world->cast(c.eye(), c.forward() * float(far), c.on); hit.far >= 0 && hit.far < 1) far *= hit.far;
   const DVec3 at = c.eye() + DVec3(c.forward()) * far;
   const Vec3 up = engine_.upAt(at, c.on);
-  const double rise = what == Item::Is::Ship ? 0.05 - ship::kFeet : what == Item::Is::Light ? 2.2 : what == Item::Is::Camera ? 1.5 : halfOf(is).y + (is.density > 0 ? 0.05 : 0);
+  const double rise = what == Item::Is::Ship ? 0.05 - ship::kFeet : what == Item::Is::Light ? 2.2 : what == Item::Is::Camera ? 1.5 : what == Item::Is::Wax ? 0.05 : halfOf(is).y + (is.density > 0 ? 0.05 : 0);
   is.pose = {at + DVec3(up) * rise, standing(up, c.forward())};
   const int node = ++last_;
   if (!make(node, is)) return engine_.say("That cannot be put there."), -1;

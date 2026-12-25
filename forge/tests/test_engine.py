@@ -907,6 +907,21 @@ class Arranging(unittest.TestCase):
                 for _ in range(4):
                     engine("undo")
 
+                # The wax of a lava lamp goes on by itself, and through a change to the lamp.
+                engine("arrange", action="add", kind="lava", at=[0, 0, -30])
+                engine("set_orbit_camera", look_from=[0, 1.2, -25.5], target=[0, 1.1, -30])
+                other = lambda p, q: sum(max(abs(a - b) for a, b in zip(c, d)) > 70 for x, y in zip(p[2], q[2]) for c, d in zip(x, y))
+                first = engine.picture()
+                self.assertLess(other(engine.picture(), first), 5, "it is paused")
+                for _ in range(40):
+                    engine("tick", ticks=6), engine.picture()
+                then = engine.picture()
+                moved = other(then, first)
+                self.assertGreater(moved, 200)
+                engine("arrange", color=[0.95, 0.55, 0.12])
+                self.assertLess(other(engine.picture(), then), moved / 5)
+                engine("undo"), engine("undo"), engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+
                 # Its cabin is lit: that puts no light out.
                 engine("arrange", action="add", kind="ship")
                 engine("arrange", at=[30, 3, 0])

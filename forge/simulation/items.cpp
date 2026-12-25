@@ -89,7 +89,8 @@ constexpr std::optional<Guise::Form> formOf(Item::Is is) {
     case Item::Is::Model: return Guise::Form::Model;
     case Item::Is::Ship:
     case Item::Is::Light:
-    case Item::Is::Camera: break;
+    case Item::Is::Camera:
+    case Item::Is::Wax: break;
   }
   return std::nullopt;
 }
@@ -103,6 +104,8 @@ std::optional<Item> Simulation::World::item(EntityId id) const {
   if (const auto it = names.find(id); it != names.end()) out.name = it->second;
   if (const LightSpec* light = registry.try_get<LightSpec>(e)) return out.is = Item::Is::Light, out.pose = light->pose, out.light = light->light, out;
   if (const CameraSpec* camera = registry.try_get<CameraSpec>(e)) return out.is = Item::Is::Camera, out.pose = camera->pose, out.lens = camera->lens, out;
+  if (const WaxSpec* wax = registry.try_get<WaxSpec>(e))
+    return out.is = Item::Is::Wax, out.pose = wax->pose, out.sides = wax->sides, out.surface = wax->surface, out.wax = wax->wax, out;
   const Loose* loose = registry.try_get<Loose>(e);
   if (loose) out.pose = loose->state.pose, out.density = loose->spec.density;
   if (loose && loose->isShip) return out.is = Item::Is::Ship, out;
@@ -134,7 +137,7 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   const auto within = [](float v, float lo, float hi) { return v >= lo && v <= hi; };
   if (!in || !good(as.pose.at.x) || !good(as.pose.at.y) || !good(as.pose.at.z) || !within(as.density, 0, 30000)) return {};
   const auto form = formOf(as.is);
-  if (form && !(std::min({s.x, s.y, s.z}) >= 0.01f && std::max({s.x, s.y, s.z}) <= 10000)) return {};
+  if ((form || as.is == Item::Is::Wax) && !(std::min({s.x, s.y, s.z}) >= 0.01f && std::max({s.x, s.y, s.z}) <= 10000)) return {};
   const Surface& f = as.surface;
   if (!within(f.opacity, 0, 1) || !within(f.emissive, 0, 100) || !within(f.metallic, 0, 1) || !within(f.roughness, 0, 1) || !within(f.checker, 0, 10000) ||
       !within(f.bends, 0, 10) || !within(f.thickness, 0, 10000) || !within(std::min({f.color.x, f.color.y, f.color.z}), 0, 100) || !within(std::max({f.color.x, f.color.y, f.color.z}), 0, 100))
@@ -155,6 +158,18 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   if (as.is == Item::Is::Camera && (as.density > 0 || !within(c.fov, 1, 170) || !within(c.near, 1e-3f, 1e4f) || !(c.far > c.near) || !(c.far <= 1e7f) ||
                                     std::min(c.width, c.height) < 16 || std::max(c.width, c.height) > 8192))
     return {};
+  if (as.is == Item::Is::Wax) {
+    const Wax& w = as.wax;
+    const Wax::Drive& d = w.drive;
+    const Vec3 size = w.hi - w.lo;
+    std::string ignored;
+    if (as.density > 0 || !(std::min({size.x, size.y, size.z}) >= 0.01f && std::max({size.x, size.y, size.z}) <= 1000) || !(length(w.lo) <= 10000) ||
+        std::ranges::any_of(w.cells, [](uint32_t n) { return n < 2 || n > 256; }) || !within(w.threshold, 0.001f, 0.999f) || !within(w.bulb, 0, 1e4f) || d.steps > 16 ||
+        std::ranges::any_of(std::array{d.heater, d.cooling, d.room, d.buoyancy, d.crossover, d.tension, d.hotDrag, d.viscosity, d.liquidDrag, d.diffusion, d.cohesion},
+                            [&](float v) { return !within(v, 0, 1000); }) ||
+        w.clips.size() > (1u << 20) || !LampClip::read(w.clips, ignored))
+      return {};
+  }
   // What is flat has no weight.
   if ((as.is == Item::Is::Ship) != (as.density > 0) && (as.is == Item::Is::Ship || as.is == Item::Is::Sheet)) return {};
   if (const auto old = instead ? this->item(instead) : std::nullopt) {
@@ -164,6 +179,7 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
     if (as.is == Item::Is::Ship) same.sides = as.sides, same.surface = as.surface;
     if (as.is != Item::Is::Light) same.light = as.light;
     if (as.is != Item::Is::Camera) same.lens = as.lens;
+    if (as.is != Item::Is::Wax) same.wax = as.wax;
     if (same == as) {
       names[instead] = as.name;
       if (old->pose == as.pose) return instead;
@@ -191,6 +207,8 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
     made = light(*in, {as.pose, as.light});
   } else if (as.is == Item::Is::Camera) {
     made = camera(*in, {as.pose, as.lens});
+  } else if (as.is == Item::Is::Wax) {
+    made = lava(*in, {as.pose, as.sides, as.surface, as.wax});
   } else if (as.density > 0) {
     LooseSpec spec = LooseSpec::box(as.sides, as.density, as.pose.at);
     if (ball) spec.hull = ballHull(as.sides);

@@ -75,6 +75,10 @@ class View {
   /// The picture round everything, where no sky is: an .hdr, a folder of six
   /// pictures, or nothing. False with the reason, and then it is as before.
   bool surround(const std::string& file, std::string& error);
+  /// Of a lava lamp: one of its clips, to look at (LavaLamp::show).
+  void show(EntityId lamp, LavaLamp::Show how, const std::string& clip, float time);
+  /// None while nobody looks at one.
+  std::optional<LavaLamp::At> playing(EntityId lamp) const;
 
   /// Between the last two ticks.
   Pose poseOf(EntityId loose, float between) const;
@@ -126,6 +130,14 @@ class View {
     std::optional<Guise> guise{};
     uint32_t material = 0;
   };
+  struct WaxLook {
+    WaxSpec is;
+    WorldId on = 0;
+    uint32_t volume = 0;
+    std::optional<LavaLamp> lamp{};
+    std::vector<LFBlob> blobs{};
+    bool fresh = true;
+  };
   /// What stands still and is seen through, which the renderer does not keep.
   struct Pane {
     Pose pose;
@@ -170,6 +182,8 @@ class View {
   uint32_t materialOf(const Guise& guise);
   uint32_t shapeOf(const MeshSpec& from);
   void dressed(const Pose& pose, const Guise& guise, DVec3 eye, std::vector<LFInstance>& into, uint32_t material = 0) const;
+  void drop(WaxLook& wax);
+  void wax(DVec3 eye, WorldId on, double now, bool aside, std::vector<LFVolume>& volumes, std::vector<LFLight>& lights);
   void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
   void ship(const Pose& pose, const ShipState& state, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const;
   std::optional<Look> look(WorldId on, DVec3 eye, double time) const;
@@ -195,6 +209,10 @@ class View {
   Vec3 sun_{0, 1, 0};
   std::map<EntityId, LooseLook> loose_;
   std::map<EntityId, Pane> panes_;
+  std::map<EntityId, WaxLook> waxes_;
+  /// Taken away in this tick: who comes in its place goes on as it was.
+  std::vector<WaxLook> gone_;
+  double waxTime_ = 0;
   /// By file: its meshes, and the pictures it has, as colours and as numbers.
   struct ModelFile {
     std::vector<ModelLook> meshes;

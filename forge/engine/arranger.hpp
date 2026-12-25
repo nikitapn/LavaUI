@@ -43,6 +43,7 @@ class Arranger {
   WorldId world() const;
   std::optional<Item> item(int node) const;
   int nodeOf(EntityId thing);
+  EntityId thing(int node) const { const auto it = things_.find(node); return it == things_.end() ? EntityId{} : it->second; }
 
   /// Where the camera looks. Its node.
   int add(Item::Is is);

@@ -331,6 +331,7 @@ struct Simulation::World {
   EntityId structure(Land& in, Structure structure, EntityId as = {});
   EntityId light(Land& in, const LightSpec& spec, EntityId as = {});
   EntityId camera(Land& in, const CameraSpec& spec, EntityId as = {});
+  EntityId lava(Land& in, const WaxSpec& spec, EntityId as = {});
   EntityId cable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0,
                  const std::pair<DVec3, DVec3>* ends = nullptr, EntityId as = {});
   bool remove(EntityId id);

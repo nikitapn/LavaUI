@@ -685,8 +685,8 @@ void Agent::handle(const std::string& line, Answer answer) {
       }
       if (ask.thing) things.choose(things.nodeOf(idOf(*ask.thing)));
       if (what == "add") {
-        static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}, {"camera", Item::Is::Camera}};
-        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light, a camera or a ship");
+        static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}, {"camera", Item::Is::Camera}, {"lava", Item::Is::Wax}};
+        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light, a camera, a lava lamp or a ship");
         things.add(known.at(ask.kind.value_or("cube")));
       } else if (what == "import") {
         reply.skipped.emplace();

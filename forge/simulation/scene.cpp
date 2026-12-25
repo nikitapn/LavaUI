@@ -54,6 +54,21 @@ struct LooseBody {
 struct Script {
   std::string name;
 };
+struct Volume {
+  struct Fluid {
+    float heaterPower = 0.85f, glassCooling = 0.95f, roomTemp = 0.1f, buoyancy = 3.2f, crossoverTemp = 0.48f, surfaceTension = 0.55f, hotWaxDrag = 0.65f, viscositySensitivity = 2,
+          liquidDrag = 1.1f, waxHeatDiffusion = 0.05f, cohesion = 0.45f;
+    uint32_t steps = 2;
+  };
+  std::vector<float> boxMin, boxMax;
+  std::vector<uint32_t> resolution;
+  float threshold = 0.25f;
+  std::optional<Fluid> fluid;
+  /// "lamp", or it is a fluid.
+  std::optional<std::string> model;
+  std::optional<glz::raw_json> clips;
+  std::optional<float> bulbIntensity;
+};
 struct Lens {
   float fovDegrees = 45, near = 0.1f, far = 200;
   uint32_t width = 420, height = 760;
@@ -73,7 +88,7 @@ struct Node {
   std::optional<Lamp> light;
   std::optional<Lens> camera;
   std::optional<Script> script;
-  std::optional<glz::raw_json> volume;
+  std::optional<Volume> volume;
 };
 struct PartState {
   std::optional<bool> enabled;
@@ -245,12 +260,11 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
   // MARK: Nodes
   for (const auto& n : scene.nodes) {
     if (n.script) left("the script " + n.script->name);
-    if (n.volume) left("lava lamps");
     const std::string kind = n.mesh && n.mesh->primitive ? n.mesh->primitive->_0 : "";
     static const std::map<std::string, std::pair<Item::Is, float>> known{{"cube", {Item::Is::Box, 1}}, {"crate", {Item::Is::Crate, 0.6f}},
         {"sphere", {Item::Is::Ball, 1}}, {"plane", {Item::Is::Sheet, 1}}, {"ship", {Item::Is::Ship, 1}}};
     const auto is = known.find(kind);
-    if (!n.mesh && !n.light && !n.camera) {
+    if (!n.mesh && !n.light && !n.camera && !n.volume) {
       if (n.loose) left("loose things without a shape");
       continue;
     }
@@ -261,7 +275,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     }
     Place at = placeOf(n, nodes);
     const Placed* host = landOf(&n, at.pose.at);
-    Item item{.is = asset ? Item::Is::Model : n.mesh ? is->second.first : n.light ? Item::Is::Light : Item::Is::Camera, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
+    Item item{.is = asset ? Item::Is::Model : n.mesh ? is->second.first : n.volume ? Item::Is::Wax : n.light ? Item::Is::Light : Item::Is::Camera, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
     if (asset) {
       item.sides = at.scale, item.model = beside(asset->path).string(), item.mesh = asset->index;
       if (std::string why; !model(item.model, why)) {
@@ -270,6 +284,23 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       }
     } else if (n.mesh) {
       item.sides = at.scale * is->second.second;
+    }
+    if (item.is == Item::Is::Wax) {
+      const scenefile::Volume& v = *n.volume;
+      Wax& w = item.wax;
+      item.sides = at.scale;
+      w.lo = v.boxMin.size() == 3 ? Vec3{v.boxMin[0], v.boxMin[1], v.boxMin[2]} : Vec3{-0.5f, 0, -0.5f};
+      w.hi = v.boxMax.size() == 3 ? Vec3{v.boxMax[0], v.boxMax[1], v.boxMax[2]} : Vec3{0.5f, 1, 0.5f};
+      if (v.resolution.size() == 3) std::ranges::copy(v.resolution, w.cells.begin());
+      w.threshold = v.threshold, w.lamp = v.model == "lamp", w.bulb = v.bulbIntensity.value_or(w.bulb);
+      if (const auto& f = v.fluid)
+        w.drive = {f->heaterPower, f->glassCooling, f->roomTemp, f->buoyancy, f->crossoverTemp, f->surfaceTension, f->hotWaxDrag, f->viscositySensitivity,
+                   f->liquidDrag, f->waxHeatDiffusion, f->cohesion, f->steps};
+      if (v.clips && v.clips->str != "null") {
+        std::string text = v.clips->str;
+        w.clips = glz::minify_json(text);
+      }
+      if (w.clips == "[]") w.clips.clear();
     }
     // A ship is as large as it is.
     if (item.is == Item::Is::Ship && (!n.loose || length(at.scale - Vec3{1, 1, 1}) > 1e-6f)) {

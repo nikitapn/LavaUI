@@ -187,7 +187,7 @@ WORLD_TOOLS: dict[str, dict] = {
     ),
     "arrange": world_tool(
         "Arrange things of a scene as the editor does, with undo. Without arguments it says what is chosen. action add (with kind cube, crate, "
-        "sphere, plane, light or ship), duplicate, delete, import (a .glb by path), or preview what a camera sees; target turns it to there; mode move, turn or scale picks the handles that `pointer` drags; density 0 fixes a box.",
+        "sphere, plane, light, camera, lava or ship), duplicate, delete, import (a .glb by path), or preview what a camera sees; target turns it to there; mode move, turn or scale picks the handles that `pointer` drags; density 0 fixes a box.",
         [],
         action={"type": "string"}, path={"type": "string"}, kind={"type": "string"}, mode={"type": "string"}, thing={"type": "string"}, at={"type": "array"},
         size={"type": "number"}, density={"type": "number"}, name={"type": "string"}, color={"type": "array"},

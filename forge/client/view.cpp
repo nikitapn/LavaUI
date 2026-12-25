@@ -140,6 +140,8 @@ void View::clear() {
       if (m.mesh) lf_renderer_destroy_mesh(renderer_, m.mesh);
     for (const int32_t t : file.textures) lf_renderer_destroy_texture(renderer_, t);
   }
+  for (auto& [id, wax] : waxes_) drop(wax);
+  waxes_.clear();
   panes_.clear(), shining_.clear(), files_.clear();
   loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
   world_ = nullptr;
@@ -306,6 +308,68 @@ bool View::surround(const std::string& file, std::string& error) {
   return true;
 }
 
+void View::drop(WaxLook& wax) {
+  if (wax.volume) lf_renderer_destroy_volume(renderer_, wax.volume);
+  wax.volume = 0;
+}
+
+void View::show(EntityId id, LavaLamp::Show how, const std::string& clip, float time) {
+  if (const auto it = waxes_.find(id); it != waxes_.end() && it->second.lamp) it->second.lamp->show(how, clip, time);
+}
+std::optional<LavaLamp::At> View::playing(EntityId id) const {
+  const auto it = waxes_.find(id);
+  if (it == waxes_.end() || !it->second.lamp || it->second.lamp->shown() == LavaLamp::Show::Off) return std::nullopt;
+  return it->second.lamp->playing();
+}
+
+/// The wax of all lamps here, and the light under it. It moves on by the time
+/// of the world, for as long as somebody looks.
+void View::wax(DVec3 eye, WorldId on, double now, bool aside, std::vector<LFVolume>& volumes, std::vector<LFLight>& lights) {
+  const float passed = aside ? 0 : float(std::clamp(now - waxTime_, 0.0, 0.1));
+  if (!aside) waxTime_ = now;
+  std::vector<LFInstance> at;
+  for (auto& [id, w] : waxes_) {
+    if (w.on != on || !w.volume) continue;
+    const Wax& is = w.is.wax;
+    const Wax::Drive& d = is.drive;
+    LFVolume& v = volumes.emplace_back();
+    v = {};
+    v.volume = w.volume;
+    at.clear(), box(w.is.pose, w.is.sides, {}, 0, eye, at);
+    std::ranges::copy(at[0].model, v.model);
+    const Surface& s = w.is.surface;
+    v.color[0] = s.color.x, v.color[1] = s.color.y, v.color[2] = s.color.z, v.color[3] = s.opacity;
+    v.emissive = s.emissive, v.bulb = is.bulb;
+    v.box_min[0] = is.lo.x, v.box_min[1] = is.lo.y, v.box_min[2] = is.lo.z;
+    v.box_max[0] = is.hi.x, v.box_max[1] = is.hi.y, v.box_max[2] = is.hi.z;
+    v.threshold = is.threshold, v.dt = passed, v.reset = !aside && std::exchange(w.fresh, false);
+    v.fluid = {d.steps, d.heater, d.cooling, d.room, d.buoyancy, d.crossover, d.tension, d.hotDrag, d.viscosity, d.liquidDrag, d.diffusion, d.cohesion};
+    if (w.lamp) {
+      if (!aside) {
+        w.lamp->step(passed);
+        // The field of one alone is at the threshold where its surface is.
+        const float reach = 1 / std::max(std::sqrt(1 - std::cbrt(is.threshold)), 0.01f);
+        w.blobs.clear();
+        for (const WaxBone& b : w.lamp->bones()) {
+          if (w.blobs.size() == LF_MAX_BLOBS) break;
+          w.blobs.push_back({{b.from.x, b.from.y, b.from.z}, b.radii[0] * reach, {b.to.x, b.to.y, b.to.z}, b.radii[3] * reach, b.squash, b.glow, {b.radii[1] * reach, b.radii[2] * reach}});
+        }
+      }
+      v.blobs = w.blobs.data(), v.blob_count = uint32_t(w.blobs.size());
+    }
+    if (lights.size() >= 64) continue;
+    LFLight& l = lights.emplace_back();
+    l = {};
+    const Vec3 middle{(is.lo.x + is.hi.x) / 2 * w.is.sides.x, (is.lo.y + 0.08f) * w.is.sides.y, (is.lo.z + is.hi.z) / 2 * w.is.sides.z};
+    const Vec3 bulb(w.is.pose.at + DVec3(w.is.pose.turn.turn(middle)) - eye);
+    l.kind = LF_LIGHT_POINT;
+    l.position[0] = bulb.x, l.position[1] = bulb.y, l.position[2] = bulb.z, l.direction[1] = 1;
+    // Warm, and a little of the wax's own colour.
+    l.color[0] = 0.72f + 0.28f * s.color.x, l.color[1] = 0.72f * 0.72f + 0.28f * s.color.y, l.color[2] = 0.72f * 0.34f + 0.28f * s.color.z;
+    l.intensity = is.bulb, l.range = 7, l.radius = 0.18f;
+  }
+}
+
 /// Triangles that somebody else has the file of.
 uint32_t View::shapeOf(const MeshSpec& from) {
   std::vector<Vec3> facing(from.vertices.size());
@@ -365,6 +429,17 @@ void View::meet(EntityId id) {
     loose_[id] = {{}, {}, now, now, 0, true, {}, 0};
   } else if (const auto* light = std::get_if<LightSpec>(&*thing)) {
     shining_[id] = {*light, on};
+  } else if (const auto* lava = std::get_if<WaxSpec>(&*thing)) {
+    WaxLook now{.is = *lava, .on = on};
+    // Changed by somebody, it is there anew: the wax goes on in it.
+    const auto was = std::ranges::find_if(gone_, [&](const WaxLook& w) { return w.on == on && w.is.wax.lo == lava->wax.lo && w.is.wax.hi == lava->wax.hi && w.is.wax.lamp == lava->wax.lamp && w.is.wax.cells == lava->wax.cells; });
+    if (was != gone_.end()) now = std::move(*was), now.is = *lava, gone_.erase(was);
+    if (now.lamp) now.lamp->set(lava->wax);
+    else if (lava->wax.lamp) now.lamp.emplace(lava->wax);
+    char why[256]{};
+    if (!now.volume && !(now.volume = lf_renderer_create_volume(renderer_, lava->wax.cells[0], lava->wax.cells[1], lava->wax.cells[2], why, sizeof why)))
+      std::fprintf(stderr, "forge: a lava lamp cannot be drawn: %s\n", why);
+    waxes_[id] = std::move(now);
   } else if (const auto guise = world_->guise(id)) {
     const auto *mesh = std::get_if<MeshSpec>(&*thing);
     const auto* box = std::get_if<BlocksSpec>(&*thing);
@@ -424,6 +499,7 @@ void View::forget(EntityId id) {
   working_.erase(id);
   if (const auto it = panes_.find(id); it != panes_.end()) lf_renderer_destroy_material(renderer_, it->second.material);
   if (const auto it = loose_.find(id); it != loose_.end()) lf_renderer_destroy_material(renderer_, it->second.material);
+  if (const auto it = waxes_.find(id); it != waxes_.end()) gone_.push_back(std::move(it->second)), waxes_.erase(it);
   panes_.erase(id), shining_.erase(id);
   loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id), gates_.erase(id);
   screens_->forget(id);
@@ -433,7 +509,9 @@ void View::apply(const Changes& changes) {
   tick_ = changes.tick;
   for (const EntityId id : changes.removed) forget(id);
   for (const EntityId id : changes.added)
-    if (!loose_.contains(id) && !people_.contains(id) && !panes_.contains(id) && std::ranges::none_of(sides_, [id](const Side& s) { return s.standing.contains(id); })) meet(id);
+    if (!loose_.contains(id) && !people_.contains(id) && !panes_.contains(id) && !waxes_.contains(id) && std::ranges::none_of(sides_, [id](const Side& s) { return s.standing.contains(id); })) meet(id);
+  for (WaxLook& wax : gone_) drop(wax);
+  gone_.clear();
   const auto move = [this](auto& known, const auto& states) {
     for (const auto& [id, state] : states)
       if (const auto it = known.find(id); it != known.end()) it->second.before = it->second.now.on == state.on ? it->second.now : state, it->second.now = state, it->second.moved = tick_;
@@ -889,6 +967,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   std::vector<LFInstance> instances;
   std::vector<LFLight> lights = look ? look->lights : std::vector<LFLight>{};
   std::vector<LFOverlayVertex> lines;
+  std::vector<LFVolume> volumes;
   const auto ocean = here ? here->water->draw(*world_, eye, now) : std::nullopt;
   // Told of the frame its water is in, sea or none.
   if (here && here->ground) here->ground->draw(eye, ocean ? std::optional(double(ocean->sea_level)) : std::nullopt, instances);
@@ -914,6 +993,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   work(eye, on, now, shot.touch, instances);
   screens_->rest();
 
+  wax(eye, on, now, aside, volumes, lights);
   bool sun = look.has_value();
   std::vector<std::pair<double, const LightSpec*>> near;
   for (const auto& [id, s] : shining_)
@@ -1014,11 +1094,11 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   if (!sun && (!lights.empty() || !shot.studio)) {
     LFLight key{};
     key.kind = LF_LIGHT_DIRECTIONAL, key.direction[0] = -0.45f, key.direction[1] = -0.85f, key.direction[2] = -0.35f;
-    key.color[0] = 1, key.color[1] = 0.99f, key.color[2] = 0.977f, key.intensity = shot.studio ? 2.4f : 0, key.radius = 0.1f;
+    key.color[0] = 1, key.color[1] = 0.99f, key.color[2] = 0.977f, key.intensity = !shot.studio ? 0 : volumes.empty() ? 2.4f : 1.65f, key.radius = 0.1f;
     lights.insert(lights.begin(), key);
   }
   lf_renderer_set_lights(renderer_, lights.data(), uint32_t(std::min<size_t>(lights.size(), 64)));
-  return lf_renderer_draw_target(renderer_, target, index, &camera, instances.data(), uint32_t(instances.size()), nullptr, 0, !aside,
+  return lf_renderer_draw_target(renderer_, target, index, &camera, instances.data(), uint32_t(instances.size()), volumes.data(), uint32_t(volumes.size()), !aside,
                                  lines.data(), uint32_t(lines.size()), uint32_t(hidden.value_or(lines.size())), nullptr, 0);
 }
 

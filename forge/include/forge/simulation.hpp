@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "forge/glb.hpp"
+#include "forge/wax.hpp"
 #include "forge/compute.hpp"
 #include "forge/sky.hpp"
 #include "forge/model.hpp"
@@ -262,10 +263,18 @@ struct CameraSpec {
   Lens lens;
 };
 
+struct WaxSpec {
+  Pose pose;
+  /// How much larger it is than it says.
+  Vec3 sides{1, 1, 1};
+  Surface surface{};
+  Wax wax{};
+};
+
 /// What something is, for whoever shows it or keeps a copy. How it is just
 /// now comes with the changes, and when asked for.
 using Thing = std::variant<PersonSpec, LooseSpec, MeshSpec, BlocksSpec, TurbineSpec, LampSpec, PoleSpec, TransformerSpec, CableSpec,
-                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec, LightSpec, CameraSpec>;
+                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec, LightSpec, CameraSpec, WaxSpec>;
 
 /// A scene.json of the editor, and the list of what can be built
 /// (Sources/LavaForgeCore/Resources/parts.json).
@@ -278,7 +287,7 @@ struct SceneSpec {
 
 /// What one arranges in a scene.
 struct Item {
-  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light, Model, Camera };
+  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light, Model, Camera, Wax };
   Is is = Is::Box;
   Pose pose;
   Vec3 sides{1, 1, 1};
@@ -289,6 +298,7 @@ struct Item {
   Surface surface{};
   Light light{};
   Lens lens{};
+  forge::Wax wax{};
   /// As of a Guise.
   std::string model{};
   uint32_t mesh = 0;

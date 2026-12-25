@@ -203,6 +203,9 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void moved(int node, const Item& to) override {
     outbox->send("TransformChanged", [node, t = transform(to)](idl::ForgeViewport& app) { app.TransformChanged(node, t); });
   }
+  void playing(int node, const std::optional<LavaLamp::At>& at) override {
+    outbox->send("ClipPlayback", [node, at](idl::ForgeViewport& app) { app.ClipPlayback(node, at ? at->clip : "", at ? at->time : -1); });
+  }
   void sceneChanged() override {
     idl::ForgeScene s{};
     s.selected = s.selectedSpring = -1, s.previewCamera = engine.previewed();
@@ -213,7 +216,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     if (engine.shown()) {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
         idl::ForgeNode node;
-        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : n.item->is == Item::Is::Camera ? 3 : 1;
+        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : n.item->is == Item::Is::Camera ? 3 : n.item->is == Item::Is::Wax ? 2 : 1;
         s.nodes.push_back(node);
       }
       Arranger& things = engine.arranger();
@@ -225,6 +228,11 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
         const Surface& f = is->surface;
         const Light& l = is->light;
         s.selectedDensity = is->density;
+        if (is->is == Item::Is::Wax) {
+          const Wax::Drive& d = is->wax.drive;
+          s.selectedModel = is->wax.lamp ? 2 : 1, s.selectedClips = is->wax.clips, s.selectedBulbIntensity = is->wax.bulb;
+          s.selectedFluid = {d.steps, d.heater, d.cooling, d.room, d.buoyancy, d.crossover, d.tension, d.hotDrag, d.viscosity, d.liquidDrag, d.diffusion, d.cohesion};
+        }
         s.selectedCamera = {is->lens.fov, is->lens.near, is->lens.far, is->lens.width, is->lens.height, is->lens.clear};
         s.selectedMaterial = {f.color.x, f.color.y, f.color.z, f.opacity, f.emissive, f.metallic, f.roughness};
         s.selectedLight = {uint32_t(l.kind), l.color.x, l.color.y, l.color.z, l.intensity, l.range, l.radius, l.inner, l.outer};
@@ -334,7 +342,9 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void Pick(float, float) override {}
   void SetStudioLight(nprpc::flat::Boolean on) override { engine.setStudio(yes(on)); }
   void SetWaterAging(nprpc::flat::Boolean) override {}
-  void AuditionClip(int32_t, nprpc::flat::Span<char>, float, uint8_t) override {}
+  void AuditionClip(int32_t node, nprpc::flat::Span<char> clip, float time, uint8_t mode) override {
+    engine.show(node, LavaLamp::Show(mode > 3 ? 0 : mode), str(clip), time);
+  }
 
   void Select(int32_t node) override { engine.arranger().choose(node); }
   void SetGizmoMode(uint8_t mode) override { engine.arranger().set(Arranger::Handles(std::min<uint8_t>(mode, 2))), sceneChanged(); }
@@ -357,6 +367,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
       case 1: return engine.arranger().add(Item::Is::Box);
       case 2: return engine.arranger().add(Item::Is::Ball);
       case 3: return engine.arranger().add(Item::Is::Sheet);
+      case 4: return engine.arranger().add(Item::Is::Wax);
       case 5: return engine.arranger().add(Item::Is::Camera);
       case 6: return engine.arranger().add(Item::Is::Light);
       case 8: return engine.arranger().add(Item::Is::Crate);
@@ -391,10 +402,32 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void RemoveSpring(int32_t index) override { engine.brush().remove(index); }
 
   // Of stages to come (docs/forge-cpp-rewrite.md).
-  void SetFluidParams(int32_t, idl::flat::ForgeFluidParams_Direct) override { unable("Editing a scene"); }
-  void SetBulbIntensity(int32_t, float) override { unable("Editing a scene"); }
-  void SetVolumeModel(int32_t, uint8_t) override { unable("Editing a scene"); }
-  void SetLampClips(int32_t, nprpc::flat::Span<char>) override { later("Editing a scene"); }
+  template <class F>
+  void changeWax(int32_t node, const char* what, F&& f) {
+    auto is = engine.arranger().item(node);
+    if (!is || is->is != Item::Is::Wax) return;
+    f(is->wax);
+    engine.arranger().change(node, *is, what);
+  }
+  void SetFluidParams(int32_t node, idl::flat::ForgeFluidParams_Direct p) override {
+    const auto one = [](float v) { return std::clamp(v, 0.0f, 1000.0f); };
+    changeWax(node, "Heat of", [&](Wax& w) {
+      w.drive = {one(p.heaterPower()), one(p.glassCooling()), one(p.roomTemp()), one(p.buoyancy()), one(p.crossoverTemp()), one(p.surfaceTension()), one(p.hotWaxDrag()),
+                 one(p.viscositySensitivity()), one(p.liquidDrag()), one(p.waxHeatDiffusion()), one(p.cohesion()), std::clamp(p.steps(), 1u, 16u)};
+    });
+  }
+  void SetBulbIntensity(int32_t node, float intensity) override {
+    changeWax(node, "Bulb of", [&](Wax& w) { w.bulb = std::clamp(intensity, 0.0f, 1e4f); });
+  }
+  void SetVolumeModel(int32_t node, uint8_t model) override {
+    changeWax(node, "Wax of", [&](Wax& w) { w.lamp = model == 2; });
+  }
+  void SetLampClips(int32_t node, nprpc::flat::Span<char> clips) override {
+    std::string error;
+    const std::string text = str(clips);
+    if (!LampClip::read(text, error)) throw idl::EngineFailure(error);
+    changeWax(node, "Clips of", [&](Wax& w) { w.clips = text == "[]" ? "" : text; });
+  }
   void SetCameraConfig(int32_t node, idl::flat::ForgeCameraConfig_Direct c) override {
     auto is = engine.arranger().item(node);
     if (!is || is->is != Item::Is::Camera) return;

@@ -379,6 +379,16 @@ void io(A& a, CameraSpec& s) {
   io(a, s.pose), io(a, l.fov), io(a, l.near), io(a, l.far), io(a, l.width), io(a, l.height), io(a, l.clear);
 }
 template <class A>
+void io(A& a, WaxSpec& s) {
+  Wax& w = s.wax;
+  Wax::Drive& d = w.drive;
+  io(a, s.pose), io(a, s.sides), io(a, s.surface), io(a, w.lo), io(a, w.hi), io(a, w.threshold), io(a, w.lamp), io(a, w.bulb), io(a, w.clips);
+  for (uint32_t& n : w.cells) io(a, n), needs(a, n >= 2 && n <= 256);
+  for (float* f : {&d.heater, &d.cooling, &d.room, &d.buoyancy, &d.crossover, &d.tension, &d.hotDrag, &d.viscosity, &d.liquidDrag, &d.diffusion, &d.cohesion}) io(a, *f);
+  io(a, d.steps);
+  needs(a, w.lo.x < w.hi.x && w.lo.y < w.hi.y && w.lo.z < w.hi.z);
+}
+template <class A>
 void io(A& a, SpringSpec& s) { io(a, s.at), io(a, s.flow); }
 
 template <class A>

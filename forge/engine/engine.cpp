@@ -201,6 +201,7 @@ void Engine::close() {
   world_.reset(), remote_.reset();
   builder_.reset(), brush_.reset(), arranger_.reset(), toldOf_.reset();
   if (previewed_ >= 0) preview(-1);
+  clipOf_ = -1;
   name_.clear(), path_.clear(), skipped_.clear();
   toCome_.reset(), shelf_.reset();
   owed_ = 0;
@@ -1056,7 +1057,18 @@ void Engine::draw() {
     ::close(fence);
   }
   if (previewed_ >= 0) drawPreview();
+  if (clipOf_ >= 0 && clipTold_++ % 4 == 0 && display_) {
+    const auto at = view_->playing(arranger_.thing(clipOf_));
+    display_->playing(clipOf_, at);
+    if (!at) clipOf_ = -1;
+  }
   if (display_) display_->drew(1000 * std::exchange(sinceLast_, 0), since(began));
+}
+
+void Engine::show(int node, LavaLamp::Show how, const std::string& clip, float time) {
+  if (!view_) return;
+  view_->show(arranger_.thing(node), how, clip, time);
+  clipOf_ = node, clipTold_ = 0;
 }
 
 void Engine::drawPreview() {

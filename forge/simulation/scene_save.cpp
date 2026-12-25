@@ -137,6 +137,24 @@ void wear(Json& n, const Item& is) {
     return;
   }
   if (is.is == Item::Is::Ship) return;
+  if (is.is == Item::Is::Wax) {
+    const Wax& w = is.wax;
+    const Wax::Drive& d = w.drive;
+    Json& to = n["volume"];
+    if (!near(numbers(under(to, "boxMin")), {w.lo.x, w.lo.y, w.lo.z})) to["boxMin"] = list(w.lo.x, w.lo.y, w.lo.z);
+    if (!near(numbers(under(to, "boxMax")), {w.hi.x, w.hi.y, w.hi.z})) to["boxMax"] = list(w.hi.x, w.hi.y, w.hi.z);
+    to["resolution"] = List{Json(int64_t(w.cells[0])), Json(int64_t(w.cells[1])), Json(int64_t(w.cells[2]))};
+    say(to, "threshold", w.threshold, -1), say(to, "bulbIntensity", w.bulb, -1);
+    to["model"] = w.lamp ? "lamp" : "fluid";
+    Json& f = to["fluid"];
+    f["steps"] = int64_t(d.steps);
+    say(f, "heaterPower", d.heater, -1), say(f, "glassCooling", d.cooling, -1), say(f, "roomTemp", d.room, -1), say(f, "buoyancy", d.buoyancy, -1);
+    say(f, "crossoverTemp", d.crossover, -1), say(f, "surfaceTension", d.tension, -1), say(f, "hotWaxDrag", d.hotDrag, -1), say(f, "viscositySensitivity", d.viscosity, -1);
+    say(f, "liquidDrag", d.liquidDrag, -1), say(f, "waxHeatDiffusion", d.diffusion, -1), say(f, "cohesion", d.cohesion, -1);
+    Json clips;
+    if (w.clips.empty() || glz::read_json(clips, w.clips)) drop(to, "clips");
+    else to["clips"] = std::move(clips);
+  }
   const Surface& s = is.surface;
   if (!near(numbers(under(n, "color")), {s.color.x, s.color.y, s.color.z, s.opacity})) n["color"] = list(s.color.x, s.color.y, s.color.z, s.opacity);
   say(n, "emissive", s.emissive, 0), say(n, "metallic", s.metallic, 0), say(n, "roughness", s.roughness, 0.45f), say(n, "checker", s.checker, 0);
@@ -321,13 +339,13 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       const Item is = *item(id);
       const Vec3 scale = scaleOf(is);
       const Pose pose = inScene(is.on, is.pose);
-      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane"}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera"};
+      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane"}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera", "Wax"};
       Json n;
       n["id"] = int64_t(++last), n["parent"] = int64_t(-1);
       n["name"] = !is.name.empty() ? is.name : called[size_t(is.is)];
       n["position"] = list(pose.at), n["rotation"] = list(pose.turn), n["scale"] = list(scale.x, scale.y, scale.z);
       if (is.is == Item::Is::Model) n["mesh"]["asset"]["path"] = fs::proximate(is.model, folder, failed).string(), n["mesh"]["asset"]["index"] = int64_t(is.mesh);
-      else if (is.is != Item::Is::Light && is.is != Item::Is::Camera) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
+      else if (is.is < Item::Is::Light) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
       wear(n, is);
       if (!under(n, "color")) n["color"] = list(0.8, 0.8, 0.8, 1.0);
       if (is.density > 0) n["loose"]["density"] = number(is.density);

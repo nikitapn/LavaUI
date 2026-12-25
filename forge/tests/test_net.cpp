@@ -525,9 +525,17 @@ TEST_F(Net, ThingsLookTheSame) {
   const Lens lens{30, 0.5f, 90, 320, 200, true};
   const EntityId camera = sim.arrange({.is = Item::Is::Camera, .pose = {{1, 3, -9}, {}}, .density = 0, .name = "eye", .lens = lens});
   ASSERT_TRUE(model);
+  Item lava{.is = Item::Is::Wax, .pose = {{3, 1, -9}, {}}, .sides = {2, 1, 2}, .density = 0, .name = "lava", .surface = {.color = {0, 0, 1}, .emissive = 0.5f}};
+  lava.wax.drive.heater = 1.25f, lava.wax.cells = {32, 64, 32}, lava.wax.clips = R"([{"name": "a", "keys": []}])";
+  const EntityId wax = sim.arrange(lava);
+  ASSERT_TRUE(wax);
   open();
   Client& c = come();
   ASSERT_TRUE(all());
+  ASSERT_TRUE(c.world->thing(wax));
+  EXPECT_EQ(std::get<WaxSpec>(*c.world->thing(wax)).wax, lava.wax);
+  EXPECT_EQ(std::get<WaxSpec>(*c.world->thing(wax)).surface, lava.surface);
+  EXPECT_EQ(std::get<WaxSpec>(*c.world->thing(wax)).sides, lava.sides);
   ASSERT_TRUE(c.world->guise(model));
   EXPECT_EQ(c.world->guise(model)->surface, lamp.surface);
   ASSERT_TRUE(c.world->thing(camera));
