@@ -207,6 +207,10 @@ void Water::inspect() {
     marks_.push_back({{l.a[0], l.a[1], l.a[2]}, {l.b[0], l.b[1], l.b[2]}, {l.color[0], l.color[1], l.color[2], l.color[3]}});
 }
 
+void Water::age(bool ages) {
+  if (settings_.filmSeconds > 0) lf_cms_flood_set_aging(flood_, ages), disturbed();
+}
+
 void Water::markTiles(bool shown) {
   if (std::exchange(marked_, shown) == shown) return;
   lf_cms_flood_set_debug_tiles(flood_, shown);

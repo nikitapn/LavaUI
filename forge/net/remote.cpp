@@ -205,20 +205,24 @@ void Remote::seat() {
 
 Remote::Copy* Remote::there(WorldId on) const { return stage_ == Stage::Playing && on < copies_.size() ? copies_[on].get() : nullptr; }
 
+/// The same file in one of the folders, or in the `Assets` of one.
+std::filesystem::path Remote::here(const Content& c) const {
+  const auto name = std::filesystem::path(c.name).filename();
+  if (name.empty() || name == "." || name == "..") return {};
+  for (const auto& folder : content_)
+    for (const auto& file : {folder / name, folder / "Assets" / name}) {
+      std::error_code none;
+      if (std::filesystem::file_size(file, none) != c.bytes || none) continue;
+      if (const auto known = contentOf(file); known && known->hash == c.hash) return file;
+    }
+  return {};
+}
+
 void Remote::load() {
   const bool any = std::ranges::any_of(places_, &Place::ground);
   loading_ = std::async(any || list_ ? std::launch::async : std::launch::deferred, [this, places = places_, parts = std::move(parts_)]() -> std::string {
     // Whatever path it is called by over there, only its name counts here.
-    const auto find = [&](const Content& c) -> std::filesystem::path {
-      const auto name = std::filesystem::path(c.name).filename();
-      for (const auto& folder : content_) {
-        std::error_code none;
-        const auto file = folder / name;
-        if (std::filesystem::file_size(file, none) != c.bytes || none) continue;
-        if (const auto known = contentOf(file); known && known->hash == c.hash) return file;
-      }
-      return {};
-    };
+    const auto find = [&](const Content& c) { return here(c); };
     if (list_) {
       const auto file = find(*list_);
       if (file.empty()) return "What can be built there is in another " + list_->name + " than the one here.";
@@ -360,7 +364,14 @@ void Remote::add(const Added& added) {
   for (const auto& one : added.things) {
     if (one.on >= copies_.size() || (one.loose && one.loose->on >= copies_.size()) || (one.player && one.player->on >= copies_.size()))
       return fail(kNowhere);
-    if (!things_.emplace(one.id, Known{one.thing, one.on, one.part, one.guise}).second) continue;
+    auto guise = one.guise;
+    if (guise && one.model) {
+      // Looked for once, whether it is here or not.
+      const auto [it, fresh] = models_.try_emplace(one.model->hash);
+      if (fresh) it->second = here(*one.model).string();
+      guise->model = it->second, guise->mesh = one.mesh;
+    }
+    if (!things_.emplace(one.id, Known{one.thing, one.on, one.part, std::move(guise)}).second) continue;
     next_.added.push_back(one.id);
     if (one.part.construct) named_[one.part] = one.id;
     if (one.loose) {

@@ -226,8 +226,8 @@ struct Guise {
   /// Of the box round it; of a model, how much larger it is than in its file.
   Vec3 sides{1, 1, 1};
   Surface surface{};
-  /// The file of a model and which of its meshes. Guests are not told of a
-  /// file, and draw the shape that it has.
+  /// The file of a model and which of its meshes. Guests draw one of
+  /// theirs that is the same, or else only the shape that it has.
   std::string model{};
   uint32_t mesh = 0;
   friend bool operator==(const Guise&, const Guise&) = default;
@@ -341,6 +341,9 @@ struct Reworld {
   std::optional<int32_t> node{};
   /// It is taken away, and all that is on it.
   bool gone = false;
+  /// Another planet or moon like it is added, with what was dug and its water,
+  /// but not with what stands on it.
+  bool another = false;
   std::optional<std::string> name{};
   /// 9 is a planet and 10 a moon (LFCmsScene).
   std::optional<uint32_t> seed{};
@@ -578,6 +581,13 @@ class Simulation : public Shown {
   Outcome tie(const Tie& how);
   Outcome set(const Set& how);
   Outcome program(const Program& how);
+  /// A controller that is nowhere and always has power, for whoever has the
+  /// world to try things with: `machine` is of no account. Not in a save.
+  void laptop(const Program& how);
+  std::optional<ProgramState> laptop() const;
+  /// Whether what is left of water in a thin film dries up. What has come to rest
+  /// does so only once it is stirred.
+  void ageWater(bool ages);
   Outcome design(const Design& how);
   Outcome press(const Press& how);
   Outcome flip(const Switch& how);

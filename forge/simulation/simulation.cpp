@@ -435,6 +435,24 @@ Outcome Simulation::unbuild(PartRef part) { return world_->unbuild(part); }
 Outcome Simulation::tie(const Tie& how) { return world_->tie(how); }
 Simulation::Made Simulation::build(const Assemble& how, WorldId on) { return world_->build(how, on); }
 Outcome Simulation::program(const Program& how) { return world_->program(how); }
+void Simulation::laptop(const Program& how) {
+  auto& mine = world_->laptop;
+  if (!mine) mine = std::make_unique<Controller>(), mine->name = "Laptop PLC";
+  if (how.wipe) mine->wipe();
+  else if (!how.run) mine->stop();
+  else if (!how.source.empty() && how.source.size() <= kLongestProgram) mine->run(how.source);
+  else mine->resume();
+}
+std::optional<ProgramState> Simulation::laptop() const {
+  if (!world_->laptop) return std::nullopt;
+  ProgramState s = world_->laptop->state();
+  s.name = world_->laptop->name;
+  return s;
+}
+void Simulation::ageWater(bool ages) {
+  for (auto& in : world_->lands)
+    if (in->water) in->water->age(ages);
+}
 Outcome Simulation::design(const Design& how) { return world_->design(how); }
 Outcome Simulation::flip(const Switch& how) { return world_->flip(how); }
 const Changes& Simulation::catchUp() { return world_->catchUp(); }

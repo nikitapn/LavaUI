@@ -301,6 +301,13 @@ void addBlock(Mesh& to, const Grid& grid, const CellBox& box) {
   for (const uint32_t i : b.m.indices) to.indices.push_back(first + i);
 }
 
+Mesh wireMesh() {
+  Builder b;
+  b.scale = 1;
+  b.tube({}, {0, 1, 0}, 1, {}, 6);
+  return b.m;
+}
+
 Mesh crateMesh() {
   Builder b;
   b.scale = 1;

@@ -149,7 +149,11 @@ class Remote : public Shown {
   Copy* there(WorldId on) const;
 
   std::unique_ptr<Link> link_;
+  std::filesystem::path here(const Content& c) const;
+
   std::vector<std::filesystem::path> content_;
+  /// By what is in them: empty for one that is not here.
+  std::map<uint64_t, std::string> models_;
   std::shared_ptr<Compute> compute_;
   Stage stage_ = Stage::Greeting;
   std::string failure_;

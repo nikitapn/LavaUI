@@ -52,6 +52,8 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
 void addBlock(Mesh& to, const Grid& grid, const CellBox& box);
 /// Boards in a frame, a metre wide about its middle.
 Mesh crateMesh();
+/// Up its Y for a metre, and a metre out to all sides.
+Mesh wireMesh();
 
 /// What blocks are made from, as scenes number them, a square metre of it
 /// over and over: sRGB, and how it is bent.

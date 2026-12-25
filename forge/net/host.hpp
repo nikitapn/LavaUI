@@ -175,6 +175,8 @@ class Host {
     std::optional<Content> recipe, planet;
   };
   std::vector<Files> files_;
+  /// Of models, by their path.
+  mutable std::map<std::string, std::optional<Content>> models_;
   std::optional<Content> parts_;
   Nearby nearby_;
   std::vector<std::unique_ptr<Observer>> observers_;

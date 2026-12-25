@@ -8,6 +8,22 @@ namespace forge {
 
 namespace {
 constexpr float kEnough = 0.5f;
+const std::string kLaptop = "laptop";
+constexpr const char* kSample = R"(VAR_GLOBAL
+    scans : INT := 0;
+END_VAR
+
+PROGRAM Main
+VAR
+    made, used : REAL;
+END_VAR
+    scans := scans + 1;
+    made := POWER_MADE();
+    used := POWER_USED();
+    IF scans MOD 10 = 1 THEN
+        PRINT_REAL(made);
+    END_IF;
+END_PROGRAM)";
 
 struct Failed {
   bool ok = false;
@@ -65,12 +81,28 @@ std::string controllerDesk(Engine& engine, const std::string& action, const std:
   try {
     const Shown* world = engine.shown();
     if (!world) return wrong("There is no world.");
-    if (action == "deploy" || action == "stop") {
+    const bool own = controller.empty() || controller == kLaptop;
+    if (action == "deploy" || action == "stop" || action == "clear_console") {
+      const bool run = action == "deploy", wipe = action == "clear_console";
       const auto part = partOf(controller);
-      if (!part) return wrong("Choose a controller that is built: the laptop runs nothing by itself.");
-      engine.program(*part, action == "deploy", action == "deploy" ? source : "");
+      if (own) engine.laptop({.machine = {}, .run = run, .source = run ? source : "", .wipe = wipe});
+      else if (part) engine.program(*part, run, run ? source : "", wipe);
+      else return wrong("There is no controller " + controller + ".");
     }
-    DeskNow out{.activeId = controller, .controllers = {}, .devices = {}};
+    DeskNow out{.activeId = own ? kLaptop : controller, .controllers = {}, .devices = {}};
+    using Is = ProgramState::Is;
+    const auto tell = [&](const std::string& id, const ProgramState& p, bool powered) {
+      const bool runs = p.is == Is::Running || p.is == Is::Compiling;
+      const char* status = p.is == Is::Broken ? "COMPILE ERROR" : p.is == Is::Compiling ? "COMPILING" : !powered ? "NO POWER" : runs ? "RUNNING" : "STOPPED";
+      out.controllers.push_back({id, p.name.empty() ? id : p.name, runs, powered, status, p.scans, 0, p.source, p.why, p.console});
+    };
+    // The first one there is, with something to begin with. On somebody else's
+    // server there is none.
+    if (const Simulation* here = engine.world()) {
+      ProgramState mine;
+      mine.source = kSample, mine.name = "Laptop PLC";
+      tell(kLaptop, here->laptop().value_or(mine), true);
+    }
     for (const auto& [part, id] : machinesOf(*world)) {
       const auto thing = world->thing(id);
       const MachineState s = world->machine(id).value_or(MachineState{});
@@ -91,10 +123,7 @@ std::string controllerDesk(Engine& engine, const std::string& action, const std:
       if (net::Remote* there = engine.remote(); there && named(part) == controller) there->look(id);
       const auto p = world->program(id);
       if (!p) continue;
-      using Is = ProgramState::Is;
-      const bool powered = s.level >= kEnough, runs = p->is == Is::Running || p->is == Is::Compiling;
-      const char* status = p->is == Is::Broken ? "COMPILE ERROR" : p->is == Is::Compiling ? "COMPILING" : !powered ? "NO POWER" : runs ? "RUNNING" : "STOPPED";
-      out.controllers.push_back({named(part), p->name.empty() ? named(part) : p->name, runs, powered, status, p->scans, 0, p->source, p->why, p->console});
+      tell(named(part), *p, s.level >= kEnough);
     }
     return glz::write_json(out).value_or("{}");
   } catch (const std::exception& e) {

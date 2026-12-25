@@ -438,7 +438,7 @@ void io(A& a, Press& p) { io(a, p.machine), io(a, p.x), io(a, p.y); }
 template <class A>
 void io(A& a, Design& d) { io(a, d.machine), io(a, d.layout); }
 template <class A>
-void io(A& a, Program& p) { io(a, p.machine), io(a, p.run), io(a, p.source), io(a, p.name), needs(a, p.source.size() <= kLongestProgram && (!p.name || p.name->size() <= 64)); }
+void io(A& a, Program& p) { io(a, p.machine), io(a, p.run), io(a, p.source), io(a, p.name), io(a, p.wipe), needs(a, p.source.size() <= kLongestProgram && (!p.name || p.name->size() <= 64)); }
 template <class A>
 void io(A& a, ProgramState& s) {
   io(a, s.is), io(a, s.source), io(a, s.why), io(a, s.console), io(a, s.scans), io(a, s.name);

@@ -341,6 +341,24 @@ class OnFlatGround(unittest.TestCase):
         e("load_scene", path=str(self.scene))
         self.assertEqual(e("inspect")["bodies"], [])
 
+    def test_wires_are_thin_and_as_many_as_there_are_insulators(self):
+        e = self.engine
+        a = e("build", kind="power.pylon", at=[-20, 0, 0], heading=[1, 0, 0])["part"]
+        b = e("build", kind="power.pylon", at=[20, 0, 0], heading=[1, 0, 0], construct=int(a.split(":")[0]), cell=[0, 0, 160])["part"]
+        e("set_orbit_camera", target=[1, 13, -1], look_from=[1, 24, 23])
+        e("tick", ticks=2)
+        e.picture()
+        bare = e.picture()
+        e("tie", part=a, to=b)
+        e("tick", ticks=2)
+        hung = e.picture()
+        x = hung[0] // 2
+        rows = [y for y in range(hung[1]) if max(abs(p - q) for p, q in zip(bare[2][y][x], hung[2][y][x])) > 25]
+        wires = [y for y in rows if y - 1 not in rows]
+        above = [y for y in wires if y < hung[1] * 0.75]
+        self.assertGreaterEqual(len(above), 3, rows)
+        self.assertLessEqual(len(rows), 3 * len(wires), "and none is a rope")
+
     def test_time_goes_by_and_one_world_is_opened_at_a_time(self):
         e = self.engine
         e("set_paused", paused=False)
@@ -597,6 +615,22 @@ class ABuilding(unittest.TestCase):
                 self.assertEqual((program["state"], program["name"]), ("broken", "Mine"))
                 self.assertTrue(program["why"])
                 engine("unbuild", part=plc)
+                # The laptop has one that is nowhere and has power.
+                desk = lambda action, **k: next(c for c in json.loads(engine("desk", action=action, **k)["source"])["controllers"] if c["id"] == "laptop")
+                self.assertEqual(desk("status")["status"], "STOPPED")
+                self.assertIn("PROGRAM Main", desk("status")["source"], "something to begin with")
+                desk("deploy", part="laptop", source="PROGRAM Main\n PRINT_INT(42);\nEND_PROGRAM\n")
+                for _ in range(200):
+                    engine("tick", ticks=6)
+                    now = desk("status")
+                    if now["status"] != "COMPILING":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual((now["status"], now["console"][-1:]), ("RUNNING", ["42"]), now)
+                desk("stop", part="laptop")
+                self.assertEqual(desk("clear_console", part="laptop")["console"], [])
+                engine("tick", ticks=12)
+                self.assertEqual((desk("status")["status"], desk("status")["console"]), ("STOPPED", []))
                 # A touchscreen, which somebody works with the mouse.
                 screen = engine("build", kind="logic.hmi", construct=town, cell=[-12, 1, 30], rot=0)["part"]
                 engine("tick", ticks=6)
@@ -824,6 +858,14 @@ class TheBrush(unittest.TestCase):
                 self.assertEqual(springs(), [5], "clicked again it is chosen")
                 engine("brush", mode="spring", flow=9)
                 self.assertEqual(springs(), [9])
+                # Each back on its own, and what was dragged in one.
+                engine("brush", mode="spring", flow=7)
+                for wanted in [5], []:
+                    engine("undo")
+                    self.assertEqual(springs(), wanted)
+                for wanted in [5], [7]:
+                    engine("redo")
+                    self.assertEqual(springs(), wanted)
                 engine("tick", ticks=60)
                 self.assertGreater(engine("get_scene")["water"]["stored"], 3)
                 engine("brush", mode="water", radius=1.5)
@@ -1246,6 +1288,26 @@ class TheWorldsOfAScene(unittest.TestCase):
                 engine("undo")
                 self.assertEqual(len(done()["worlds"]), 2)
                 self.assertEqual(len(engine("things", kind="loose", world=1)["things"]), 1)
+
+                # Another one like it, dug as it is, and with nothing on it.
+                engine("world", action="duplicate", world=1)
+                three = done()["worlds"]
+                self.assertEqual([w["name"] for w in three], ["Home", "Moon", "Moon 2"])
+                self.assertEqual(three[2]["gravity"], three[1]["gravity"])
+                self.assertTrue(three[2]["body"] and three[2]["body"] != three[1]["body"], three)
+                self.assertEqual(len(engine("things", kind="loose", world=2)["things"]), 0)
+                engine("world", action="duplicate", world=0)
+                four = done()["worlds"]
+                self.assertEqual(sorted(w["name"] for w in four), ["Home", "Home 2", "Moon", "Moon 2"])
+                self.assertEqual([w["sea"] for w in four if w["name"].startswith("Home")], [-20, -20])
+                nodes()
+                files = [n["voxel"]["file"] for n in nodes()["nodes"] if n["name"].startswith("Home")]
+                self.assertEqual(len(set(files)), 2, "each has a file of its own")
+                self.assertLess(math.dist(crate(), was), 0.1)
+                engine("undo")
+                done()
+                engine("undo")
+                self.assertEqual([w["name"] for w in done()["worlds"]], ["Home", "Moon"])
 
                 # Half as large: its ground is another.
                 engine("world", world=0, size=2048, depth=10)

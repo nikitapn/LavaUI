@@ -1,5 +1,6 @@
 #include "agent.hpp"
 
+#include "desk.hpp"
 #include "forge/lay.hpp"
 
 #include <arpa/inet.h>
@@ -595,6 +596,8 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (p.to.construct) reply.part = name(p.to);
     } else if (cmd == "program") {
       if (const Outcome o = world().program(programming()); o != Outcome::Done) throw std::runtime_error(said(o));
+    } else if (cmd == "desk") {
+      reply.source = controllerDesk(engine_, need(ask.action, "action"), ask.part.value_or(""), ask.source.value_or(""));
     } else if (cmd == "get_program") {
       // From a server it is as it was when last asked for.
       const EntityId id = controller();
@@ -675,7 +678,7 @@ void Agent::handle(const std::string& line, Answer answer) {
       // One of the scene, by the number the app has for it: added, taken away,
       // or made another.
       const std::string what = ask.action.value_or("change");
-      Reworld how{.gone = what == "delete", .name = ask.name, .gravity = ask.gravity};
+      Reworld how{.gone = what == "delete", .another = what == "duplicate", .name = ask.name, .gravity = ask.gravity};
       if (ask.seed) how.seed = uint32_t(*ask.seed);
       if (ask.size) how.extent = *ask.size;
       if (ask.depth) how.depth = *ask.depth;
@@ -688,7 +691,7 @@ void Agent::handle(const std::string& line, Answer answer) {
         // That needs no other ground.
         if (ask.gravity) engine_.arranger().pull(int(on), *ask.gravity), how.gravity.reset();
       }
-      if (!how.node || how.gone || how.name || how.seed || how.extent || how.depth || how.sea) engine_.reworld(how, what == "add" ? "Add world" : what == "delete" ? "Delete world" : "Change world");
+      if (!how.node || how.gone || how.another || how.name || how.seed || how.extent || how.depth || how.sea) engine_.reworld(how, what == "add" ? "Add world" : what == "delete" ? "Delete world" : what == "duplicate" ? "Duplicate world" : "Change world");
     } else if (cmd == "surround") {
       engine_.surround(ask.path.value_or(""));
     } else if (cmd == "new_scene") {

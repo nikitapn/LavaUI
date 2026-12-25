@@ -60,6 +60,8 @@ class Arranger {
   /// to it. False when it cannot be so.
   bool change(int node, const Item& to, const char* what);
   void pull(int world, float gravity);
+  /// The brush did that to a spring. `more`: of the same, with the last step.
+  void sprung(WorldId on, DVec3 at, std::optional<float> was, std::optional<float> is, bool more);
 
   /// Named, for a menu; empty when there is nothing.
   std::string undone() const { return undo_.empty() ? "" : undo_.back().what; }
@@ -81,7 +83,14 @@ class Arranger {
   void frame();
   void reset();
   /// The scene is another one now, made from what is in there.
-  void remade(std::shared_ptr<Shelf> before, const std::string& what) { undo_.push_back({{}, what, std::move(before)}); }
+  void remade(std::shared_ptr<Shelf> before, const std::string& what) { undo_.push_back({{}, what, std::move(before)}), redo_.clear(); }
+  /// Steps that are all that there was outlive the scene that they were made
+  /// in; what was done to things between them does not, as those have other ids
+  /// then.
+  struct Kept;
+  std::shared_ptr<Kept> kept() const;
+  void restore(const Kept& kept);
+  void forget() { undo_.clear(), redo_.clear(); }
   const View::Ghost* ghost() const { return ghost_.lines.empty() && ghost_.over.empty() ? nullptr : &ghost_; }
 
  private:
@@ -116,6 +125,14 @@ class Arranger {
       float was, is;
     };
     std::optional<Pull> pull{};
+    /// Or a spring, by where it is: how much comes out of it, or that it is
+    /// not there.
+    struct Spring {
+      WorldId on;
+      DVec3 at;
+      std::optional<float> was, is;
+    };
+    std::optional<Spring> spring{};
   };
   Frame frameOf(const Item& item) const;
   std::pair<Vec3, Vec3> boundsOf(const Item& item, int node = -1);

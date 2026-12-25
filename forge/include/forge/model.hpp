@@ -130,6 +130,8 @@ struct Program {
   std::string source{};
   /// What other programs know it by, if that is to change.
   std::optional<std::string> name{};
+  /// Only forgets what it has printed; all else here is of no account then.
+  bool wipe = false;
 };
 constexpr size_t kLongestProgram = 64 << 10;
 /// Touches a screen, at a point of it.

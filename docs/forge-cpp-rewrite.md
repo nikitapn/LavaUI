@@ -61,30 +61,34 @@ one place to another round what is there, and walls in rows, all of it or none.
 [Touchscreens](../forge/include/forge/screen.hpp)
 show what the world works out for them and do what their buttons say, alike for
 everybody; the app's builder changes them, and its laptop the programs
-([desk](../forge/engine/desk.hpp)). The laptop has no controller of its own, as
-it has in the Swift engine, nor can it clear what a program printed. The app's
+([desk](../forge/engine/desk.hpp)). The laptop has a controller of its own, which
+is nowhere and always has power; it is not saved, and not there on somebody
+else's server. The app's
 [build tool](../forge/engine/builder.hpp) works in all its modes, also for a
 guest and while the world stands still, with undo. A part that was taken away
 comes back under its old number, and with it what it was set to, its cables,
 its screen and its program with all it remembered; not the water of a tank.
 The [brush](../forge/engine/brush.hpp) digs, fills, paints, stamps models,
-pours water and sets springs, with undo of what it dug; only in a world of
+pours water and sets springs, with undo of all but the water; only in a world of
 one's own, so stamps and undo are not sent to guests.
-Boxes, crates, spheres, planes, lights, lava lamps, cameras, ships and models out of .glb files are
+Boxes, crates, spheres, planes, lights, lava lamps, cameras, ships and models out of .glb and .gltf files are
 [arranged](../forge/engine/arranger.hpp) by the handles, the scene's list and
 its properties, with undo. Their colours, metal, glass and glow are part of the
-world, so guests see them too; of a model they get the shape and not yet the
-pictures. Who moves a group moves what hangs on it: the world keeps all places
+world, so guests see them too. Of a model they get the shape, and the name, size
+and hash of its file: who has the same one in the project or its `Assets` sees
+the pictures on it. Who moves a group moves what hangs on it: the world keeps all places
 in its own space, and only knows what hangs on what. The Swift scripts of a
 project run too (`forge/engine/scripts.cpp`, the same libraries): they move and
 paint what is seen, and nothing of the world, so people bump into a thing where
-it was put and guests do not see it move. Not yet .gltf files. The wax of a lava lamp
+it was put and guests do not see it move. The wax of a lava lamp
 is moved by whoever looks at it: a server only says what lamp it is.
-Worlds are added, taken away and given other ground by
+Worlds are added, duplicated, taken away and given other ground by
 [putting the scene away](../forge/engine/engine.cpp), changing its file and
 opening that: a second or so, eight for the rivers example in a debug build.
-The folder it was put away in is what undo goes back to, and what was arranged
-before that can then not be undone. Gravity changes at once.
+The folder it was put away in is what undo goes back to: such steps can be undone
+one after the other, but not what was arranged between them. A duplicate has
+what was dug and the water, and nothing that stands on it. A world cannot be
+moved: the sky does that. Gravity changes at once.
 Ray tracing is switched by a second renderer, into which the world goes by a
 save, as its water is on the GPU by way of the first.
 [Saving](../forge/simulation/scene_save.cpp) writes the world back into the

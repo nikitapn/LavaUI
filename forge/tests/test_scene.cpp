@@ -223,6 +223,22 @@ TEST_F(Scene, WaterFeelsAnotherGravity) {
   EXPECT_GT(left[1], left[0] + 0.1);
 }
 
+/// Thin films stay for as long as they are told to, and dry up after that.
+TEST_F(Scene, WaterDriesOnlyWhereItMay) {
+  ASSERT_TRUE(open(R"({"version": 1, "nodes": [)" + kFlat + "]}")) << error;
+  run(6);
+  sim->ageWater(false);
+  sim->pour({0, 0, 0}, 1);
+  // Most of it would be gone by then.
+  run(300);
+  EXPECT_GT(sim->water().stored / sim->water().added, 0.99);
+  // Some more, as what has come to rest dries only when it is stirred.
+  sim->pour({0, 0, 0}, 1);
+  sim->ageWater(true);
+  run(900);
+  EXPECT_LT(sim->water().stored / sim->water().added, 0.3);
+}
+
 /// Put down, taken elsewhere, made larger, fixed and let loose, by name, and
 /// all of it in the scene that is saved.
 TEST_F(Scene, ThingsAreArranged) {

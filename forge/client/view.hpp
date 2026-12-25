@@ -201,11 +201,17 @@ class View {
     bool part = false;  ///< which has its model
   };
   struct Wire {
-    DVec3 from, to;
+    CableSpec is;
     WorldId on = 0;
+    /// Between poles there are as many as both have insulators, once both are
+    /// known to be there.
+    std::vector<std::pair<DVec3, DVec3>> lines{};
+    bool whole = false;
   };
   void clear();
   void meet(EntityId id);
+  void hang(Wire& wire) const;
+  void hang(const Wire& wire, DVec3 eye, float pixel, std::vector<LFInstance>& into) const;
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;
   const ModelLook* model(const Guise& guise);
@@ -301,7 +307,7 @@ class View {
   std::map<EntityId, std::vector<uint32_t>> merged_;
   std::map<EntityId, std::vector<Working>> working_;
   std::map<std::pair<uint32_t, uint32_t>, Rotor> rotors_;
-  uint32_t crate_ = 0, ball_ = 0, sheet_ = 0;
+  uint32_t crate_ = 0, ball_ = 0, sheet_ = 0, wire_ = 0;
 };
 
 }  // namespace forge

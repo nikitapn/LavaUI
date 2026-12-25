@@ -66,6 +66,10 @@ struct Material {
 };
 struct Image {
   std::optional<uint32_t> bufferView;
+  std::optional<std::string> uri;
+};
+struct Buffer {
+  std::optional<std::string> uri;
 };
 struct TextureOf {
   std::optional<uint32_t> source;
@@ -91,6 +95,7 @@ struct File {
   std::vector<Accessor> accessors;
   std::vector<View> bufferViews;
   std::vector<Image> images;
+  std::vector<Buffer> buffers;
   std::vector<TextureOf> textures;
   std::vector<Scene> scenes;
   std::optional<uint32_t> scene;
@@ -101,9 +106,57 @@ namespace {
 
 float srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1 / 2.4f) - 0.055f; }
 
+using Bytes = std::vector<char>;
+
+std::optional<Bytes> readFile(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return std::nullopt;
+  return Bytes(std::istreambuf_iterator<char>(in), {});
+}
+
+std::optional<Bytes> unpacked64(std::string_view text) {
+  Bytes out;
+  uint32_t bits = 0;
+  int count = 0;
+  for (const char c : text) {
+    if (c == '=') break;
+    const int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+    if (v < 0) return std::nullopt;
+    bits = bits << 6 | uint32_t(v), count += 6;
+    if (count >= 8) count -= 8, out.push_back(char(bits >> count & 255));
+  }
+  return out;
+}
+
+/// What a .gltf keeps in itself, or in a file by its side: never on a network
+/// or by a path from the root.
+std::optional<Bytes> named(const std::string& uri, const std::filesystem::path& folder) {
+  if (uri.starts_with("data:")) {
+    constexpr std::string_view kPacked = ";base64,";
+    const size_t at = uri.find(kPacked);
+    return at == std::string::npos ? std::nullopt : unpacked64(std::string_view(uri).substr(at + kPacked.size()));
+  }
+  std::string name;
+  for (size_t i = 0; i < uri.size(); ++i) {
+    unsigned code = 0;
+    if (uri[i] == '%' && i + 2 < uri.size() && std::sscanf(uri.substr(i + 1, 2).c_str(), "%2x", &code) == 1) name += char(code), i += 2;
+    else name += uri[i];
+  }
+  const std::filesystem::path file = name;
+  std::error_code none;
+  if (name.empty() || name.contains(':') || file.is_absolute() || !std::filesystem::is_regular_file(folder / file, none)) return std::nullopt;
+  return readFile(folder / file);
+}
+
 struct Reader {
   gltf::File file;
-  std::vector<char> bytes;
+  std::vector<Bytes> buffers;
+
+  const char* bytes(const gltf::View& v) const {
+    if (v.buffer >= buffers.size()) return nullptr;
+    const Bytes& b = buffers[v.buffer];
+    return v.byteOffset > b.size() || v.byteLength > b.size() - v.byteOffset ? nullptr : b.data() + v.byteOffset;
+  }
 
   /// `width` numbers for each, or nothing when it is not all there.
   template <class T, class F>
@@ -113,9 +166,10 @@ struct Reader {
     if (!a.bufferView || *a.bufferView >= file.bufferViews.size()) return false;
     const auto& v = file.bufferViews[*a.bufferView];
     const size_t one = sizeof(T) * width, stride = v.byteStride.value_or(uint32_t(one));
-    if (v.buffer != 0 || stride < one || v.byteOffset > bytes.size() || v.byteLength > bytes.size() - v.byteOffset) return false;
+    const char* from = bytes(v);
+    if (!from || stride < one) return false;
     if (a.count > (1u << 26) || a.byteOffset > v.byteLength || (a.count && a.byteOffset + stride * (a.count - 1) + one > v.byteLength)) return false;
-    const char* at = bytes.data() + v.byteOffset + a.byteOffset;
+    const char* at = from + a.byteOffset;
     for (uint64_t i = 0; i < a.count; ++i, at += stride) {
       std::array<T, 4> value{};
       std::memcpy(value.data(), at, one);
@@ -278,28 +332,47 @@ std::shared_ptr<Glb> read(const std::filesystem::path& path, std::string& error)
     if (at + 4 <= all.size()) std::memcpy(&w, all.data() + at, 4);
     return w;
   };
-  if (word(0) != 0x46546c67 || word(4) != 2 || word(16) != 0x4e4f534a) return fail("is no binary glTF 2.0");
-  const size_t json = word(12), rest = 20 + json;
-  if (rest > all.size()) return fail("ends too soon");
   Reader r;
-  if (rest + 8 <= all.size() && word(rest + 4) == 0x004e4942) {
+  // One file, or JSON with its buffers and pictures beside it.
+  const bool binary = word(0) == 0x46546c67;
+  if (binary && (word(4) != 2 || word(16) != 0x4e4f534a)) return fail("is no glTF 2.0");
+  const size_t begins = binary ? 20 : 0, json = binary ? word(12) : all.size(), rest = begins + json;
+  if (rest > all.size()) return fail("ends too soon");
+  Bytes inside;
+  if (binary && rest + 8 <= all.size() && word(rest + 4) == 0x004e4942) {
     const size_t n = word(rest);
     if (n > all.size() - rest - 8) return fail("ends too soon");
-    r.bytes.assign(all.begin() + ptrdiff_t(rest + 8), all.begin() + ptrdiff_t(rest + 8 + n));
+    inside.assign(all.begin() + ptrdiff_t(rest + 8), all.begin() + ptrdiff_t(rest + 8 + n));
   }
   constexpr glz::opts kLoose{.error_on_unknown_keys = false};
-  if (glz::read<kLoose>(r.file, std::string(all.data() + 20, json))) return fail("makes no sense");
+  if (glz::read<kLoose>(r.file, std::string(all.data() + begins, json))) return fail(binary ? "makes no sense" : "is no glTF 2.0");
+  if (r.file.buffers.empty() && binary) r.file.buffers.emplace_back();
+  for (size_t i = 0; i < r.file.buffers.size(); ++i) {
+    if (const auto& uri = r.file.buffers[i].uri) {
+      auto from = named(*uri, path.parent_path());
+      if (!from) return fail("the file with its shapes is not there: " + uri->substr(0, 80));
+      r.buffers.push_back(std::move(*from));
+    } else {
+      r.buffers.push_back(i ? Bytes{} : std::move(inside));
+    }
+  }
 
   auto out = std::make_shared<Glb>();
   for (const auto& image : r.file.images) {
     auto& to = out->images.emplace_back();
+    if (image.uri) {
+      if (const auto from = named(*image.uri, path.parent_path())) to.assign(from->begin(), from->end());
+      else out->skipped.push_back("the picture " + image.uri->substr(0, 80) + ", which is not there");
+      continue;
+    }
     if (!image.bufferView || *image.bufferView >= r.file.bufferViews.size()) {
       out->skipped.push_back("a picture that is not in the file");
       continue;
     }
     const auto& v = r.file.bufferViews[*image.bufferView];
-    if (v.buffer != 0 || v.byteOffset > r.bytes.size() || v.byteLength > r.bytes.size() - v.byteOffset) return fail("a picture is not all there");
-    to.assign(r.bytes.begin() + ptrdiff_t(v.byteOffset), r.bytes.begin() + ptrdiff_t(v.byteOffset + v.byteLength));
+    const char* from = r.bytes(v);
+    if (!from) return fail("a picture is not all there");
+    to.assign(from, from + v.byteLength);
   }
   std::vector<uint32_t> tops;
   if (!r.file.scenes.empty()) {

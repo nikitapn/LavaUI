@@ -1,5 +1,5 @@
 #pragma once
-// Models out of binary glTF 2.0 files: meshes as they are in there, what they
+// Models out of glTF 2.0 files, .glb or .gltf: meshes as they are in there, what they
 // are made of, and where the file has them.
 #include <array>
 #include <cstdint>

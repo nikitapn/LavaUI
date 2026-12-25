@@ -129,6 +129,11 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     if (missing.insert(what).second) notice(std::string(what) + " cannot be done in the C++ engine yet.");
   }
 
+  void never(const char* why) {
+    if (missing.insert(why).second) notice(why);
+    sceneChanged();  // it shows what it asked for
+  }
+
   // MARK: To the app
 
   void attach(uint32_t target, uint32_t generation, const std::vector<LFBufferInfo>& buffers) override {
@@ -234,7 +239,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     s.selected = s.selectedSpring = -1, s.previewCamera = engine.previewed();
     s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
-    s.studioLight = engine.studio(), s.rayTracing = engine.view() ? engine.rayTracing() : rayTracing, s.waterAging = true, s.gizmoMode = uint8_t(engine.arranger().handles());
+    s.studioLight = engine.studio(), s.rayTracing = engine.view() ? engine.rayTracing() : rayTracing, s.waterAging = engine.ages(), s.gizmoMode = uint8_t(engine.arranger().handles());
     s.paused = engine.paused(), s.walking = engine.walking();
     if (engine.shown()) {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
@@ -369,7 +374,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   // Sent all the time, and nothing to say about.
   void Pick(float, float) override {}
   void SetStudioLight(nprpc::flat::Boolean on) override { engine.setStudio(yes(on)); }
-  void SetWaterAging(nprpc::flat::Boolean) override {}
+  void SetWaterAging(nprpc::flat::Boolean on) override { engine.ageWater(yes(on)), sceneChanged(); }
   void AuditionClip(int32_t node, nprpc::flat::Span<char> clip, float time, uint8_t mode) override {
     engine.show(node, LavaLamp::Show(mode > 3 ? 0 : mode), str(clip), time);
   }
@@ -379,7 +384,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   /// By place, turn and sides; a ship keeps its size.
   void SetTransform(int32_t node, idl::flat::ForgeTransform_Direct t) override {
     auto is = engine.arranger().item(node);
-    if (!is) return unable("Moving a world");
+    if (!is) return never("A world stays where it is: the sky moves it, and all else is in its place.");
     is->pose = {{t.px(), t.py(), t.pz()}, normalized(Quat{t.rx(), t.ry(), t.rz(), t.rw()})};
     if (is->is != Item::Is::Ship && is->is != Item::Is::Light && is->is != Item::Is::Camera) is->sides = {std::abs(t.sx()), std::abs(t.sy()), std::abs(t.sz())};
     engine.arranger().change(node, *is, "Change");
@@ -410,7 +415,15 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     }
   }
   void DeleteNode(int32_t node) override { engine.arranger().item(node) ? engine.arranger().remove(node) : change(node, {.gone = true}, "Delete"); }
-  int32_t DuplicateNode(int32_t node) override { return engine.arranger().item(node) ? engine.arranger().duplicate(node) : (unable("Another of a world"), -1); }
+  int32_t DuplicateNode(int32_t node) override {
+    if (engine.arranger().item(node)) return engine.arranger().duplicate(node);
+    const Shown* shown = engine.shown();
+    if (!shown || node < 0 || size_t(node) >= shown->worlds()) return -1;
+    if (!(shown->settings(WorldId(node)).planetRadius > 0)) return never("Only planets and moons can be there twice."), -1;
+    // It comes when the scene is open again, and is chosen then.
+    change(node, {.another = true}, "Duplicate");
+    return -1;
+  }
   void RenameNode(int32_t node, nprpc::flat::Span<char> name) override {
     if (auto is = engine.arranger().item(node)) is->name = str(name), engine.arranger().change(node, *is, "Rename");
     else change(node, {.name = str(name)}, "Rename");
@@ -474,7 +487,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void SetMaterial(int32_t node, idl::flat::ForgeMaterial_Direct m) override {
     auto is = engine.arranger().item(node);
-    if (!is) return unable("Colouring a world");
+    if (!is) return never("The ground has the colours of what it is made of.");
     Surface& s = is->surface;
     s.color = {m.r(), m.g(), m.b()}, s.opacity = std::clamp(m.a(), 0.0f, 1.0f), s.emissive = std::clamp(m.emissive(), 0.0f, 1.0f);
     s.metallic = std::clamp(m.metallic(), 0.0f, 1.0f), s.roughness = std::clamp(m.roughness(), 0.04f, 1.0f);
@@ -498,7 +511,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void SetScript(int32_t node, nprpc::flat::Span<char> name, nprpc::flat::Span<char> parameters) override {
     auto is = engine.arranger().item(node);
-    if (!is) return unable("A script on a world");
+    if (!is) return never("Scripts move things, and not worlds.");
     is->script = {str(name), str(name).empty() ? "" : str(parameters)};
     engine.arranger().change(node, *is, "Script of");
   }
@@ -520,16 +533,16 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   /// By what the eye sees, which is the only way there is here.
   void SetVoxelLod(int32_t node, int32_t level, nprpc::flat::Boolean, nprpc::flat::Boolean byEye, float pixels) override {
-    if (level >= 0 || !yes(byEye)) return unable("Detail that is not by what the eye sees");
+    if (level >= 0 || !yes(byEye)) return never("The ground is always as fine as the eye can see.");
     if (engine.view() && engine.shown() && node >= 0 && size_t(node) < engine.shown()->worlds() && std::isfinite(pixels)) engine.view()->coarse(WorldId(node), pixels);
   }
   /// Contours are what the CPU finds on its way, and here the GPU makes the
   /// ground.
   void SetVoxelDebug(int32_t node, nprpc::flat::Boolean bricks, nprpc::flat::Boolean octree, nprpc::flat::Boolean contours, nprpc::flat::Boolean water) override {
-    if (yes(contours)) unable("Contours");
+    if (yes(contours)) never("There are no contours to show: the GPU makes the ground.");
     if (engine.view() && node >= 0) engine.view()->mark(WorldId(node), {yes(bricks), yes(octree), yes(water)});
   }
-  void SetVoxelMesher(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean) override { unable("Another mesher"); }
+  void SetVoxelMesher(int32_t, nprpc::flat::Boolean, nprpc::flat::Boolean) override { never("There is one mesher in this engine, on the GPU."); }
   void SetVoxelSeaLevel(int32_t node, nprpc::flat::Boolean enabled, float level) override {
     if (!std::isfinite(level)) return;
     change(node, {.sea = yes(enabled) ? std::optional(double(std::clamp(level, -32768.0f, 32768.0f))) : std::nullopt}, "Sea of");

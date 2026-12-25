@@ -545,7 +545,12 @@ std::string reworld(const std::filesystem::path& file, const Reworld& how, int32
         if (whole(under(b, "node")) == *how.node) drop(b, "node");
   } else {
     Json* is = nullptr;
-    if (how.node) {
+    const auto source = [&]() -> const Json* {
+      const auto it = std::ranges::find_if(nodes, [&](const Json& n) { return whole(under(n, "id")) == *how.node && isWorld(n); });
+      return it == nodes.end() ? nullptr : &*it;
+    };
+    if (how.another && !source()) return "the scene has no such world";
+    if (how.node && !how.another) {
       const auto it = std::ranges::find_if(nodes, [&](const Json& n) { return whole(under(n, "id")) == *how.node && isWorld(n); });
       if (it == nodes.end()) return "the scene has no such world";
       is = &*it;
@@ -559,18 +564,37 @@ std::string reworld(const std::filesystem::path& file, const Reworld& how, int32
         if (const auto p = numbers(under(n, "position")); isWorld(n) && p.size() == 3) along = std::max(along, p[0]);
       }
       Json n;
-      const std::string base = how.name.value_or("World");
+      if (how.another) n = *source();
+      std::string base = how.another ? text(under(n, "name")) : how.name.value_or("World");
+      // The third of them is no "Moon 2 2".
+      if (const size_t cut = base.find_last_not_of("0123456789"); how.another && cut != std::string::npos && cut + 1 < base.size() && base[cut] == ' ') base.resize(cut);
       std::string name = base;
       for (int i = 2; taken.contains(name); ++i) name = base + " " + std::to_string(i);
       n["id"] = last + 1, n["parent"] = int64_t(-1), n["name"] = name;
       n["position"] = list(std::max(0.0, along + 60000), 0.0, 0.0), n["rotation"] = list(Quat{}), n["scale"] = list(1.0, 1.0, 1.0);
+      if (how.another) {
+        // Files of its own: each of them goes on by itself, and a save may take
+        // away what one no longer needs.
+        Json& v = under(n, "voxel") ? n["voxel"] : n["terrain"];
+        for (const char* key : {"file", "waterFile"}) {
+          const std::string from = text(under(v, key));
+          if (from.empty()) continue;
+          const std::filesystem::path at = from;
+          const std::string to = (at.parent_path() / (at.stem().string() + "-" + std::to_string(last + 1) + at.extension().string())).string();
+          std::error_code failed;
+          std::filesystem::copy_file(file.parent_path() / from, file.parent_path() / to, failed);
+          if (failed) return "what was dug there could not be copied: " + failed.message();
+          v[key] = to;
+        }
+      } else {
       n["color"] = list(1.0, 1.0, 1.0, 1.0), n["roughness"] = number(0.88f);
       n["voxel"]["seed"] = kPlanet, n["voxel"]["extent"] = 16384.0, n["voxel"]["brickDepth"] = int64_t(13);
+      }
       nodes.push_back(std::move(n));
       is = &nodes.back();
     }
     node = int32_t(whole(under(*is, "id")));
-    if (how.name) (*is)["name"] = how.node ? *how.name : text(under(*is, "name"));
+    if (how.name) (*is)["name"] = how.node && !how.another ? *how.name : text(under(*is, "name"));
     Json& v = under(*is, "voxel") ? (*is)["voxel"] : (*is)["terrain"];
     const int64_t seed = whole(under(v, "seed"), 0);
     const double extent = under(v, "extent") ? v["extent"].as<double>() : 32;

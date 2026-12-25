@@ -276,6 +276,9 @@ struct Simulation::World {
     std::filesystem::path saved;
     std::vector<std::filesystem::path> files;
   } authored;
+  /// A controller that is nowhere, for whoever has the world to try things
+  /// with. Not in a save.
+  std::unique_ptr<Controller> laptop;
   /// Of the last save, which the next one's files are not called.
   uint64_t serial = 0;
 

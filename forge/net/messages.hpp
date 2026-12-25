@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 11;
+constexpr uint32_t kVersion = 12;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -84,6 +84,10 @@ struct Added {
     PartRef part{};
     std::optional<ScreenState> screen{};
     std::optional<Guise> guise{};
+    /// The file that its shape is out of, for the pictures on it, and which of
+    /// its meshes: who has the same one draws that.
+    std::optional<Content> model{};
+    uint32_t mesh = 0;
   };
   std::vector<One> things;
 };
@@ -176,7 +180,7 @@ void io(A& a, Welcome& m) { io(a, m.tick), io(a, m.sky), io(a, m.worlds), io(a, 
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
 template <class A>
-void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship), io(a, m.part), io(a, m.screen), io(a, m.guise); }
+void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine), io(a, m.ship), io(a, m.part), io(a, m.screen), io(a, m.guise), io(a, m.model), io(a, m.mesh); }
 template <class A>
 void io(A& a, Added& m) { io(a, m.tick), io(a, m.things); }
 template <class A>

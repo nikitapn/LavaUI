@@ -224,6 +224,11 @@ void Host::enter(Observer& o) {
 
 Added::One Host::described(EntityId id) const {
   Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), looseOf(id), playerOf(id), world_.machine(id), world_.ship(id), world_.partOf(id), world_.screen(id), world_.guise(id)};
+  if (one.guise && one.guise->form == Guise::Form::Model) {
+    const auto [it, fresh] = models_.try_emplace(one.guise->model);
+    if (fresh) it->second = contentOf(it->first);
+    one.model = it->second, one.mesh = one.guise->mesh;
+  }
   return one;
 }
 

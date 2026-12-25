@@ -71,7 +71,7 @@ void Brush::stroke(DVec3 at) {
     for (size_t i = 0; i < all.size(); ++i)
       if (const double far = length(all[i].is.at - at); far <= shown(all[i].is) && (nearest < 0 || far < least)) nearest = int(i), least = far;
     if (nearest >= 0) return choose(nearest);
-    chosen_ = world->addSpring(at, flow_, on);
+    if ((chosen_ = world->addSpring(at, flow_, on))) engine_.arranger().sprung(on, at, std::nullopt, flow_, false);
     return engine_.changed();
   }
   if (tool_.shape == Cut::Shape::Stamp && !stamp_) return engine_.say("There is no model to stamp with yet.");
@@ -158,12 +158,18 @@ void Brush::choose(int spring) {
 
 void Brush::setFlow(float flow) {
   flow_ = std::isfinite(flow) ? std::clamp(flow, 0.1f, 200.0f) : 2;
-  if (engine_.world() && chosen_ && engine_.world()->setSpring(chosen_, flow_)) engine_.changed();
+  const auto all = springs();
+  const auto it = std::ranges::find(all, chosen_, &Spring::id);
+  if (!engine_.world() || it == all.end() || it->is.flow == flow_ || !engine_.world()->setSpring(chosen_, flow_)) return;
+  engine_.arranger().sprung(engine_.camera().on, it->is.at, it->is.flow, flow_, true);
+  engine_.changed();
 }
 
 void Brush::remove(int spring) {
   const auto all = springs();
-  if (engine_.world() && spring >= 0 && size_t(spring) < all.size()) engine_.world()->remove(all[size_t(spring)].id), engine_.changed();
+  if (!engine_.world() || spring < 0 || size_t(spring) >= all.size()) return;
+  const Spring& gone = all[size_t(spring)];
+  if (engine_.world()->remove(gone.id)) engine_.arranger().sprung(engine_.camera().on, gone.is.at, gone.is.flow, std::nullopt, false), engine_.changed();
 }
 
 void Brush::focus(int spring) {

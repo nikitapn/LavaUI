@@ -252,6 +252,7 @@ void Engine::adopt(Opened opened) {
   if (!opened.world) return done(opened.error.empty() ? "it could not be opened" : opened.error);
   close();
   world_ = std::move(opened.world);
+  if (!ages_) world_->ageWater(false);
   name_ = opened.name, path_ = opened.path, skipped_ = opened.skipped;
   camera_.on = 0;
   if (opened.camera) camera_ = *opened.camera;
@@ -312,9 +313,10 @@ std::shared_ptr<Shelf> Engine::putAway() {
 void Engine::takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then) {
   const std::filesystem::path path = path_;
   const std::string name = name_;
-  openScene(shelf->folder / "scene.json", [this, shelf, path, name, then = std::move(then)](const std::string& error) {
+  openScene(shelf->folder / "scene.json", [this, shelf, path, name, kept = arranger_.kept(), then = std::move(then)](const std::string& error) {
     if (!error.empty()) return say("It is as it was: " + error);
     path_ = path, name_ = name, shelf_ = shelf;
+    arranger_.restore(*kept);
     then();
     changed();
   });
@@ -327,16 +329,16 @@ void Engine::reworld(const Reworld& how, const std::string& what) {
     if (!shelf_) throw std::runtime_error("Only the worlds of a scene can be changed.");
   }
   // What came before to another is done first.
-  if (toCome_ && (toCome_->node != how.node || how.gone || toCome_->gone || !how.node)) throw std::runtime_error("Another world is being changed.");
-  if (opening() && !how.node) throw std::runtime_error("Another world is being opened.");
-  if (!toCome_) toCome_ = Reworld{.node = how.node, .gone = how.gone};
+  if (toCome_ && (toCome_->node != how.node || how.gone || toCome_->gone || how.another || toCome_->another || !how.node)) throw std::runtime_error("Another world is being changed.");
+  if (opening() && (!how.node || how.another)) throw std::runtime_error("Another world is being opened.");
+  if (!toCome_) toCome_ = Reworld{.node = how.node, .gone = how.gone, .another = how.another};
   const auto over = [](auto& to, const auto& from) {
     if (from) to = from;
   };
   Reworld& to = *toCome_;
   over(to.name, how.name), over(to.seed, how.seed), over(to.extent, how.extent), over(to.depth, how.depth), over(to.gravity, how.gravity), over(to.sea, how.sea);
   toComeIs_ = what;
-  toComeIn_ = how.node && !how.gone ? 0.35 : 0;
+  toComeIn_ = how.node && !how.gone && !how.another ? 0.35 : 0;
 }
 
 /// What was asked for, once no more of it comes.
@@ -348,7 +350,7 @@ void Engine::change() {
   try {
     before = putAway();
     // Another one is no use without a way there.
-    if (!how.node && !own().sky() && own().settings().planetRadius > 0) harmed = true, setSky(true, {});
+    if ((!how.node || how.another) && !own().sky() && own().settings().planetRadius > 0) harmed = true, setSky(true, {});
     // Things of no parent are on a world by where they are.
     if (how.gone)
       for (const EntityId id : world_->everything())
@@ -365,7 +367,7 @@ void Engine::remake(std::shared_ptr<Shelf> before, std::shared_ptr<Shelf> after,
   int32_t node = -1;
   if (const std::string wrong = forge::reworld(after->folder / "scene.json", how, node); !wrong.empty()) throw std::runtime_error("It is as it was: " + wrong);
   // A moon that is added is chosen, and one stays where one is.
-  const bool look = !how.gone && (how.seed || how.extent) && (how.node || !world_->groundSpec());
+  const bool look = how.another || (!how.gone && (how.seed || how.extent) && (how.node || !world_->groundSpec()));
   takeOut(after, [this, before, node, what, look] {
     arranger_.remade(before, what);
     for (size_t i = 0; i < world_->worlds(); ++i)
@@ -398,7 +400,7 @@ void Engine::newScene() {
   std::ofstream(shelf->folder / "scene.json") << R"({"version": 1, "camera": {"target": [0, 0.5, 0], "yaw": 0.6, "pitch": 0.35, "distance": 9}, "nodes": [
     {"id": 1, "parent": -1, "name": "Ground", "position": [0, -0.1, 0], "rotation": [0, 0, 0, 1], "scale": [12, 0.2, 12],
      "color": [0.32, 0.34, 0.38, 1], "checker": 12, "mesh": {"primitive": {"_0": "cube"}}}]})";
-  takeOut(shelf, [this] { path_.clear(), name_ = "New scene"; });
+  takeOut(shelf, [this] { path_.clear(), name_ = "New scene", arranger_.forget(); });
 }
 
 // MARK: Others' worlds
@@ -1070,10 +1072,17 @@ void Engine::moveCursor(float dx, float dy) {
   touch_.x = std::clamp(touch_.x + dx * speed, 0.0f, ScreenLayout::kWidth - 1), touch_.y = std::clamp(touch_.y + dy * speed, 0.0f, ScreenLayout::kHeight - 1);
 }
 
-void Engine::program(PartRef part, bool run, std::string source) {
-  Program how{shown() ? shown()->part(part) : EntityId{}, run, std::move(source)};
+void Engine::program(PartRef part, bool run, std::string source, bool wipe) {
+  Program how{.machine = shown() ? shown()->part(part) : EntityId{}, .run = run, .source = std::move(source), .wipe = wipe};
   if (me_) return ask(me_, std::move(how));
   if (own().program(how) != Outcome::Done) throw std::runtime_error("There is no such controller, or no program in it.");
+}
+
+void Engine::laptop(Program how) { own().laptop(how); }
+
+void Engine::ageWater(bool ages) {
+  ages_ = ages;
+  if (world_) world_->ageWater(ages);
 }
 
 void Engine::design(PartRef part, std::optional<ScreenLayout> layout) {

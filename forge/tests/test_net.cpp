@@ -37,9 +37,9 @@ struct Client {
   std::vector<Result> answers;
   std::vector<Cut> cuts;
 
-  explicit Client(Host& host, Wire::Weather weather = {}, uint32_t seed = 1, Bytes key = {}) : wire(weather, seed) {
+  explicit Client(Host& host, Wire::Weather weather = {}, uint32_t seed = 1, Bytes key = {}, std::filesystem::path own = {}) : wire(weather, seed) {
     host.welcome(wire.end(0));
-    world = std::make_unique<Remote>(wire.end(1), "somebody", std::vector{kExamples / "ForgeWater", files().path, std::filesystem::path(FORGE_PARTS).parent_path()}, nullptr, std::move(key));
+    world = std::make_unique<Remote>(wire.end(1), "somebody", std::vector{kExamples / "ForgeWater", files().path, std::filesystem::path(FORGE_PARTS).parent_path(), own}, nullptr, std::move(key));
     world->lateWater = LateWater::Wait;
   }
   void step() {
@@ -541,6 +541,22 @@ TEST_F(Net, ThingsLookTheSame) {
   ASSERT_TRUE(c.world->thing(camera));
   EXPECT_EQ(std::get<CameraSpec>(*c.world->thing(camera)).lens, lens);
   EXPECT_EQ(c.world->guise(model)->model, "") << "where the server has it is nobody's business";
+  // Who has the same file by that name draws it as it is; one by the same name
+  // that is another file is no use.
+  const auto folder = files().path / "project";
+  std::filesystem::create_directories(folder / "Assets");
+  std::filesystem::copy_file(lamp.model, folder / "Assets/lamp.glb");
+  Client same(*host, {}, 7, {}, folder);
+  const auto other = files().path / "other";
+  std::filesystem::create_directories(other);
+  std::string bytes(std::filesystem::file_size(lamp.model), 'x');
+  std::ofstream(other / "lamp.glb", std::ios::binary) << bytes;
+  Client wrong(*host, {}, 8, {}, other);
+  for (int i = 0; i < 300 && !(same.world->guise(model) && wrong.world->guise(model)); ++i) run(1), same.step(), wrong.step();
+  ASSERT_TRUE(same.world->guise(model) && wrong.world->guise(model));
+  EXPECT_EQ(same.world->guise(model)->model, (folder / "Assets/lamp.glb").string());
+  EXPECT_EQ(same.world->guise(model)->mesh, sim.guise(model)->mesh);
+  EXPECT_EQ(wrong.world->guise(model)->model, "");
   EXPECT_EQ(std::get<MeshSpec>(*c.world->thing(model)).indices, std::get<MeshSpec>(*sim.thing(model)).indices);
   const EntityId late = put(Item::Is::Crate, {0, 1, 4}, 0);
   run(60);

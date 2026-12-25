@@ -257,7 +257,7 @@ bool Arranger::make(const std::vector<One>& all) {
 }
 
 void Arranger::record(Step step) {
-  if (!step.pull && std::ranges::all_of(step.of, [](const One& o) { return o.was == o.is; })) return;
+  if (!step.pull && !step.spring && std::ranges::all_of(step.of, [](const One& o) { return o.was == o.is; })) return;
   if (undo_.size() >= kMostSteps) undo_.erase(undo_.begin());
   undo_.push_back(std::move(step)), redo_.clear();
 }
@@ -295,6 +295,14 @@ void Arranger::pull(int world, float gravity) {
   else record({{}, "Gravity of " + in->settings(WorldId(world)).name, {}, Step::Pull{world, was, gravity}});
   open_ = true;
   engine_.changed();
+}
+
+void Arranger::sprung(WorldId on, DVec3 at, std::optional<float> was, std::optional<float> is, bool more) {
+  Step* last = more && open_ && !undo_.empty() && undo_.back().spring && undo_.back().spring->at == at && undo_.back().spring->on == on ? &undo_.back() : nullptr;
+  if (last) last->spring->is = is, redo_.clear();
+  else record({{}, !was ? "Spring" : is ? "Flow of Spring" : "Delete Spring", {}, {}, Step::Spring{on, at, was, is}});
+  // How much of it is set at once with it, and is a step of its own later.
+  open_ = more;
 }
 
 int Arranger::add(Item::Is what, int on) {
@@ -433,13 +441,32 @@ void Arranger::remove(int node) {
   engine_.changed();
 }
 
+struct Arranger::Kept {
+  std::vector<Step> undo, redo;
+};
+std::shared_ptr<Arranger::Kept> Arranger::kept() const {
+  // Each has the files of its worlds.
+  constexpr size_t kMostScenes = 10;
+  auto out = std::make_shared<Kept>();
+  for (const auto& [from, to] : {std::pair{&undo_, &out->undo}, {&redo_, &out->redo}}) {
+    for (const Step& s : *from)
+      if (s.scene) to->push_back(s);
+    if (to->size() > kMostScenes) to->erase(to->begin(), to->end() - kMostScenes);
+  }
+  return out;
+}
+void Arranger::restore(const Kept& kept) { undo_ = kept.undo, redo_ = kept.redo; }
+
 void Arranger::goBack(std::vector<Step>& from, std::vector<Step>& to) {
   if (from.empty()) return;
   if (from.back().scene) {
     // Things have other ids in there, so what was done to them before is lost.
     try {
       const Step step = from.back();
-      engine_.takeOut(step.scene, [&to, now = engine_.putAway(), what = step.what] { to.push_back({{}, what, now}); });
+      engine_.takeOut(step.scene, [&from, &to, now = engine_.putAway(), what = step.what] {
+        if (!from.empty()) from.pop_back();
+        to.push_back({{}, what, now});
+      });
     } catch (const std::exception& e) {
       engine_.say(e.what());
     }
@@ -450,6 +477,19 @@ void Arranger::goBack(std::vector<Step>& from, std::vector<Step>& to) {
   if (step.pull) {
     if (engine_.world()) engine_.world()->setGravity(step.pull->was, WorldId(step.pull->world));
     std::swap(step.pull->was, step.pull->is);
+    to.push_back(std::move(step));
+    return engine_.changed();
+  }
+  if (auto& s = step.spring) {
+    std::swap(s->was, s->is);
+    if (Simulation* world = engine_.world()) {
+      EntityId known;
+      for (const EntityId id : world->everything())
+        if (const auto is = world->on(id) == s->on ? world->thing(id) : std::nullopt; is && std::holds_alternative<SpringSpec>(*is) && std::get<SpringSpec>(*is).at == s->at) known = id;
+      if (!s->is) world->remove(known);
+      else if (known) world->setSpring(known, *s->is);
+      else world->addSpring(s->at, *s->is, s->on);
+    }
     to.push_back(std::move(step));
     return engine_.changed();
   }

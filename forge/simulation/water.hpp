@@ -110,6 +110,9 @@ class Water {
   std::span<const Ground::Box> awake() const { return awake_; }
   WaterReport report() const;
   const std::vector<WaterBody>& bodies() const { return bodies_; }
+  /// Whether thin films dry up, after `filmSeconds`. What has come to
+  /// rest does so only once it is stirred.
+  void age(bool ages);
   /// From its next step on, which comes even at rest.
   void markTiles(bool shown);
   std::span<const Line> marks() const { return marks_; }

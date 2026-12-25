@@ -186,7 +186,11 @@ class Engine {
   uint8_t aimedAt() const { return aimedAt_; }
   const ScreenView::Touch& touch() const { return touch_; }
   /// Has a controller run what is given, or what it has, or stop.
-  void program(PartRef controller, bool run, std::string source);
+  void program(PartRef controller, bool run, std::string source, bool wipe = false);
+  /// The laptop's own, which is only there in a world that runs here.
+  void laptop(Program how);
+  void ageWater(bool ages);
+  bool ages() const { return ages_; }
   /// What a touchscreen shows from now on: by who walks, or else by who has
   /// the world.
   void design(PartRef screen, std::optional<ScreenLayout> layout);
@@ -299,6 +303,7 @@ class Engine {
   std::vector<uint64_t> modifiers_;
   bool rayTracing_ = false;
   bool studio_ = true;
+  bool ages_ = true;
   /// What the app has in its list is out of date, and when it was told last.
   bool listStale_ = false;
   double sinceList_ = 0;

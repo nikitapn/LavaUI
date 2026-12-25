@@ -102,7 +102,7 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
     return nullptr;
   }
   lf_renderer_add_mesh_levels(renderer, view->crate_, crate.vertices.data(), uint32_t(crate.vertices.size()), crate.indices.data(), uint32_t(crate.indices.size()));
-  for (const auto& [to, m] : {std::pair{&view->ball_, ballMesh()}, {&view->sheet_, sheetMesh()}}) {
+  for (const auto& [to, m] : {std::pair{&view->ball_, ballMesh()}, {&view->sheet_, sheetMesh()}, {&view->wire_, wireMesh()}}) {
     *to = lf_renderer_create_mesh(renderer, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
     if (!*to) {
       error = why;
@@ -534,7 +534,61 @@ void View::meet(EntityId id) {
     const MachineState now = world_->machine(id).value_or(MachineState{});
     lamps_[id] = {lamp->at, on, now.level, now.on, lamp->watts >= 100, part};
   } else if (const auto* cable = std::get_if<CableSpec>(&*thing)) {
-    wires_[id] = {cable->from, cable->to, on};
+    hang(wires_[id] = {*cable, on});
+  }
+}
+
+/// From insulator to insulator, and not across when the poles look different
+/// ways. One wire while either is not here.
+void View::hang(Wire& wire) const {
+  wire.lines = {{wire.is.from, wire.is.to}};
+  const auto ends = [&](EntityId machine, int side) {
+    std::vector<DVec3> out;
+    const PartRef ref = world_->partOf(machine);
+    if (!ref.construct || !world_->parts()) return out;
+    for (const PiecesSpec& all : world_->built(side ? wire.is.to : wire.is.from, side ? wire.is.to : wire.is.from, 20, wire.on)) {
+      if (all.construct != ref.construct) continue;
+      const auto piece = std::ranges::find(all.pieces, ref.part, &Piece::part);
+      const PartDef* def = piece == all.pieces.end() ? nullptr : world_->parts()->find(piece->kind);
+      const size_t of = size_t(side ? wire.is.bSide : wire.is.aSide);
+      if (def && of < def->terminals.size())
+        for (const Vec3& p : def->terminals[of]) out.push_back(all.grid.point(*piece, *def, p));
+    }
+    return out;
+  };
+  const auto a = ends(wire.is.a, 0);
+  auto b = ends(wire.is.b, 1);
+  wire.whole = !a.empty() && !b.empty();
+  if (a.size() != b.size() || a.size() < 2) return;
+  if (length(a.front() - b.front()) + length(a.back() - b.back()) > length(a.front() - b.back()) + length(a.back() - b.front())) std::ranges::reverse(b);
+  wire.lines.clear();
+  for (size_t i = 0; i < a.size(); ++i) wire.lines.push_back({a[i], b[i]});
+}
+
+/// 44 mm thick, or as much as can still be drawn from far away. A parabola,
+/// which one this taut is: it hangs through by 3% of its length.
+void View::hang(const Wire& wire, DVec3 eye, float pixel, std::vector<LFInstance>& into) const {
+  const Vec3 top = up(wire.is.from, wire.on);
+  for (const auto& [from, to] : wire.lines) {
+    const Vec3 a(from - eye), way(to - from);
+    const float span = length(way);
+    const int pieces = std::clamp(int(span), 4, 24);
+    const auto at = [&](int i) {
+      const float t = float(i) / float(pieces);
+      return a + way * t - top * (4 * 0.03f * span * t * (1 - t));
+    };
+    for (int i = 0; i < pieces; ++i) {
+      const Vec3 p = at(i), along = at(i + 1) - p;
+      if (!(length(along) > 0)) continue;
+      const Vec3 dir = normalized(along), side = normalized(cross(dir, std::abs(dir.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0})), other = cross(side, dir);
+      const float thick = std::max(0.022f, length(p + along * 0.5f) * pixel * 0.35f);
+      const Vec3 x = side * thick, z = other * thick;
+      LFInstance& one = into.emplace_back();
+      const Mat4 model{x.x, x.y, x.z, 0, along.x, along.y, along.z, 0, z.x, z.y, z.z, 0, p.x, p.y, p.z, 1};
+      std::ranges::copy(model, one.model);
+      one.color[0] = one.color[1] = 0.06f, one.color[2] = 0.07f, one.color[3] = 1;
+      one.mesh = wire_, one.metallic = 0.1f, one.roughness = 0.6f;
+    }
   }
 }
 
@@ -564,6 +618,9 @@ void View::apply(const Changes& changes) {
   for (const EntityId id : changes.removed) forget(id);
   for (const EntityId id : changes.added)
     if (!loose_.contains(id) && !people_.contains(id) && !panes_.contains(id) && !waxes_.contains(id) && std::ranges::none_of(sides_, [id](const Side& s) { return s.standing.contains(id); })) meet(id);
+  if (!changes.added.empty())
+    for (auto& [id, wire] : wires_)
+      if (!wire.whole) hang(wire);
   for (WaxLook& wax : gone_) drop(wax);
   gone_.clear();
   const auto move = [this](auto& known, const auto& states) {
@@ -1084,15 +1141,8 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     l.range = 16, l.radius = 0.15f, l.intensity = 14 * std::clamp(lamp->level, 0.0f, 1.0f);
     l.color[0] = 1, l.color[1] = 0.82f, l.color[2] = 0.56f;
   }
-  for (const auto& [id, wire] : wires_) {
-    if (wire.on != on) continue;
-    // It hangs through by a fiftieth of its length.
-    const Vec3 a(wire.from - eye), b(wire.to - eye), down = up(wire.from, on) * -(length(b - a) * 0.02f);
-    const auto at = [&](float t) { return a + (b - a) * t + down * (4 * t * (1 - t)); };
-    constexpr int kPieces = 16;
-    for (int i = 0; i < kPieces; ++i)
-      for (const Vec3 p : {at(float(i) / kPieces), at(float(i + 1) / kPieces)}) lines.push_back({{p.x, p.y, p.z}, {0.05f, 0.05f, 0.06f, 1}});
-  }
+  for (const auto& [id, wire] : wires_)
+    if (wire.on == on) hang(wire, eye, pixel, instances);
 
   if (here && here->ground) here->ground->marks(eye, lines);
   if (world_)

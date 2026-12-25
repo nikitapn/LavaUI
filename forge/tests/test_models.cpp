@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 
 #include "forge/client/part_models.hpp"
+#include "forge/glb.hpp"
 
 namespace forge {
 namespace {
@@ -139,6 +141,60 @@ TEST_F(Models, ABrokenFileHurtsNobody) {
   std::filesystem::remove(file);
   EXPECT_FALSE(read(""));
   std::filesystem::remove(file);
+}
+
+/// A .gltf has its shapes and pictures beside it, or in itself as text.
+TEST_F(Models, WhatABlenderExportsInPiecesIsTheSame) {
+  const std::string from = (kModels / "person.glb").string();
+  std::ifstream in(from, std::ios::binary);
+  const std::string all(std::istreambuf_iterator<char>(in), {});
+  uint32_t size = 0;
+  std::memcpy(&size, all.data() + 12, 4);
+  const std::string json = all.substr(20, size), shapes = all.substr(20 + size + 8);
+  const auto folder = std::filesystem::temp_directory_path() / ("forge-gltf-" + std::to_string(getpid()));
+  std::filesystem::create_directories(folder / "in");
+  std::ofstream(folder / "in/a b.bin", std::ios::binary) << shapes;
+  std::ofstream(folder / "a.png", std::ios::binary) << "picture";
+  const auto whole = readGlb(from, error);
+  ASSERT_TRUE(whole) << error;
+  int n = 0;
+  const auto with = [&](const std::string& uri, const std::string& more = {}) {
+    std::string text = json;
+    const std::string key = "\"buffers\":[{";
+    const size_t at = text.find(key);
+    EXPECT_NE(at, std::string::npos);
+    text.insert(at + key.size(), "\"uri\":\"" + uri + "\",");
+    text.insert(text.find('{') + 1, more);
+    const auto file = folder / ("m" + std::to_string(++n) + ".gltf");
+    std::ofstream(file, std::ios::binary) << text;
+    error.clear();
+    return readGlb(file, error);
+  };
+  std::string packed;
+  constexpr char kDigits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (size_t i = 0; i < shapes.size(); i += 3) {
+    uint32_t v = 0;
+    for (size_t k = 0; k < 3; ++k) v = v << 8 | (i + k < shapes.size() ? uint8_t(shapes[i + k]) : 0);
+    for (int k = 3; k >= 0; --k) packed += size_t(3 - k) > shapes.size() - i ? '=' : kDigits[v >> (6 * k) & 63];
+  }
+  for (const auto& same : {with("in/a%20b.bin", "\"images\":[{\"uri\":\"a.png\"},{\"uri\":\"none.png\"}],"), with("data:application/octet-stream;base64," + packed)}) {
+    ASSERT_TRUE(same) << error;
+    ASSERT_EQ(same->meshes.size(), whole->meshes.size());
+    ASSERT_EQ(same->nodes.size(), whole->nodes.size());
+    for (size_t i = 0; i < same->meshes.size(); ++i) {
+      EXPECT_EQ(same->meshes[i].at, whole->meshes[i].at);
+      EXPECT_EQ(same->meshes[i].indices, whole->meshes[i].indices);
+      EXPECT_EQ(same->meshes[i].surface, whole->meshes[i].surface);
+    }
+  }
+  const auto pictured = with("in/a%20b.bin", "\"images\":[{\"uri\":\"a.png\"},{\"uri\":\"none.png\"}],");
+  ASSERT_EQ(pictured->images.size(), 2u);
+  EXPECT_EQ(std::string(pictured->images[0].begin(), pictured->images[0].end()), "picture");
+  EXPECT_EQ(pictured->skipped.size(), 1u);
+  for (const std::string& bad : {std::string("none.bin"), (folder / "in/a b.bin").string(), std::string("https://example.com/a.bin"), std::string("file:in/a%20b.bin"),
+                                 std::string("data:;base64,AA*A"), std::string("data:text/plain,abc"), std::string("a.png")})
+    EXPECT_FALSE(with(bad)) << bad;
+  std::filesystem::remove_all(folder);
 }
 
 }  // namespace

@@ -28,6 +28,7 @@ entt::entity Simulation::World::device(int32_t number, uint32_t own, bool gate) 
 Outcome Simulation::World::program(const Program& how) {
   Controller* c = find<Controller>(how.machine);
   if (!c || how.source.size() > kLongestProgram) return Outcome::NoSuchThing;
+  if (how.wipe) return c->wipe(), Outcome::Done;
   if (how.name) c->name = how.name->substr(0, 64);
   Machine& m = *find<Machine>(how.machine);
   if (!how.run) c->stop();
@@ -46,7 +47,7 @@ std::optional<ProgramState> Simulation::World::program(EntityId id) const {
 }
 
 void Simulation::World::scan() {
-  if (registry.storage<Controller>().empty() && registry.storage<Touchscreen>().empty()) return;
+  if (registry.storage<Controller>().empty() && registry.storage<Touchscreen>().empty() && !laptop) return;
   Signals signals;
   struct One {
     PartRef part;
@@ -64,6 +65,13 @@ void Simulation::World::scan() {
     m.state.on = is == ProgramState::Is::Running || is == ProgramState::Is::Compiling;
     if (!c->published().empty()) signals.add({std::to_string(m.part.construct) + ":" + std::to_string(m.part.part), c->name}, runs, c->published());
     all.push_back({m.part, c, runs});
+  }
+
+  // It has no place, power of its own, and comes last.
+  if (laptop) {
+    const bool runs = laptop->ready();
+    if (!laptop->published().empty()) signals.add({"laptop", laptop->name}, runs, laptop->published());
+    all.push_back({{}, laptop.get(), runs});
   }
 
   hear(signals);
@@ -93,7 +101,7 @@ void Simulation::World::scan() {
   };
   for (const One& one : all) {
     if (!one.runs) continue;
-    Wired hardware(*this, signals, one, constructs.at(one.part.construct).on);
+    Wired hardware(*this, signals, one, one.part.construct ? constructs.at(one.part.construct).on : WorldId(0));
     one.controller->scan(hardware);
     ++work.scans;
   }

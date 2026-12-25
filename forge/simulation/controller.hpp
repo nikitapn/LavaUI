@@ -66,6 +66,8 @@ class Controller {
   /// Goes on with the one it has.
   bool resume();
   void stop();
+  /// What it has printed.
+  void wipe() { state_.console.clear(); }
   /// Whether one runs that is ready to.
   bool ready();
   void scan(Hardware& hardware);
