@@ -286,6 +286,16 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));
     out.pieces.emplace();
     for (const Piece& one : p->pieces) out.pieces->push_back({name(PartRef{p->construct, one.part}), one.kind, one.cell, one.rot});
+  } else if (const auto* m = std::get_if<MeshSpec>(&*thing)) {
+    is("mesh", m->pose.at);
+  } else if (const auto* l = std::get_if<LightSpec>(&*thing)) {
+    is("light", l->pose.at);
+  } else if (const auto* c = std::get_if<CameraSpec>(&*thing)) {
+    is("camera", c->pose.at);
+  } else if (const auto* w = std::get_if<WaxSpec>(&*thing)) {
+    is("lava", w->pose.at);
+  } else if (const auto* g = std::get_if<GroupSpec>(&*thing)) {
+    is("group", g->pose.at);
   } else {
     return std::nullopt;
   }
@@ -685,9 +695,10 @@ void Agent::handle(const std::string& line, Answer answer) {
       }
       if (ask.thing) things.choose(things.nodeOf(idOf(*ask.thing)));
       if (what == "add") {
-        static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}, {"camera", Item::Is::Camera}, {"lava", Item::Is::Wax}};
-        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light, a camera, a lava lamp or a ship");
-        things.add(known.at(ask.kind.value_or("cube")));
+        static const std::map<std::string, Item::Is> known{{"cube", Item::Is::Box}, {"crate", Item::Is::Crate}, {"ship", Item::Is::Ship}, {"sphere", Item::Is::Ball}, {"plane", Item::Is::Sheet}, {"light", Item::Is::Light}, {"camera", Item::Is::Camera}, {"lava", Item::Is::Wax}, {"group", Item::Is::Group}};
+        if (!known.contains(ask.kind.value_or("cube"))) throw std::runtime_error("one adds a cube, a crate, a sphere, a plane, a light, a camera, a lava lamp, a group or a ship");
+        const auto on = things.item(things.chosen());
+        things.add(known.at(ask.kind.value_or("cube")), on && on->is == Item::Is::Group ? things.chosen() : -1);
       } else if (what == "import") {
         reply.skipped.emplace();
         things.import(need(ask.path, "path"), *reply.skipped);

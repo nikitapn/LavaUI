@@ -456,6 +456,105 @@ TEST_F(Scene, ThingsLookAsTheyDid) {
   }
 }
 
+/// Things on groups on things, moved and turned: what is saved is where they
+/// are on what they hang on, and again and again the same.
+TEST_F(Scene, WhatHangsOnWhatStays) {
+  ASSERT_TRUE(open(R"({"version": 1, "nodes": [)" + kFlat + R"(,
+      {"id": 5, "parent": 3, "name": "Knob", "position": [0, 1, 0], "rotation": [0, 0, 0, 1], "scale": [0.5, 0.5, 0.5], "color": [1, 0, 0, 1], "mesh": {"primitive": {"_0": "cube"}}},
+      {"id": 2, "parent": -1, "name": "Set", "position": [4, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 2, 2], "color": [1, 1, 1, 1], "future": "kept"},
+      {"id": 3, "parent": 2, "name": "Post", "mark": "stays", "position": [1, 1, 0], "rotation": [0, 0, 0, 1], "scale": [1, 2, 1], "color": [1, 1, 1, 1], "mesh": {"primitive": {"_0": "cube"}}},
+      {"id": 4, "parent": 2, "name": "Empty", "position": [0, 1, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "color": [1, 1, 1, 1]},
+      {"id": 6, "parent": 4, "name": "Lamp", "position": [0, 1, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1], "color": [1, 1, 1, 1],
+       "light": {"kind": 1, "color": [1, 1, 1], "intensity": 1, "range": 3, "radius": 0.1, "innerAngleDegrees": 10, "outerAngleDegrees": 25}}]})")) << error;
+  EXPECT_TRUE(skipped.empty()) << skipped[0];
+  const auto id = [&](const std::string& name) {
+    for (const EntityId id : sim->everything())
+      if (const auto is = sim->item(id); is && is->name == name) return id;
+    return EntityId{};
+  };
+  const auto at = [&](const std::string& name) { return *sim->item(id(name)); };
+  EXPECT_EQ(at("Set").is, Item::Is::Group);
+  EXPECT_LT(length(at("Post").pose.at - DVec3{4, 2, -2}), 1e-5) << "a metre aside, twice as large, and turned";
+  EXPECT_LT(length(at("Post").sides - Vec3{2, 4, 2}), 1e-5f);
+  EXPECT_LT(length(at("Knob").pose.at - DVec3{4, 6, -2}), 1e-5) << "it comes before what it hangs on";
+  EXPECT_EQ(at("Knob").under, id("Post"));
+  EXPECT_EQ(at("Post").under, id("Set"));
+  EXPECT_EQ(at("Lamp").under, id("Empty"));
+  EXPECT_FALSE(at("Set").under);
+
+  // Not on itself, nor on what hangs on it, nor on what is not there.
+  Item wrong = at("Set");
+  wrong.under = id("Knob");
+  EXPECT_FALSE(sim->arrange(wrong, id("Set")));
+  wrong.under = {12345, 1};
+  EXPECT_FALSE(sim->arrange(wrong));
+  // Changed, it is another thing, and what hung on it does still.
+  Item post = at("Post");
+  post.surface.color = {0, 1, 0};
+  ASSERT_TRUE(sim->arrange(post, id("Post")));
+  EXPECT_EQ(at("Knob").under, id("Post"));
+  // The place of what is moved is its own: who moves the rest is an editor.
+  Item set = at("Set");
+  set.pose.at.x += 1;
+  ASSERT_TRUE(sim->arrange(set, id("Set")));
+  Item fresh{.is = Item::Is::Ball, .pose = {{0, 9, 0}, {}}, .sides = {1, 1, 1}, .density = 0, .name = "Fresh", .under = {}};
+  Item holds{.is = Item::Is::Group, .pose = {{0, 8, 0}, normalized(Quat{0, 0, 1, 1})}, .sides = {2, 2, 2}, .density = 0, .name = "Holds", .under = id("Post")};
+  // What comes later may be what an earlier one hangs on.
+  const EntityId first = sim->arrange(fresh);
+  fresh.under = sim->arrange(holds);
+  ASSERT_TRUE(fresh.under && sim->arrange(fresh, first));
+
+  std::map<std::string, Item> now;
+  for (const char* name : {"Set", "Post", "Knob", "Empty", "Lamp", "Fresh", "Holds"}) now[name] = at(name);
+  const auto same = [&] {
+    for (const auto& [name, was] : now) {
+      ASSERT_TRUE(id(name)) << name;
+      const Item is = at(name);
+      EXPECT_LT(length(is.pose.at - was.pose.at), 1e-5) << name;
+      EXPECT_GT(std::abs((is.pose.turn.inverse() * was.pose.turn).w), 1 - 1e-6f) << name;
+      EXPECT_LT(length(is.sides - was.sides), 1e-5f) << name;
+    }
+    EXPECT_EQ(at("Fresh").under, id("Holds"));
+    EXPECT_EQ(at("Holds").under, id("Post"));
+    EXPECT_EQ(at("Knob").under, id("Post"));
+    EXPECT_EQ(at("Lamp").under, id("Empty"));
+  };
+  const auto saved = [&](auto to) {
+    sim->save(to);
+    std::string answer = "never";
+    for (int i = 0; i < 60 && answer == "never"; ++i)
+      if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
+    EXPECT_EQ(answer, "");
+  };
+  saved(folder / "world");
+  std::string text[3];
+  for (std::string& t : text) {
+    saved(SceneFile{folder / "scene.json"});
+    std::stringstream read;
+    read << std::ifstream(folder / "scene.json").rdbuf();
+    t = read.str().substr(std::min(read.str().find("\"id\": 5"), read.str().size()));  // past the ground, whose files are called anew
+    sim = Simulation::open({folder / "scene.json", kParts}, nullptr, skipped, error);
+    ASSERT_TRUE(sim) << error;
+    same();
+  }
+  EXPECT_NE(text[0].find("kept"), std::string::npos);
+  EXPECT_TRUE(text[0] == text[1] && text[1] == text[2]) << "nobody touched it";
+  // One that is taken away leaves what hung on it where it is.
+  ASSERT_TRUE(sim->remove(id("Set")));
+  EXPECT_FALSE(at("Post").under);
+  now.erase("Set");
+  saved(SceneFile{folder / "scene.json"});
+  std::stringstream last;
+  last << std::ifstream(folder / "scene.json").rdbuf();
+  EXPECT_NE(last.str().find("stays"), std::string::npos);
+  sim = Simulation::open({folder / "scene.json", kParts}, nullptr, skipped, error);
+  ASSERT_TRUE(sim) << error;
+  same();
+  sim = Simulation::load(folder / "world", nullptr, error);
+  ASSERT_TRUE(sim) << error;
+  same();
+}
+
 /// Of both lamps of the demo, one of which has clips: no wax is lost, none is
 /// outside of the glass, and nothing that is drawn ever jumps.
 TEST_F(Scene, LavaLampsGoOn) {

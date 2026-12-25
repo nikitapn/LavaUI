@@ -25,13 +25,14 @@ Vec3 halfOf(const Item& i) {
   switch (i.is) {
     case Item::Is::Ship: return kShip;
     case Item::Is::Light: return {0.15f, 0.15f, 0.15f};
+    case Item::Is::Group:
     case Item::Is::Camera: return {0.2f, 0.2f, 0.2f};
     case Item::Is::Sheet: return {i.sides.x / 2, 0.01f, i.sides.z / 2};
     default: return i.sides * 0.5f;
   }
 }
 const char* called(Item::Is is) {
-  static constexpr const char* names[] = {"Cube", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera", "Lava lamp"};
+  static constexpr const char* names[] = {"Cube", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera", "Lava lamp", "Group"};
   return names[size_t(is)];
 }
 
@@ -78,6 +79,18 @@ std::optional<double> meets(const Item& item, const Glb::Mesh& mesh, DVec3 from,
   return best;
 }
 
+/// Where one is that hangs on what was here and is there now.
+Item hung(const Item& is, const Item& was, const Item& to) {
+  const Vec3 k{to.sides.x / was.sides.x, to.sides.y / was.sides.y, to.sides.z / was.sides.z};
+  const Quat back = was.pose.turn.inverse();
+  const Vec3 at = back.turn(Vec3(is.pose.at - was.pose.at));
+  Item out = is;
+  out.pose = {to.pose.at + DVec3(to.pose.turn.turn({at.x * k.x, at.y * k.y, at.z * k.z})), normalized(to.pose.turn * back * is.pose.turn)};
+  // What is turned aside in there is stretched along its own sides.
+  if (is.is != Item::Is::Ship && is.is != Item::Is::Light && is.is != Item::Is::Camera) out.sides = {is.sides.x * k.x, is.sides.y * k.y, is.sides.z * k.z};
+  return out;
+}
+
 /// How far a line passes a point, before the eye only.
 double passes(DVec3 from, Vec3 ray, DVec3 at) {
   const DVec3 w = at - from;
@@ -87,18 +100,35 @@ double passes(DVec3 from, Vec3 ray, DVec3 at) {
 }  // namespace
 
 void Arranger::reset() {
-  things_.clear(), numbers_.clear(), undo_.clear(), redo_.clear();
+  things_.clear(), numbers_.clear(), once_.clear(), undo_.clear(), redo_.clear();
   chosen_ = -1, drag_.reset(), ghost_ = {}, open_ = false;
 }
 
 // MARK: What there is
 
 /// The box round it, in its own space.
-std::pair<Vec3, Vec3> Arranger::boundsOf(const Item& item) const {
+std::pair<Vec3, Vec3> Arranger::boundsOf(const Item& item, int node) {
   std::string ignored;
   if (const auto glb = item.is == Item::Is::Model && engine_.world() ? engine_.world()->model(item.model, ignored) : nullptr; glb && item.mesh < glb->meshes.size()) {
     const Vec3 lo = glb->meshes[item.mesh].lo, hi = glb->meshes[item.mesh].hi, s = item.sides;
     return {{lo.x * s.x, lo.y * s.y, lo.z * s.z}, {hi.x * s.x, hi.y * s.y, hi.z * s.z}};
+  }
+  if (item.is == Item::Is::Group && node >= 0) {
+    // Round all that hangs on it.
+    std::optional<std::pair<Vec3, Vec3>> all;
+    const Quat back = item.pose.turn.inverse();
+    for (const int id : family(node)) {
+      const auto one = id == node ? std::nullopt : this->item(id);
+      if (!one || one->is == Item::Is::Group) continue;
+      const auto [lo, hi] = boundsOf(*one);
+      for (int i = 0; i < 8; ++i) {
+        const Vec3 p = back.turn(Vec3(one->pose.at - item.pose.at) + one->pose.turn.turn({i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y, i & 4 ? hi.z : lo.z}));
+        if (!all) all = {p, p};
+        all->first = {std::min(all->first.x, p.x), std::min(all->first.y, p.y), std::min(all->first.z, p.z)};
+        all->second = {std::max(all->second.x, p.x), std::max(all->second.y, p.y), std::max(all->second.z, p.z)};
+      }
+    }
+    if (all) return *all;
   }
   if (item.is == Item::Is::Wax) {
     const Vec3 lo = item.wax.lo, hi = item.wax.hi, s = item.sides;
@@ -110,7 +140,7 @@ std::pair<Vec3, Vec3> Arranger::boundsOf(const Item& item) const {
 
 int Arranger::nodeOf(EntityId thing) {
   const auto [it, fresh] = numbers_.try_emplace(thing, 0);
-  if (fresh) it->second = ++last_, things_[last_] = thing;
+  if (fresh) it->second = ++last_, things_[last_] = thing, once_[thing] = last_;
   return it->second;
 }
 
@@ -128,10 +158,42 @@ std::vector<Arranger::Node> Arranger::nodes() {
       if (auto item = world->item(id)) {
         Node& n = out.emplace_back(nodeOf(id));
         n.name = !item->name.empty() ? item->name : called(item->is);
+        n.parent = item->under ? nodeOf(item->under) : -1;
         n.item = std::move(item);
       }
-  // As they came, and not as places became free.
+  // As they came, and not as places became free; and what hangs on one after it.
   std::ranges::sort(out, {}, &Node::id);
+  std::map<int, std::vector<size_t>> below;
+  for (size_t i = 0; i < out.size(); ++i) below[out[i].parent].push_back(i);
+  if (below.size() < 2) return out;
+  std::vector<Node> all;
+  std::vector<size_t> next(below[-1].rbegin(), below[-1].rend());
+  while (!next.empty()) {
+    const size_t i = next.back();
+    next.pop_back(), all.push_back(out[i]);
+    if (const auto it = below.find(out[i].id); it != below.end()) next.insert(next.end(), it->second.rbegin(), it->second.rend());
+  }
+  return all;
+}
+
+std::vector<int> Arranger::family(int node) {
+  std::vector<int> out;
+  std::set<int> in{node};
+  for (const Node& n : nodes())
+    if (n.id == node || in.contains(n.parent)) in.insert(n.id), out.push_back(n.id);
+  return out;
+}
+
+/// What becomes of all of them when one of them is so: they keep their places
+/// on it.
+std::vector<Arranger::One> Arranger::carried(int node, const Item& to) {
+  std::vector<One> out;
+  const auto was = item(node);
+  if (!was) return out;
+  out.push_back({node, was, to});
+  if (was->pose == to.pose && was->sides == to.sides) return out;
+  for (const int other : family(node))
+    if (const auto is = other == node ? std::nullopt : item(other)) out.push_back({other, is, hung(*is, *was, to)});
   return out;
 }
 
@@ -165,19 +227,36 @@ bool Arranger::make(int node, const std::optional<Item>& is) {
     if (chosen_ == node) chosen_ = -1;
     return true;
   }
-  const EntityId made = world->arrange(*is, old);
+  Item to = *is;
+  if (to.under) {
+    const auto on = once_.find(to.under);
+    to.under = on == once_.end() ? EntityId{} : thing(on->second);
+  }
+  const EntityId made = world->arrange(to, old);
   if (!made) return false;
   if (made != old) {
     numbers_.erase(old);
-    things_[node] = made, numbers_[made] = node;
+    things_[node] = made, numbers_[made] = node, once_[made] = node;
+  }
+  return true;
+}
+
+bool Arranger::make(const std::vector<One>& all) {
+  // What hangs on something comes after it, and goes before it.
+  for (size_t i = all.size(); i-- > 0;)
+    if (!all[i].is) make(all[i].node, std::nullopt);
+  for (size_t i = 0; i < all.size(); ++i) {
+    if (!all[i].is || make(all[i].node, all[i].is)) continue;
+    for (size_t k = i; k-- > 0;)
+      if (all[k].is) make(all[k].node, all[k].was);
+    return false;
   }
   return true;
 }
 
 void Arranger::record(Step step) {
-  if (step.was == step.is && !step.pull) return;
-  if (undo_.size() >= kMostSteps && !step.goesOn) undo_.erase(undo_.begin());
-  while (!undo_.empty() && undo_.front().goesOn) undo_.erase(undo_.begin());
+  if (!step.pull && std::ranges::all_of(step.of, [](const One& o) { return o.was == o.is; })) return;
+  if (undo_.size() >= kMostSteps) undo_.erase(undo_.begin());
   undo_.push_back(std::move(step)), redo_.clear();
 }
 
@@ -185,10 +264,21 @@ bool Arranger::change(int node, const Item& to, const char* what) {
   const auto was = item(node);
   if (!was) return false;
   if (*was == to) return true;
-  if (!make(node, to)) return engine_.changed(), false;
+  const std::vector<One> all = carried(node, to);
+  if (!make(all)) return engine_.changed(), false;
   const std::string name = std::string(what) + " " + (to.name.empty() ? "Box" : to.name);
-  if (open_ && !undo_.empty() && undo_.back().node == node && undo_.back().what.starts_with(what)) undo_.back().is = to, redo_.clear();
-  else record({node, was, to, name});
+  // It may have gone from one that hangs on it to all of them.
+  Step* last = open_ && !undo_.empty() && !undo_.back().of.empty() && undo_.back().of[0].node == node && undo_.back().what.starts_with(what) ? &undo_.back() : nullptr;
+  if (last) {
+    for (const One& o : all) {
+      const auto it = std::ranges::find(last->of, o.node, &One::node);
+      if (it == last->of.end()) last->of.push_back(o);
+      else it->is = o.is;
+    }
+    redo_.clear();
+  } else {
+    record({all, name});
+  }
   open_ = true;
   engine_.changed();
   return true;
@@ -199,13 +289,13 @@ void Arranger::pull(int world, float gravity) {
   if (!in || world < 0 || size_t(world) >= in->worlds()) return;
   const float was = in->settings(WorldId(world)).gravity;
   if (was == gravity || !in->setGravity(gravity, WorldId(world))) return;
-  if (open_ && !undo_.empty() && undo_.back().pull && undo_.back().node == world) undo_.back().pull->second = gravity, redo_.clear();
-  else record({world, {}, {}, "Gravity of " + in->settings(WorldId(world)).name, {}, std::pair{was, gravity}});
+  if (open_ && !undo_.empty() && undo_.back().pull && undo_.back().pull->world == world) undo_.back().pull->is = gravity, redo_.clear();
+  else record({{}, "Gravity of " + in->settings(WorldId(world)).name, {}, Step::Pull{world, was, gravity}});
   open_ = true;
   engine_.changed();
 }
 
-int Arranger::add(Item::Is what) {
+int Arranger::add(Item::Is what, int on) {
   const Simulation* world = engine_.world();
   if (!world) return engine_.say(engine_.shown() ? "This world runs on a server, and is not arranged from here." : "There is no world open."), -1;
   const Camera& c = engine_.camera();
@@ -219,7 +309,8 @@ int Arranger::add(Item::Is what) {
     case Item::Is::Crate: s.color = {0.64f, 0.47f, 0.3f}, s.roughness = 0.8f, is.sides = {0.6f, 0.6f, 0.6f}, is.density = 250; break;
     case Item::Is::Ship: is.density = 250; break;
     case Item::Is::Light:
-    case Item::Is::Camera: break;
+    case Item::Is::Camera:
+    case Item::Is::Group: break;
     case Item::Is::Wax: s.color = {1, 0.55f, 0.12f}, s.emissive = 0.75f; break;
     case Item::Is::Model: return -1;  // they are imported
   }
@@ -234,11 +325,12 @@ int Arranger::add(Item::Is what) {
   if (const auto hit = world->cast(c.eye(), c.forward() * float(far), c.on); hit.far >= 0 && hit.far < 1) far *= hit.far;
   const DVec3 at = c.eye() + DVec3(c.forward()) * far;
   const Vec3 up = engine_.upAt(at, c.on);
-  const double rise = what == Item::Is::Ship ? 0.05 - ship::kFeet : what == Item::Is::Light ? 2.2 : what == Item::Is::Camera ? 1.5 : what == Item::Is::Wax ? 0.05 : halfOf(is).y + (is.density > 0 ? 0.05 : 0);
+  const double rise = what == Item::Is::Ship ? 0.05 - ship::kFeet : what == Item::Is::Light ? 2.2 : what == Item::Is::Camera ? 1.5 : what == Item::Is::Wax ? 0.05 : what == Item::Is::Group ? 0 : halfOf(is).y + (is.density > 0 ? 0.05 : 0);
   is.pose = {at + DVec3(up) * rise, standing(up, c.forward())};
+  if (const auto up = item(on); up && up->on == is.on) is.under = thing(on);
   const int node = ++last_;
   if (!make(node, is)) return engine_.say("That cannot be put there."), -1;
-  record({node, std::nullopt, is, "Add " + is.name});
+  record({{{node, std::nullopt, is}}, "Add " + is.name});
   chosen_ = node, open_ = false;
   engine_.changed();
   return node;
@@ -256,61 +348,85 @@ int Arranger::import(const std::filesystem::path& file, std::vector<std::string>
   const Camera& c = engine_.camera();
   const auto ground = world->groundAlong(c.eye(), c.forward(), c.on);
   const Pose root{ground.value_or(c.target), standing(engine_.upAt(ground.value_or(c.target), c.on), c.forward())};
+  Step step{{}, "Import " + file.stem().string()};
+  const auto put = [&](Item is, EntityId on) {
+    is.density = 0, is.on = c.on, is.under = on;
+    const int node = ++last_;
+    if (!make(node, is)) return EntityId{};
+    step.of.push_back({node, std::nullopt, is});
+    return thing(node);
+  };
+  Item all;
+  all.is = Item::Is::Group, all.pose = root, all.name = file.stem().string();
   struct Place {
     Pose pose;
     Vec3 scale{1, 1, 1};
+    EntityId is;
   };
+  const Place top{root, {1, 1, 1}, put(all, {})};
   std::vector<Place> places;
-  int first = -1;
-  const std::string what = "Import " + file.stem().string();
   for (const Glb::Node& n : glb->nodes) {
-    const Place up = n.parent >= 0 ? places[size_t(n.parent)] : Place{root};
-    const Place at{{up.pose.at + DVec3(up.pose.turn.turn({n.at.x * up.scale.x, n.at.y * up.scale.y, n.at.z * up.scale.z})), normalized(up.pose.turn * n.turn)},
-                   {up.scale.x * n.scale.x, up.scale.y * n.scale.y, up.scale.z * n.scale.z}};
-    places.push_back(at);
-    for (const uint32_t mesh : n.meshes) {
-      Item is;
-      is.is = Item::Is::Model, is.pose = at.pose, is.sides = at.scale, is.density = 0, is.on = c.on;
-      is.name = n.meshes.size() > 1 ? glb->meshes[mesh].name : n.name, is.surface = glb->meshes[mesh].surface, is.model = path, is.mesh = mesh;
-      const int node = ++last_;
-      if (!make(node, is)) {
-        skipped.push_back(is.name + ": it is mirrored or of no size");
-        continue;
-      }
-      Step step{node, std::nullopt, is, what, {}, {}};
-      step.goesOn = first >= 0;
-      record(std::move(step));
-      if (first < 0) first = node;
+    const Place up = n.parent >= 0 ? places[size_t(n.parent)] : top;
+    Place at{{up.pose.at + DVec3(up.pose.turn.turn({n.at.x * up.scale.x, n.at.y * up.scale.y, n.at.z * up.scale.z})), normalized(up.pose.turn * n.turn)},
+             {up.scale.x * n.scale.x, up.scale.y * n.scale.y, up.scale.z * n.scale.z}, up.is};
+    Item is;
+    is.pose = at.pose, is.sides = at.scale, is.name = n.name;
+    // One mesh is the node itself.
+    if (n.meshes.size() != 1) {
+      is.is = Item::Is::Group;
+      if (const EntityId made = put(is, up.is)) at.is = made;
     }
+    for (const uint32_t mesh : n.meshes) {
+      is.is = Item::Is::Model, is.surface = glb->meshes[mesh].surface, is.model = path, is.mesh = mesh;
+      if (n.meshes.size() > 1) is.name = glb->meshes[mesh].name;
+      const EntityId made = put(is, at.is);
+      if (!made) skipped.push_back(is.name + ": it is mirrored or of no size");
+      else if (n.meshes.size() == 1) at.is = made;
+    }
+    places.push_back(at);
   }
-  if (first >= 0) chosen_ = first;
+  chosen_ = step.of.empty() ? -1 : step.of[0].node;
+  record(std::move(step));
   open_ = false;
   engine_.changed();
-  return first;
+  return chosen_;
 }
 
 int Arranger::duplicate(int node) {
-  auto is = item(node);
+  const auto is = item(node);
   if (!is) return -1;
-  is->pose.at += DVec3(is->pose.turn.turn({boundsOf(*is).second.x - boundsOf(*is).first.x + 0.1f, 0, 0}));
+  const DVec3 aside(is->pose.turn.turn({boundsOf(*is, node).second.x - boundsOf(*is, node).first.x + 0.1f, 0, 0}));
   std::set<std::string> taken;
   for (const Node& n : nodes()) taken.insert(n.name);
-  std::string base = is->name;
+  std::string base = is->name, name = base;
   if (const size_t cut = base.find_last_not_of("0123456789"); cut != std::string::npos && base[cut] == ' ') base.resize(cut);
-  for (int i = 2; taken.contains(is->name); ++i) is->name = base + " " + std::to_string(i);
-  const int made = ++last_;
-  if (!make(made, is)) return -1;
-  record({made, std::nullopt, is, "Duplicate " + base});
-  chosen_ = made, open_ = false;
+  for (int i = 2; taken.contains(name); ++i) name = base + " " + std::to_string(i);
+  Step step{{}, "Duplicate " + base};
+  std::map<EntityId, EntityId> copies;
+  for (const int one : family(node)) {
+    Item to = *item(one);
+    to.pose.at += aside;
+    if (one == node) to.name = name;
+    if (const auto on = copies.find(to.under); on != copies.end()) to.under = on->second;
+    const int made = ++last_;
+    if (!make(made, to)) continue;
+    copies[thing(one)] = thing(made);
+    step.of.push_back({made, std::nullopt, to});
+  }
+  if (step.of.empty()) return -1;
+  chosen_ = step.of[0].node, open_ = false;
+  record(std::move(step));
   engine_.changed();
-  return made;
+  return chosen_;
 }
 
 void Arranger::remove(int node) {
   const auto was = item(node);
   if (!was) return;
-  if (!make(node, std::nullopt)) return;
-  record({node, was, std::nullopt, "Delete " + was->name});
+  Step step{{}, "Delete " + was->name};
+  for (const int one : family(node)) step.of.push_back({one, item(one), std::nullopt});
+  if (!make(step.of)) return;
+  record(std::move(step));
   open_ = false;
   engine_.changed();
 }
@@ -321,7 +437,7 @@ void Arranger::goBack(std::vector<Step>& from, std::vector<Step>& to) {
     // Things have other ids in there, so what was done to them before is lost.
     try {
       const Step step = from.back();
-      engine_.takeOut(step.scene, [&to, now = engine_.putAway(), what = step.what] { to.push_back({-1, {}, {}, what, now}); });
+      engine_.takeOut(step.scene, [&to, now = engine_.putAway(), what = step.what] { to.push_back({{}, what, now}); });
     } catch (const std::exception& e) {
       engine_.say(e.what());
     }
@@ -330,19 +446,15 @@ void Arranger::goBack(std::vector<Step>& from, std::vector<Step>& to) {
   Step step = std::move(from.back());
   from.pop_back(), open_ = false, drag_.reset();
   if (step.pull) {
-    if (engine_.world()) engine_.world()->setGravity(step.pull->first, WorldId(step.node));
-    std::swap(step.pull->first, step.pull->second);
+    if (engine_.world()) engine_.world()->setGravity(step.pull->was, WorldId(step.pull->world));
+    std::swap(step.pull->was, step.pull->is);
     to.push_back(std::move(step));
     return engine_.changed();
   }
-  // Several that are one, from this end or from the other.
-  const bool redo = &from == &redo_;
-  if (!make(step.node, step.was)) return engine_.changed();
-  if (step.was) chosen_ = step.node;
-  std::swap(step.was, step.is);
-  const bool more = redo ? !from.empty() && from.back().goesOn : step.goesOn && !from.empty();
+  for (One& o : step.of) std::swap(o.was, o.is);
+  if (!make(step.of)) return engine_.changed();
+  if (!step.of.empty() && step.of[0].is) chosen_ = step.of[0].node;
   to.push_back(std::move(step));
-  if (more) return goBack(from, to);
   engine_.changed();
 }
 
@@ -451,13 +563,26 @@ void Arranger::down(float x, float y) {
     if (!t) return;
     d.along = *t;
   }
+  d.with = carried(chosen_, *is);
+  if (d.with.size() < 2)
+    for (const int one : family(chosen_))
+      if (one != chosen_) d.with.push_back({one, item(one), item(one)});
   drag_ = d;
 }
 
 void Arranger::move(float x, float y) {
   hover(x, y);
   if (!drag_) return;
-  if (const Item to = dragged(*drag_, x, y); make(drag_->node, to)) drag_->is = to;
+  // From where they were, or it would add up.
+  const Item to = dragged(*drag_, x, y);
+  std::vector<One> all{{drag_->node, drag_->is, to}};
+  for (size_t i = 1; i < drag_->with.size(); ++i) all.push_back({drag_->with[i].node, drag_->with[i].is, hung(*drag_->with[i].was, drag_->was, to)});
+  if (make(all)) drag_->is = to, drag_->with = [&] {
+    std::vector<One> now = drag_->with;
+    now[0].is = to;
+    for (size_t i = 1; i < now.size(); ++i) now[i].is = all[i].is;
+    return now;
+  }();
   engine_.changed(false);
 }
 
@@ -465,7 +590,7 @@ void Arranger::up(float x, float y, float moved) {
   hover(x, y);
   if (const auto d = std::exchange(drag_, {})) {
     static constexpr const char* what[] = {"Move ", "Turn ", "Scale "};
-    record({d->node, d->was, d->is, what[size_t(handles_)] + d->was.name});
+    record({d->with, what[size_t(handles_)] + d->was.name});
     open_ = false;
     return engine_.changed();
   }
@@ -480,8 +605,7 @@ void Arranger::pick(float x, float y) {
   int node = -1;
   if (const auto ground = engine_.shown()->groundAlong(c.eye(), ray, c.on)) least = length(*ground - c.eye()), node = c.on;
   for (const Node& n : nodes())
-    if (n.item && n.item->on == c.on)
-    {
+    if (n.item && n.item->on == c.on && n.item->is != Item::Is::Group) {
       auto far = meets(*n.item, boundsOf(*n.item), c.eye(), ray);
       if (std::string ignored; far && *far < least && n.item->is == Item::Is::Model)
         if (const auto glb = engine_.world()->model(n.item->model, ignored)) far = meets(*n.item, glb->meshes[n.item->mesh], c.eye(), ray);
@@ -491,9 +615,9 @@ void Arranger::pick(float x, float y) {
 }
 
 /// A light by what it shines at, a camera by what it sees, the rest by the box round it.
-void Arranger::mark(const Item& item, Vec3 color) {
+void Arranger::mark(const Item& item, Vec3 color, int node) {
   const auto line = [&](Vec3 a, Vec3 b) { ghost_.lines.push_back({item.pose.at + DVec3(item.pose.turn.turn(a)), item.pose.at + DVec3(item.pose.turn.turn(b)), color}); };
-  const auto [lo, hi] = boundsOf(item);
+  const auto [lo, hi] = boundsOf(item, node);
   const Vec3 h = (hi - lo) * 0.505f, middle = (lo + hi) * 0.5f;
   if (item.is == Item::Is::Camera) {
     const float up = std::tan(std::min(item.lens.fov, 140.0f) * std::numbers::pi_v<float> / 360) * 0.6f, wide = up * float(item.lens.width) / float(item.lens.height);
@@ -536,7 +660,7 @@ void Arranger::frame() {
   if (drag_ && !(is->pose == drag_->is.pose)) make(drag_->node, drag_->is), engine_.changed(false);
   const Item now = drag_ ? drag_->is : *is;
   ghost_.on = now.on;
-  mark(now, kChosen);
+  mark(now, kChosen, chosen_);
 
   if ((now.is == Item::Is::Ship || now.is == Item::Is::Light || now.is == Item::Is::Camera) && handles_ == Handles::Scale) return;
   const Frame f = frameOf(now);

@@ -74,7 +74,9 @@ Boxes, crates, spheres, planes, lights, lava lamps, cameras, ships and models ou
 [arranged](../forge/engine/arranger.hpp) by the handles, the scene's list and
 its properties, with undo. Their colours, metal, glass and glow are part of the
 world, so guests see them too; of a model they get the shape and not yet the
-pictures. Not yet groups, .gltf files, and scripts. The wax of a lava lamp
+pictures. Who moves a group moves what hangs on it: the world keeps all places
+in its own space, and only knows what hangs on what. Not yet .gltf files and
+scripts. The wax of a lava lamp
 is moved by whoever looks at it: a server only says what lamp it is.
 Worlds are added, taken away and given other ground by
 [putting the scene away](../forge/engine/engine.cpp), changing its file and

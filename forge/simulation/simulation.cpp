@@ -144,6 +144,12 @@ EntityId Simulation::World::lava(Land& in, const WaxSpec& spec, EntityId as) {
   return enrol(e, as);
 }
 
+EntityId Simulation::World::group(Land& in, const GroupSpec& spec, EntityId as) {
+  const entt::entity e = create(in);
+  registry.emplace<GroupSpec>(e, spec);
+  return enrol(e, as);
+}
+
 EntityId Simulation::World::box(Land& in, const SolidBox& box, EntityId as) {
   const entt::entity e = create(in);
   if (!wall(e, box)) {
@@ -268,7 +274,8 @@ bool Simulation::World::remove(EntityId id) {
   for (auto* list : {&players, &machines, &cables, &moving, &in.lapped}) std::erase(*list, e);
   registry.destroy(e);
   directory.remove(id);
-  names.erase(id), guises.erase(id);
+  names.erase(id), guises.erase(id), hung.erase(id);
+  std::erase_if(hung, [id](const auto& of) { return of.second == id; });
   // One that came and went between two ticks was never there.
   if (std::erase(next.added, id) == 0) next.removed.push_back(id);
   std::erase_if(next.loose, [id](const auto& of) { return of.id == id; });
@@ -591,6 +598,7 @@ std::optional<Thing> Simulation::thing(EntityId id) const {
   if (const auto* t = r.try_get<LightSpec>(e)) return *t;
   if (const auto* t = r.try_get<CameraSpec>(e)) return *t;
   if (const auto* t = r.try_get<WaxSpec>(e)) return *t;
+  if (const auto* t = r.try_get<GroupSpec>(e)) return *t;
   if (const auto* t = r.try_get<SolidMesh>(e)) return *t;
   if (const auto* t = r.try_get<Structure>(e)) return *t;
   if (const auto* t = r.try_get<SolidBox>(e)) return BlocksSpec{t->pose, {{{}, Vec3(t->half), true}}};

@@ -263,6 +263,11 @@ struct CameraSpec {
   Lens lens;
 };
 
+/// Only a place for what hangs on it: nothing to see.
+struct GroupSpec {
+  Pose pose;
+  Vec3 sides{1, 1, 1};
+};
 struct WaxSpec {
   Pose pose;
   /// How much larger it is than it says.
@@ -274,7 +279,7 @@ struct WaxSpec {
 /// What something is, for whoever shows it or keeps a copy. How it is just
 /// now comes with the changes, and when asked for.
 using Thing = std::variant<PersonSpec, LooseSpec, MeshSpec, BlocksSpec, TurbineSpec, LampSpec, PoleSpec, TransformerSpec, CableSpec,
-                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec, LightSpec, CameraSpec, WaxSpec>;
+                           SpringSpec, ShipSpec, PiecesSpec, GateSpec, PlumbingSpec, LightSpec, CameraSpec, WaxSpec, GroupSpec>;
 
 /// A scene.json of the editor, and the list of what can be built
 /// (Sources/LavaForgeCore/Resources/parts.json).
@@ -287,7 +292,7 @@ struct SceneSpec {
 
 /// What one arranges in a scene.
 struct Item {
-  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light, Model, Camera, Wax };
+  enum class Is : uint8_t { Box, Ship, Crate, Ball, Sheet, Light, Model, Camera, Wax, Group };
   Is is = Is::Box;
   Pose pose;
   Vec3 sides{1, 1, 1};
@@ -299,6 +304,9 @@ struct Item {
   Light light{};
   Lens lens{};
   forge::Wax wax{};
+  /// What it hangs on, in the same world. All places are in the world's space
+  /// all the same: who moves one moves what hangs on it.
+  EntityId under{};
   /// As of a Guise.
   std::string model{};
   uint32_t mesh = 0;

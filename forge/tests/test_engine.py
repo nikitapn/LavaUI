@@ -865,10 +865,20 @@ class Arranging(unittest.TestCase):
                 # A model with its picture, as one step, and picked by its shape.
                 engine("set_orbit_camera", look_from=[0, 1.6, -9], target=[0, 0, -11.5])
                 lamp = engine("arrange", action="import", path=str(ROOT / "Examples/ForgeDemo/Assets/lava_lamp.glb"))
-                self.assertEqual((lamp["name"], lamp["undoes"], lamp["skipped"]), ("LampBase", "Import lava_lamp", []))
+                self.assertEqual((lamp["name"], lamp["undoes"], lamp["skipped"]), ("lava_lamp", "Import lava_lamp", []))
                 marble = lambda: count(engine.picture(), lambda rgb: rgb[1] > 25 and rgb[1] > 1.4 * max(rgb[0], rgb[2]))
                 there = marble()
                 self.assertGreater(there, 1000)
+                # It is one thing: what hangs on it goes where it goes.
+                at = lamp["target"]
+                engine("arrange", at=[at[0] + 50, at[1], at[2]])
+                self.assertLess(marble(), there / 10)
+                engine("undo")
+                self.assertGreater(marble(), there * 0.9)
+                copy = engine("arrange", action="duplicate")
+                self.assertEqual(copy["name"], "lava_lamp 2")
+                self.assertGreater(copy["target"][0] ** 2 + (copy["target"][2] - at[2]) ** 2, 0.5)
+                engine("arrange", action="delete"), engine("undo"), engine("undo")
                 engine("undo")
                 self.assertLess(marble(), there / 10)
                 engine("redo")
@@ -905,6 +915,34 @@ class Arranging(unittest.TestCase):
                     engine.picture(preview=True)
                 self.assertEqual(eye["name"], "Camera")
                 for _ in range(4):
+                    engine("undo")
+
+                # A group by its handles: moved, turned and larger, with what is on it.
+                engine("set_orbit_camera", look_from=[0, 7, 10], target=[0, 0.5, 0])
+                engine("arrange", action="add", kind="group", at=[-3, 0.5, 4], name="Set")
+                engine("arrange", action="add", kind="cube", at=[-3, 0.5, 2], color=[1, 0, 0], name="Hangs")
+                self.assertEqual(engine("undo") and engine("arrange")["name"], "Cube 3")
+                engine("redo")
+
+                def pick(p):
+                    # The ground first, or a handle may be before it.
+                    point([5, 0, -4], "click"), point(p, "click")
+                    return engine("arrange")
+                group = lambda: [t["id"] for t in engine("things", limit=200)["things"] if t["kind"] == "group"][-1]
+                engine("arrange", thing=group(), mode="move")
+                arm = 0.16 * math.dist([0, 7, 10], [-3, 0.5, 4])
+                near(drag([arm * 0.8 - 3, 0.5, 4], [arm * 0.8 - 4, 0.5, 4])["target"], [-4, 0.5, 4])
+                hangs = pick([-4.3, 1, 1.8])
+                self.assertEqual(hangs["name"], "Hangs")
+                near(hangs["target"], [-4, 0.5, 2])
+                engine("undo")
+                near(engine("arrange")["target"], [-3, 0.5, 4])
+                near(pick([-3.4, 1, 1.8])["target"], [-3, 0.5, 2])
+                engine("arrange", thing=group(), size=2)
+                larger = pick([-3.8, 1.5, 0])
+                near(larger["target"], [-3, 0.5, 0])
+                self.assertEqual(larger["sides"], [2, 2, 2])
+                for _ in range(5):
                     engine("undo")
 
                 # The wax of a lava lamp goes on by itself, and through a change to the lamp.

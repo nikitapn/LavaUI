@@ -35,6 +35,8 @@ class Arranger {
     int id = -1;
     std::string name;
     std::optional<Item> item{};
+    /// The node that it hangs on.
+    int parent = -1;
   };
   std::vector<Node> nodes();
   int chosen() const { return chosen_; }
@@ -45,10 +47,11 @@ class Arranger {
   int nodeOf(EntityId thing);
   EntityId thing(int node) const { const auto it = things_.find(node); return it == things_.end() ? EntityId{} : it->second; }
 
-  /// Where the camera looks. Its node.
-  int add(Item::Is is);
+  /// Where the camera looks, on a node or on none. Its node.
+  int add(Item::Is is, int on = -1);
+  /// With what hangs on it, as what follows.
   void remove(int node);
-  /// All meshes of a .glb, as one step. Throws what is wrong with it.
+  /// All of a .glb, in a group of its name. Throws what is wrong with it.
   int import(const std::filesystem::path& file, std::vector<std::string>& skipped);
   /// Beside it.
   int duplicate(int node);
@@ -77,7 +80,7 @@ class Arranger {
   void frame();
   void reset();
   /// The scene is another one now, made from what is in there.
-  void remade(std::shared_ptr<Shelf> before, const std::string& what) { undo_.push_back({-1, {}, {}, what, std::move(before)}); }
+  void remade(std::shared_ptr<Shelf> before, const std::string& what) { undo_.push_back({{}, what, std::move(before)}); }
   const View::Ghost* ghost() const { return ghost_.lines.empty() && ghost_.over.empty() ? nullptr : &ghost_; }
 
  private:
@@ -88,33 +91,45 @@ class Arranger {
   };
   /// 0 to 2 are along an axis or round it, 3 to 5 in the plane across it.
   static constexpr int kNone = -1;
+  /// The first is what somebody took, the others hang on it.
+  struct One {
+    int node = -1;
+    std::optional<Item> was, is;
+  };
   struct Drag {
     int node = -1, handle = kNone;
     Item was, is;
     Frame frame;
     double along = 0;
     DVec3 hit;
+    std::vector<One> with{};
   };
   struct Step {
-    int node = -1;
-    std::optional<Item> was, is;
+    std::vector<One> of;
     std::string what;
     /// Or all that there was.
     std::shared_ptr<Shelf> scene{};
-    /// Or how hard a world pulls: `node` is its number.
-    std::optional<std::pair<float, float>> pull{};
-    /// It is done and undone with the one before.
-    bool goesOn = false;
+    /// Or how hard a world pulls.
+    struct Pull {
+      int world;
+      float was, is;
+    };
+    std::optional<Pull> pull{};
   };
   Frame frameOf(const Item& item) const;
-  std::pair<Vec3, Vec3> boundsOf(const Item& item) const;
+  std::pair<Vec3, Vec3> boundsOf(const Item& item, int node = -1);
   int handleAt(const Frame& frame, float x, float y) const;
   std::optional<DVec3> across(const Frame& frame, int axis, float x, float y) const;
   std::optional<double> along(const Frame& frame, int axis, float x, float y) const;
   Item dragged(const Drag& drag, float x, float y) const;
   void pick(float x, float y);
-  void mark(const Item& item, Vec3 color);
+  void mark(const Item& item, Vec3 color, int node = -1);
   bool make(int node, const std::optional<Item>& is);
+  /// All of them, or none.
+  bool make(const std::vector<One>& all);
+  /// One, and what hangs on it after it.
+  std::vector<int> family(int node);
+  std::vector<One> carried(int node, const Item& to);
   void record(Step step);
   void goBack(std::vector<Step>& from, std::vector<Step>& to);
 
@@ -124,6 +139,8 @@ class Arranger {
   Handles handles_ = Handles::Move;
   std::map<int, EntityId> things_;
   std::map<EntityId, int> numbers_;
+  /// By all that they ever were: a thing that is changed is another one.
+  std::map<EntityId, int> once_;
   std::optional<Drag> drag_;
   std::vector<Step> undo_, redo_;
   /// The last step may still grow by more of the same.

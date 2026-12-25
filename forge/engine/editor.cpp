@@ -216,7 +216,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     if (engine.shown()) {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
         idl::ForgeNode node;
-        node.id = n.id, node.parent = -1, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : n.item->is == Item::Is::Camera ? 3 : n.item->is == Item::Is::Wax ? 2 : 1;
+        node.id = n.id, node.parent = n.parent, node.name = n.name, node.shape = !n.item ? 5 : n.item->is == Item::Is::Light ? 4 : n.item->is == Item::Is::Camera ? 3 : n.item->is == Item::Is::Wax ? 2 : n.item->is == Item::Is::Group ? 0 : 1;
         s.nodes.push_back(node);
       }
       Arranger& things = engine.arranger();
@@ -362,16 +362,17 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     is->density = std::clamp(density, 0.0f, 30000.0f);
     if (!engine.arranger().change(node, *is, "Density of")) notice("That cannot be fixed where it is.");
   }
-  int32_t AddNode(uint8_t kind, int32_t) override {
+  int32_t AddNode(uint8_t kind, int32_t on) override {
     switch (kind) {
-      case 1: return engine.arranger().add(Item::Is::Box);
-      case 2: return engine.arranger().add(Item::Is::Ball);
-      case 3: return engine.arranger().add(Item::Is::Sheet);
-      case 4: return engine.arranger().add(Item::Is::Wax);
-      case 5: return engine.arranger().add(Item::Is::Camera);
-      case 6: return engine.arranger().add(Item::Is::Light);
-      case 8: return engine.arranger().add(Item::Is::Crate);
-      case 10: return engine.arranger().add(Item::Is::Ship);
+      case 0: return engine.arranger().add(Item::Is::Group, on);
+      case 1: return engine.arranger().add(Item::Is::Box, on);
+      case 2: return engine.arranger().add(Item::Is::Ball, on);
+      case 3: return engine.arranger().add(Item::Is::Sheet, on);
+      case 4: return engine.arranger().add(Item::Is::Wax, on);
+      case 5: return engine.arranger().add(Item::Is::Camera, on);
+      case 6: return engine.arranger().add(Item::Is::Light, on);
+      case 8: return engine.arranger().add(Item::Is::Crate, on);
+      case 10: return engine.arranger().add(Item::Is::Ship, on);
       // They come when the scene is open again, and are chosen then.
       case 7:
         if (engine.shown() && engine.shown()->groundSpec()) return notice("There is ground already. Each world of a scene has one."), -1;
@@ -463,9 +464,8 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   idl::ForgeImport ImportModel(nprpc::flat::Span<char> path) override {
     return tried([&] {
       idl::ForgeImport out;
-      const size_t had = engine.world() ? engine.world()->everything().size() : 0;
       out.root = engine.arranger().import(str(path), out.skipped);
-      out.meshes = uint32_t(engine.world()->everything().size() - had);
+      for (const Arranger::Node& n : engine.arranger().nodes()) out.meshes += n.id >= out.root && n.item && n.item->is == Item::Is::Model;
       return out;
     });
   }

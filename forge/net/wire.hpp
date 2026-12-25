@@ -389,6 +389,8 @@ void io(A& a, WaxSpec& s) {
   needs(a, w.lo.x < w.hi.x && w.lo.y < w.hi.y && w.lo.z < w.hi.z);
 }
 template <class A>
+void io(A& a, GroupSpec& s) { io(a, s.pose), io(a, s.sides); }
+template <class A>
 void io(A& a, SpringSpec& s) { io(a, s.at), io(a, s.flow); }
 
 template <class A>

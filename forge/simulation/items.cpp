@@ -90,7 +90,8 @@ constexpr std::optional<Guise::Form> formOf(Item::Is is) {
     case Item::Is::Ship:
     case Item::Is::Light:
     case Item::Is::Camera:
-    case Item::Is::Wax: break;
+    case Item::Is::Wax:
+    case Item::Is::Group: break;
   }
   return std::nullopt;
 }
@@ -102,8 +103,10 @@ std::optional<Item> Simulation::World::item(EntityId id) const {
   Item out;
   out.on = registry.get<On>(e).on, out.density = 0;
   if (const auto it = names.find(id); it != names.end()) out.name = it->second;
+  if (const auto it = hung.find(id); it != hung.end()) out.under = it->second;
   if (const LightSpec* light = registry.try_get<LightSpec>(e)) return out.is = Item::Is::Light, out.pose = light->pose, out.light = light->light, out;
   if (const CameraSpec* camera = registry.try_get<CameraSpec>(e)) return out.is = Item::Is::Camera, out.pose = camera->pose, out.lens = camera->lens, out;
+  if (const GroupSpec* group = registry.try_get<GroupSpec>(e)) return out.is = Item::Is::Group, out.pose = group->pose, out.sides = group->sides, out;
   if (const WaxSpec* wax = registry.try_get<WaxSpec>(e))
     return out.is = Item::Is::Wax, out.pose = wax->pose, out.sides = wax->sides, out.surface = wax->surface, out.wax = wax->wax, out;
   const Loose* loose = registry.try_get<Loose>(e);
@@ -137,11 +140,24 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   const auto within = [](float v, float lo, float hi) { return v >= lo && v <= hi; };
   if (!in || !good(as.pose.at.x) || !good(as.pose.at.y) || !good(as.pose.at.z) || !within(as.density, 0, 30000)) return {};
   const auto form = formOf(as.is);
-  if ((form || as.is == Item::Is::Wax) && !(std::min({s.x, s.y, s.z}) >= 0.01f && std::max({s.x, s.y, s.z}) <= 10000)) return {};
+  if ((form || as.is == Item::Is::Wax || as.is == Item::Is::Group) && !(std::min({s.x, s.y, s.z}) >= 0.01f && std::max({s.x, s.y, s.z}) <= 10000)) return {};
   const Surface& f = as.surface;
   if (!within(f.opacity, 0, 1) || !within(f.emissive, 0, 100) || !within(f.metallic, 0, 1) || !within(f.roughness, 0, 1) || !within(f.checker, 0, 10000) ||
       !within(f.bends, 0, 10) || !within(f.thickness, 0, 10000) || !within(std::min({f.color.x, f.color.y, f.color.z}), 0, 100) || !within(std::max({f.color.x, f.color.y, f.color.z}), 0, 100))
     return {};
+  if (as.is == Item::Is::Group && as.density > 0) return {};
+  // On something that is there, and not on what hangs on it.
+  int deep = 0;
+  for (EntityId up = as.under; up;) {
+    const entt::entity e = directory.find(up);
+    if (e == entt::null || registry.get<On>(e).on != as.on || up == instead || ++deep > 256) return {};
+    const auto over = hung.find(up);
+    up = over == hung.end() ? EntityId{} : over->second;
+  }
+  const auto hang = [&](EntityId id) {
+    if (as.under) hung[id] = as.under;
+    else hung.erase(id);
+  };
   std::shared_ptr<const Glb> glb;
   if (as.is == Item::Is::Model) {
     std::string ignored;
@@ -175,13 +191,13 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
   if (const auto old = instead ? this->item(instead) : std::nullopt) {
     const entt::entity e = directory.find(instead);
     Item same = *old;
-    same.pose = as.pose, same.name = as.name;
+    same.pose = as.pose, same.name = as.name, same.under = as.under;
     if (as.is == Item::Is::Ship) same.sides = as.sides, same.surface = as.surface;
     if (as.is != Item::Is::Light) same.light = as.light;
     if (as.is != Item::Is::Camera) same.lens = as.lens;
     if (as.is != Item::Is::Wax) same.wax = as.wax;
     if (same == as) {
-      names[instead] = as.name;
+      names[instead] = as.name, hang(instead);
       if (old->pose == as.pose) return instead;
       if (registry.all_of<Loose>(e)) {
         // It is who it was, and only somewhere else.
@@ -209,6 +225,8 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
     made = camera(*in, {as.pose, as.lens});
   } else if (as.is == Item::Is::Wax) {
     made = lava(*in, {as.pose, as.sides, as.surface, as.wax});
+  } else if (as.is == Item::Is::Group) {
+    made = group(*in, {as.pose, as.sides});
   } else if (as.density > 0) {
     LooseSpec spec = LooseSpec::box(as.sides, as.density, as.pose.at);
     if (ball) spec.hull = ballHull(as.sides);
@@ -223,11 +241,13 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
     made = structure(*in, {as.pose, {{{}, as.sides * 0.5f, false}}});
   }
   if (!made) return {};
-  names[made] = as.name;
+  names[made] = as.name, hang(made);
   if (form) guises[made] = {*form, as.sides, as.surface, as.model, as.mesh};
   if (instead) {
     for (auto& [node, thing] : authored.things)
       if (thing == instead) thing = made;
+    for (auto& [thing, on] : hung)
+      if (on == instead) on = made;
     remove(instead);
   }
   return made;

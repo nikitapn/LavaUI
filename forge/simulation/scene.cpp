@@ -264,10 +264,9 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     static const std::map<std::string, std::pair<Item::Is, float>> known{{"cube", {Item::Is::Box, 1}}, {"crate", {Item::Is::Crate, 0.6f}},
         {"sphere", {Item::Is::Ball, 1}}, {"plane", {Item::Is::Sheet, 1}}, {"ship", {Item::Is::Ship, 1}}};
     const auto is = known.find(kind);
-    if (!n.mesh && !n.light && !n.camera && !n.volume) {
-      if (n.loose) left("loose things without a shape");
-      continue;
-    }
+    if (n.voxel || n.terrain) continue;
+    const bool group = !n.mesh && !n.light && !n.camera && !n.volume;
+    if (group && n.loose) left("loose things without a shape");
     const scenefile::Asset* asset = n.mesh && n.mesh->asset ? &*n.mesh->asset : nullptr;
     if ((n.mesh && !asset && is == known.end()) || (!n.rotation.empty() && n.rotation.size() != 4)) {
       left("meshes of an unknown shape");
@@ -275,7 +274,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     }
     Place at = placeOf(n, nodes);
     const Placed* host = landOf(&n, at.pose.at);
-    Item item{.is = asset ? Item::Is::Model : n.mesh ? is->second.first : n.volume ? Item::Is::Wax : n.light ? Item::Is::Light : Item::Is::Camera, .pose = within(host, at.pose), .density = n.loose ? n.loose->density : 0, .on = in(host).id, .name = n.name};
+    Item item{.is = group ? Item::Is::Group : asset ? Item::Is::Model : n.mesh ? is->second.first : n.volume ? Item::Is::Wax : n.light ? Item::Is::Light : Item::Is::Camera, .pose = within(host, at.pose), .density = n.loose && !group ? n.loose->density : 0, .on = in(host).id, .name = n.name};
     if (asset) {
       item.sides = at.scale, item.model = beside(asset->path).string(), item.mesh = asset->index;
       if (std::string why; !model(item.model, why)) {
@@ -285,6 +284,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     } else if (n.mesh) {
       item.sides = at.scale * is->second.second;
     }
+    if (group) item.sides = at.scale;
     if (item.is == Item::Is::Wax) {
       const scenefile::Volume& v = *n.volume;
       Wax& w = item.wax;
@@ -316,7 +316,16 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
                     n.light->innerAngleDegrees, n.light->outerAngleDegrees};
     if (n.camera) item.lens = {n.camera->fovDegrees, n.camera->near, n.camera->far, n.camera->width, n.camera->height, n.camera->transparent};
     if (const EntityId made = arrange(item)) authored.things[n.id] = made;
-    else left(n.loose ? "loose things that cannot be so" : "things of no size");
+    else if (!group) left(n.loose ? "loose things that cannot be so" : "things of no size");
+  }
+
+  // They may come in any order.
+  for (const auto& n : scene.nodes) {
+    const auto thing = authored.things.find(n.id), over = authored.things.find(n.parent);
+    if (thing == authored.things.end() || over == authored.things.end()) continue;
+    Item is = *item(thing->second);
+    is.under = over->second;
+    arrange(is, thing->second);
   }
 
   // MARK: Parts

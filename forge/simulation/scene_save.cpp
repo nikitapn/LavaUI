@@ -6,6 +6,7 @@
 #include <cmath>
 #include <glaze/glaze.hpp>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -136,7 +137,7 @@ void wear(Json& n, const Item& is) {
     to["width"] = int64_t(l.width), to["height"] = int64_t(l.height), to["transparent"] = l.clear;
     return;
   }
-  if (is.is == Item::Is::Ship) return;
+  if (is.is == Item::Is::Ship || is.is == Item::Is::Group) return;
   if (is.is == Item::Is::Wax) {
     const Wax& w = is.wax;
     const Wax::Drive& d = w.drive;
@@ -277,12 +278,19 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
     for (bool more = !gone.empty(); more;) {
       more = false;
       for (const Json& n : nodes)
-        if (gone.contains(whole(under(n, "parent"))) && gone.insert(whole(under(n, "id"))).second) more = true;
+        if (const auto live = things.find(int32_t(whole(under(n, "id")))); (live == things.end() || !item(live->second)) && gone.contains(whole(under(n, "parent"))) && gone.insert(whole(under(n, "id"))).second) more = true;
     }
     std::erase_if(nodes, [&](const Json& n) { return gone.contains(whole(under(n, "id"))); });
     std::erase_if(things, [&](const auto& is) { return gone.contains(is.first); });
 
+    nodes.reserve(nodes.size() + registry.view<Id>().size());  // they are pointed at
     std::map<int64_t, const Json*> known;
+    std::map<EntityId, int32_t> numbers;
+    for (const auto& [node, thing] : things) numbers[thing] = node;
+    const auto hangs = [&](const Item& is) {
+      const auto it = is.under ? numbers.find(is.under) : numbers.end();
+      return int64_t(it == numbers.end() ? -1 : it->second);
+    };
     int32_t last = 0;
     for (const Json& n : nodes) known[whole(under(n, "id"))] = &n, last = std::max(last, int32_t(whole(under(n, "id"), 0)));
     std::set<EntityId> had;
@@ -291,6 +299,8 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       if (it == things.end()) continue;
       had.insert(it->second);
       const Item is = *item(it->second);
+      // One that hung on what is gone is on nothing.
+      if (const int64_t on = hangs(is), was = whole(under(n, "parent")); on >= 0 ? on != was : gone.contains(was)) n["parent"] = on;
       // What it hangs on, if it is still in the world that is in.
       bool here = true;
       int depth = 0;
@@ -335,22 +345,33 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
     std::set<EntityId> came;
     for (const auto [e, id] : registry.view<Id>().each())
       if (!had.contains(id.id) && item(id.id)) came.insert(id.id);
-    for (const EntityId id : came) {
+    // What others hang on first.
+    std::vector<EntityId> order;
+    const std::function<void(EntityId)> visit = [&](EntityId id) {
+      if (came.erase(id)) visit(item(id)->under), order.push_back(id);
+    };
+    while (!came.empty()) visit(*came.begin());
+    for (const EntityId id : order) {
       const Item is = *item(id);
+      const int64_t on = hangs(is);
+      const auto over = known.find(on);
+      const Place up = over == known.end() ? Place{} : placeOf(*over->second, known);
       const Vec3 scale = scaleOf(is);
       const Pose pose = inScene(is.on, is.pose);
-      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane"}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera", "Wax"};
+      static constexpr const char *shape[] = {"cube", "ship", "crate", "sphere", "plane"}, *called[] = {"Box", "Ship", "Crate", "Sphere", "Plane", "Light", "Model", "Camera", "Wax", "Group"};
       Json n;
-      n["id"] = int64_t(++last), n["parent"] = int64_t(-1);
+      n["id"] = int64_t(++last), n["parent"] = on;
       n["name"] = !is.name.empty() ? is.name : called[size_t(is.is)];
-      n["position"] = list(pose.at), n["rotation"] = list(pose.turn), n["scale"] = list(scale.x, scale.y, scale.z);
+      const DVec3 p = turnedBack(up.pose.turn, pose.at - up.pose.at);
+      n["position"] = list(DVec3{p.x / up.scale.x, p.y / up.scale.y, p.z / up.scale.z}), n["rotation"] = list(normalized(up.pose.turn.inverse() * pose.turn));
+      n["scale"] = list(scale.x / up.scale.x, scale.y / up.scale.y, scale.z / up.scale.z);
       if (is.is == Item::Is::Model) n["mesh"]["asset"]["path"] = fs::proximate(is.model, folder, failed).string(), n["mesh"]["asset"]["index"] = int64_t(is.mesh);
       else if (is.is < Item::Is::Light) n["mesh"]["primitive"]["_0"] = shape[size_t(is.is)];
       wear(n, is);
       if (!under(n, "color")) n["color"] = list(0.8, 0.8, 0.8, 1.0);
       if (is.density > 0) n["loose"]["density"] = number(is.density);
       nodes.push_back(std::move(n));
-      things[last] = id;
+      things[last] = id, numbers[id] = last, known[last] = &nodes.back();
     }
   }
 
