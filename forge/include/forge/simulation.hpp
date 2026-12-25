@@ -187,6 +187,13 @@ struct PiecesSpec {
   Grid grid;
   std::vector<Piece> pieces;
 };
+/// They are cut from a grid by so many cells.
+constexpr int kChunk = 32;
+/// Whether anything of one such piece may be as near as `within` to the way
+/// from `a` to `b`, m. A part belongs to the piece its lowest cell is in, and
+/// may look out of it.
+bool near(const Grid& grid, const Cell& chunk, DVec3 a, DVec3 b, double within);
+Cell chunkOf(const Cell& cell);
 /// What of them stays put, along the axes of their grid.
 std::vector<BlocksSpec::Block> blocksOf(const PiecesSpec& pieces, const Parts& parts);
 
@@ -358,6 +365,9 @@ class Shown {
   virtual void lookFrom(DVec3 eye, WorldId on = 0) = 0;
   virtual WaterReport water(WorldId on = 0) const = 0;
   virtual Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const = 0;
+  /// Pieces of what is built as near as that to the way from `a` to `b`, and
+  /// maybe a few more.
+  virtual std::vector<PiecesSpec> built(DVec3 a, DVec3 b, double within, WorldId on = 0) const = 0;
   /// Where a ray from anywhere meets the ground itself.
   virtual std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const = 0;
 };
@@ -484,6 +494,7 @@ class Simulation : public Shown {
   std::optional<std::vector<uint8_t>> sharedRivers(uint64_t& since, WorldId on = 0) const;
   void lookFrom(DVec3 eye, WorldId on = 0) override;
   Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const override;
+  std::vector<PiecesSpec> built(DVec3 a, DVec3 b, double within, WorldId on = 0) const override;
   std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const override;
   /// With LateWater::Lag, for whoever ticks faster than time goes by: waits
   /// until the water's step is done, so that it is not late for the next tick.

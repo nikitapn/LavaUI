@@ -491,6 +491,12 @@ class ABuilding(unittest.TestCase):
                 self.assertEqual([t["part"] for t in engine("things", kind="lamp")["things"]], [made["part"]])
                 pieces = [p["kind"] for t in engine("things", kind="pieces")["things"] for p in t["pieces"]]
                 self.assertEqual(sorted(pieces), ["power.lamp", "struct.cement.4", "struct.cement.4", "struct.gate.sluice"])
+                # Pointed at the end of the brick wall, another one goes there.
+                there = engine("snap", kind="struct.cement.4", look_from=[12, 1.5, 0.5], target=[4, 1.5, 0.5])
+                self.assertEqual((there["by"], there["cell"], there["construct"], there["fits"]), ("part", [28, -4, 0], town, True))
+                beside = engine("build", kind="struct.cement.4", look_from=[12, 1.5, 0.5], target=[4, 1.5, 0.5])["part"]
+                self.assertEqual(engine("snap", kind="struct.cement.4", look_from=[16, 1.5, 0.5], target=[4, 1.5, 0.5])["part"], beside)
+                engine("unbuild", part=beside)
                 plc = engine("build", kind="logic.plc", construct=town, cell=[8, 0, -12])["part"]
                 self.assertEqual(engine("get_program", part=plc)["state"], "empty")
                 engine("program", part=plc, source="PROGRAM Main\n x := 1;\nEND_PROGRAM\n", name="Mine")

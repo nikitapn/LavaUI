@@ -178,7 +178,6 @@ struct Land {
 };
 
 /// How many cells a piece of a construct is wide.
-constexpr int kChunk = 32;
 
 struct Construct {
   uint32_t id = 0;

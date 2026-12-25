@@ -95,6 +95,7 @@ class Remote : public Shown {
   void lookFrom(DVec3 eye, WorldId on = 0) override;
   WaterReport water(WorldId on = 0) const override;
   Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const override;
+  std::vector<PiecesSpec> built(DVec3 a, DVec3 b, double within, WorldId on = 0) const override;
   std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const override;
 
  private:

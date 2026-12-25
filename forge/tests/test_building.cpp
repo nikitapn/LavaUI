@@ -7,7 +7,7 @@
 #include <set>
 #include <thread>
 
-#include "forge/simulation.hpp"
+#include "forge/snap.hpp"
 
 namespace forge {
 namespace {
@@ -312,6 +312,123 @@ TEST_F(Site, WhatIsBuiltIsTheSameAfterASave) {
     if (std::holds_alternative<PiecesSpec>(*sim->thing(id))) {
       EXPECT_FALSE(sim->remove(id)) << "a piece of the grid is not a thing to take";
     }
+}
+
+/// Pointed at from `from` to `to`.
+struct Pointed : Site {
+  std::optional<Placing> at(const std::string& kind, DVec3 from, DVec3 to, uint8_t rot = 0, int step = 1) {
+    return snap(*sim, {from, Vec3(to - from)}, {kind, rot, 0, step, 0});
+  }
+  /// It can be built just as it was said, or cannot.
+  Simulation::Made put(const std::optional<Placing>& p) {
+    const auto made = sim->build(p->build);
+    EXPECT_EQ(made.outcome == Outcome::Done, p->fits);
+    return made;
+  }
+};
+
+TEST_F(Pointed, PartsGoOnTheGroundAndJoinWhatIsNear) {
+  const auto first = at("struct.cement.2", {3.1, 10, 3.1}, {3.1, 0, 3.1}, 0, 4);
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->by, Placing::By::Ground);
+  EXPECT_EQ(first->build.construct, 0u);
+  EXPECT_EQ(first->build.cell, (Cell{12, -4, 12})) << "every four cells, and its foot in the ground";
+  EXPECT_EQ(at("struct.cement.2", {-3.1, 10, -3.1}, {-3.1, 0, -3.1}, 0, 4)->build.cell, (Cell{-16, -4, -16}));
+  const auto made = put(first);
+  const auto near = at("struct.cement.2", {12, 10, 3}, {12, 0, 3}), far = at("struct.cement.2", {40, 10, 3}, {40, 0, 3});
+  EXPECT_EQ(near->build.construct, made.part.construct);
+  EXPECT_EQ(near->build.cell, (Cell{48, -4, 12}));
+  EXPECT_EQ(far->build.construct, 0u) << "that is another place";
+  EXPECT_FALSE(at("struct.cement.2", {0, 10, 0}, {0, 20, 0})) << "the sky";
+  EXPECT_FALSE(at("no.such", {0, 10, 0}, {0, 0, 0}));
+  // Pointed at the ground just before a wall one hits its foot, down below.
+  EXPECT_EQ(at("struct.cement.2", {4, 4, 9}, {4, -0.01, 4.4})->by, Placing::By::Ground);
+}
+
+TEST_F(Pointed, WallsLineUp) {
+  const auto wall = put(at("struct.cement.4", {0.1, 10, 0.1}, {0.1, 0, 0.1}));
+  const PartDef& def = *sim->parts()->find("struct.cement.4");
+  const double wide = (def.bounds.hi[0] + 1) * 0.25, thick = (def.bounds.hi[2] + 1) * 0.25;
+  // At its end, high or low: level with it, and flush.
+  for (const double y : {0.4, 1.5, 2.8}) {
+    const auto beside = at("struct.cement.4", {wide + 6, y, thick / 2}, {0, y, thick / 2});
+    ASSERT_TRUE(beside);
+    EXPECT_EQ(beside->by, Placing::By::Part);
+    EXPECT_EQ(beside->to, wall.part);
+    EXPECT_EQ(beside->build.cell, (Cell{def.bounds.hi[0] + 1, -4, 0})) << y;
+    EXPECT_TRUE(beside->fits);
+  }
+  const auto other = at("struct.cement.4", {-6, 1, thick / 2}, {0, 1, thick / 2});
+  EXPECT_EQ(other->build.cell, (Cell{-def.bounds.hi[0] - 1, -4, 0}));
+  put(other);
+  // On top of it.
+  EXPECT_EQ(at("struct.cement.4", {0.3, 12, 0.1}, {0.3, 0, 0.1})->build.cell, (Cell{0, -4 + def.bounds.hi[1] + 1, 0}));
+  // A lamp on its face, where one points.
+  const auto lamp = at("logic.plc", {1.1, 1.1, 8}, {1.1, 1.1, 0});
+  ASSERT_TRUE(lamp);
+  EXPECT_EQ(lamp->by, Placing::By::Part);
+  EXPECT_EQ(lamp->build.cell, (Cell{4, 4, def.bounds.hi[2] + 1}));
+  EXPECT_TRUE(put(lamp).part.part);
+  // Something is there now.
+  ASSERT_TRUE(other);
+  const auto again = at("struct.cement.4", {-wide - 6, 1, 0.1}, {0, 1, 0.1});
+  EXPECT_EQ(again->build.cell, (Cell{-2 * (def.bounds.hi[0] + 1), -4, 0}));
+}
+
+TEST_F(Pointed, PipesFindTheirEnds) {
+  const auto pipe = put(at("pipe.straight.4", {0.1, 10, 0.1}, {0.1, 0, 0.1}));
+  const uint32_t c = pipe.part.construct;
+  // Not quite at its end, which is at z = 1.
+  for (uint8_t rot = 0; rot < 4; ++rot) {
+    const auto elbow = at("pipe.elbow90", {0.3, 1.2, 4}, {0.2, 0.2, 1}, rot);
+    ASSERT_TRUE(elbow);
+    EXPECT_EQ(elbow->by, Placing::By::Port);
+    EXPECT_EQ(elbow->to, pipe.part);
+    EXPECT_EQ(elbow->build.cell, (Cell{0, 0, 4}));
+    EXPECT_EQ(Turned::at(elbow->build.rot)(Way(5)), Way(5)) << "face to face";
+  }
+  std::set<uint8_t> ways;
+  for (uint8_t rot = 0; rot < 4; ++rot) ways.insert(at("pipe.elbow90", {0.3, 1.2, 4}, {0.2, 0.2, 1}, rot)->build.rot);
+  EXPECT_EQ(ways.size(), 4u) << "round and round";
+  // Where one way round is blocked it takes the next.
+  const auto tank = at("pipe.tank.small", {0.3, 1.2, 4}, {0.2, 0.2, 1});
+  ASSERT_TRUE(tank && tank->fits);
+  const CellBox room = Piece{0, "", tank->build.cell, tank->build.rot}.on(sim->parts()->find("pipe.tank.small")->bounds);
+  // At the corner of it that is farthest from the pipe.
+  Cell corner = room.hi;
+  for (size_t i = 0; i < 2; ++i)
+    if (std::abs(room.lo[i]) > std::abs(room.hi[i])) corner[i] = room.lo[i];
+  const auto block = Site::put("pipe.elbow90", corner, c);
+  ASSERT_EQ(block.outcome, Outcome::Done);
+  const auto round = at("pipe.tank.small", {0.3, 1.2, 4}, {0.2, 0.2, 1});
+  EXPECT_TRUE(round->fits);
+  EXPECT_NE(round->build.rot, tank->build.rot);
+  EXPECT_EQ(sim->unbuild(block.part), Outcome::Done);
+  const DVec3 over{0.15, 3, 1.05}, end{0.15, 0, 1};
+  EXPECT_EQ(at("pipe.elbow90", over, end)->to, pipe.part);
+  put(at("pipe.pump", {0.3, 1.2, 4}, {0.2, 0.2, 1}));
+  EXPECT_NE(at("pipe.elbow90", over, end)->by, Placing::By::Port) << "that end is taken";
+  run(1);
+  EXPECT_EQ(built().size(), 2u);
+  EXPECT_EQ(built()[1].cell, (Cell{0, 0, 4}));
+  EXPECT_EQ(c, 1u);
+}
+
+TEST(PointedAtAPlanet, ItStandsUpright) {
+  Simulation sim;
+  std::string error;
+  ASSERT_TRUE(sim.setParts(kParts, error)) << error;
+  ASSERT_TRUE(sim.setGround({.recipe = {}, .planet = {}, .extent = 640, .depth = 8, .seed = 10}, error)) << error;
+  const DVec3 up = normalized(DVec3{1, 2, -0.5});
+  const double high = sim.settings().planetRadius + 60;
+  const auto p = snap(sim, {up * high, Vec3(up * -1)}, {"struct.cement.2"});
+  ASSERT_TRUE(p);
+  EXPECT_NEAR(dot(DVec3(p->grid.pose.turn.turn({0, 1, 0})), up), 1, 1e-6);
+  const auto made = sim.build(p->build);
+  ASSERT_EQ(made.outcome, Outcome::Done);
+  const auto beside = snap(sim, {up * high + normalized(cross(up, DVec3{0, 1, 0})) * 10, Vec3(up * -1)}, {"struct.cement.2"});
+  ASSERT_TRUE(beside);
+  EXPECT_EQ(beside->build.construct, made.part.construct);
 }
 
 /// A pool with a turbine in its wall, and two controllers on its line.

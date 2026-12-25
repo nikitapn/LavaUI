@@ -1,0 +1,47 @@
+#pragma once
+// Where a part goes when somebody points somewhere: with a port to one that is
+// open, against what is built, or on the ground. The same for a player who
+// looks at a ghost of it, a brush and the agent; whether it may be built is
+// for the world to say, which is asked with `Placing::build` as it is.
+#include <optional>
+
+#include "forge/simulation.hpp"
+
+namespace forge {
+
+struct Pointing {
+  DVec3 from;
+  /// Of any length.
+  Vec3 ray;
+  WorldId on = 0;
+  /// How far off it is pointed at anything, m.
+  double reach = 250;
+};
+
+struct Wish {
+  std::string kind;
+  /// Against a port it only says how far round the pipe it is turned.
+  uint8_t rot = 0;
+  /// Which of its ports it is to be joined by, if that one fits.
+  uint8_t port = 0;
+  /// On the ground it keeps to every so many cells.
+  int step = 1;
+  uint8_t material = 0;
+};
+
+struct Placing {
+  enum class By : uint8_t { Port, Part, Ground };
+  Build build;
+  By by = By::Ground;
+  /// What it was put to.
+  PartRef to{};
+  /// The grid it is on, also one that is still to be begun.
+  Grid grid{};
+  /// There is room for it as far as is known here.
+  bool fits = true;
+};
+
+/// None when it is pointed at nothing, or there is no such kind.
+std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& wish);
+
+}  // namespace forge

@@ -849,6 +849,17 @@ std::optional<ProgramState> Remote::program(EntityId id) const {
   return it == programs_.end() ? std::nullopt : std::optional(it->second);
 }
 
+std::vector<PiecesSpec> Remote::built(DVec3 a, DVec3 b, double within, WorldId on) const {
+  std::vector<PiecesSpec> out;
+  for (const auto& [id, known] : things_) {
+    const auto* p = std::get_if<PiecesSpec>(&known.thing);
+    if (!p || known.on != on || !known_ || p->pieces.empty()) continue;
+    const PartDef* first = known_->find(p->pieces[0].kind);
+    if (first && near(p->grid, chunkOf(p->pieces[0].on(first->bounds).lo), a, b, within)) out.push_back(*p);
+  }
+  return out;
+}
+
 PartRef Remote::partOf(EntityId id) const {
   const auto it = things_.find(id);
   return it == things_.end() ? PartRef{} : it->second.part;

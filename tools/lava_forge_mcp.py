@@ -95,6 +95,9 @@ BUILDING = {
     "heading": PLACE,
     "cell": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
     "rot": {"type": "integer", "minimum": 0, "maximum": 23},
+    "look_from": PLACE,
+    "target": PLACE,
+    "step": {"type": "integer", "description": "On the ground, every so many cells"},
     "material": {"type": "integer", "description": "Of blocks: 0 concrete, 1 brick, 2 dark stone, 3 steel"},
     "part": {"type": "string", "description": "construct:part, e.g. 1:4"},
 }
@@ -157,6 +160,12 @@ WORLD_TOOLS: dict[str, dict] = {
         "Put a part on the 0.25 m grid of a construct, or begin one at a place; says which part it is, as construct:part. "
         "What stands there already is in things of kind pieces.",
         ["kind"], world=WORLD, **{k: v for k, v in BUILDING.items() if k != "part"},
+    ),
+    "snap": world_tool(
+        "Where a part would go that is pointed at from look_from to target: to an open port, against a part, or on the ground. "
+        "build and act build take the same two instead of a cell.",
+        ["kind", "look_from", "target"], world=WORLD, **{k: BUILDING[k] for k in ("kind", "rot", "material", "look_from", "target", "step")},
+        port={"type": "integer", "description": "Which of its ports to join by"},
     ),
     "unbuild": world_tool("Take a part away, with its cables.", ["part"], part=BUILDING["part"]),
     "tie": world_tool("Tie a cable between two parts, or take it away with on false.", ["part", "to"],

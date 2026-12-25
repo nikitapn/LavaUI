@@ -1,5 +1,7 @@
 #include "agent.hpp"
 
+#include "forge/snap.hpp"
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -13,6 +15,8 @@
 #include <glaze/glaze.hpp>
 #include <span>
 #include <stdexcept>
+
+#include "forge/snap.hpp"
 
 namespace forge {
 
@@ -28,7 +32,8 @@ struct AgentAsk {
   std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
   std::optional<std::vector<int>> cell;
-  std::optional<uint32_t> construct, rot, material;
+  std::optional<uint32_t> construct, rot, material, port;
+  std::optional<int> step;
   std::optional<std::string> part, to, source;
   std::optional<int> side, to_side;
   std::optional<float> open;
@@ -105,6 +110,11 @@ struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64, part;
   std::optional<std::vector<std::string>> kinds, console;
+  /// Where a part would go.
+  std::optional<std::string> by;
+  std::optional<std::array<int, 3>> cell;
+  std::optional<uint32_t> construct, rot;
+  std::optional<bool> fits;
   /// Of a controller.
   std::optional<std::string> state, source, why, name;
   std::optional<uint64_t> scans;
@@ -290,8 +300,18 @@ void Agent::handle(const std::string& line, Answer answer) {
     if (which >= shown().worlds()) throw std::runtime_error("there is no world " + std::to_string(which));
     return WorldId(which);
   };
+  // What a part would be put to, that somebody points at from there.
+  const auto pointing = [&]() -> Placing {
+    const DVec3 from = place(need(ask.look_from, "look_from"));
+    const auto p = snap(shown(), {from, Vec3(place(need(ask.target, "target")) - from), on()},
+                        {need(ask.kind, "kind"), uint8_t(std::min(ask.rot.value_or(0), 255u)), uint8_t(std::min(ask.port.value_or(0), 255u)), ask.step.value_or(1),
+                         uint8_t(ask.material.value_or(0))});
+    if (!p) throw std::runtime_error("nothing is there to build on, or there is no such part");
+    return *p;
+  };
   // On the grid of a construct, or the first of one at a place, up from the ground.
   const auto building = [&]() -> Build {
+    if (ask.look_from) return pointing().build;
     Build b{.construct = ask.construct.value_or(0), .kind = need(ask.kind, "kind"), .rot = uint8_t(ask.rot.value_or(0)), .material = uint8_t(ask.material.value_or(0))};
     if (ask.rot.value_or(0) >= uint32_t(Turned::kWays)) throw std::runtime_error("there are 24 ways to turn a part");
     if (ask.cell) {
@@ -466,6 +486,11 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (made.outcome != Outcome::Done) throw std::runtime_error(said(made.outcome));
       if (made.part.construct) reply.part = name(made.part);
       if (const EntityId machine = w.part(made.part)) reply.thing = name(machine);
+    } else if (cmd == "snap") {
+      const Placing p = pointing();
+      reply.by = p.by == Placing::By::Port ? "port" : p.by == Placing::By::Part ? "part" : "ground";
+      reply.cell = p.build.cell, reply.construct = p.build.construct, reply.rot = p.build.rot, reply.fits = p.fits;
+      if (p.to.construct) reply.part = name(p.to);
     } else if (cmd == "program") {
       if (const Outcome o = world().program(programming()); o != Outcome::Done) throw std::runtime_error(said(o));
     } else if (cmd == "get_program") {

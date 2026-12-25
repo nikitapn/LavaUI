@@ -14,6 +14,7 @@
 #include "forge/net/nearby.hpp"
 #include "forge/net/remote.hpp"
 #include "forge/ship.hpp"
+#include "forge/snap.hpp"
 #include "forge/water_look.hpp"
 #include "../simulation/levels.hpp"
 #include "lava_forge_physics.h"
@@ -327,6 +328,21 @@ TEST_F(Net, TheyBuildTogether) {
     EXPECT_EQ(c->world->partOf(id), gate.part);
     agree(*c->world);
   }
+
+  // Pointed at the same, a part goes to the same place for all of them.
+  int parts = 0;
+  for (int i = 0; i < 60; ++i) {
+    const Pointing p{here + DVec3{0, 1.6, 0}, {float(i % 10) * 0.15f - 0.7f, float(i / 10) * 0.1f - 0.4f, 1}};
+    const auto there = snap(sim, p, {"struct.cement.2"}), seen = snap(*a.world, p, {"struct.cement.2"});
+    ASSERT_EQ(there.has_value(), seen.has_value());
+    if (!there) continue;
+    parts += there->by == Placing::By::Part;
+    EXPECT_EQ(there->to, seen->to);
+    EXPECT_EQ(there->build.cell, seen->build.cell);
+    EXPECT_EQ(there->build.construct, seen->build.construct);
+    EXPECT_EQ(there->fits, seen->fits);
+  }
+  EXPECT_GT(parts, 20);
 
   // It is shut, and guessed so: nobody is put back from behind it.
   const uint32_t corrections = a.world->report().corrections;

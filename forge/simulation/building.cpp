@@ -4,6 +4,7 @@
 // one wall, nor told to who sees only the end of it.
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <unordered_map>
 
 #include "world.hpp"
@@ -11,10 +12,6 @@
 namespace forge {
 
 namespace {
-Cell chunkOf(const Cell& c) {
-  const auto down = [](int v) { return v >= 0 ? v / kChunk : -((kChunk - 1 - v) / kChunk); };
-  return {down(c[0]), down(c[1]), down(c[2])};
-}
 template <class F>
 void eachChunk(const CellBox& box, F f) {
   const Cell a = chunkOf(box.lo), b = chunkOf(box.hi);
@@ -39,6 +36,28 @@ Ground::Box round(const Pose& pose, Vec3 middle, Vec3 half) {
                   std::abs(x.z) + std::abs(y.z) + std::abs(z.z)};
   const DVec3 at = pose.at + DVec3(pose.turn.turn(middle));
   return {at - far, at + far};
+}
+
+Cell chunkOf(const Cell& c) {
+  const auto down = [](int v) { return v >= 0 ? v / kChunk : -((kChunk - 1 - v) / kChunk); };
+  return {down(c[0]), down(c[1]), down(c[2])};
+}
+bool near(const Grid& grid, const Cell& chunk, DVec3 a, DVec3 b, double within) {
+  // No part is longer than another chunk.
+  const double side = double(kChunk) * double(grid.cell);
+  const DVec3 middle = grid.out(Vec3{float(chunk[0]) + 1, float(chunk[1]) + 1, float(chunk[2]) + 1} * float(side));
+  const DVec3 way = b - a;
+  const double far = dot(way, way), t = far > 0 ? std::clamp(dot(middle - a, way) / far, 0.0, 1.0) : 0;
+  return length(a + way * t - middle) <= side * std::numbers::sqrt3 + within;
+}
+std::vector<PiecesSpec> Simulation::built(DVec3 a, DVec3 b, double within, WorldId on) const {
+  std::vector<PiecesSpec> out;
+  for (const auto& [id, in] : world_->constructs) {
+    if (in.on != on) continue;
+    for (const auto& [at, chunk] : in.chunks)
+      if (!chunk.own.empty() && near(in.grid, at, a, b, within)) out.push_back(world_->pieces({id, at}));
+  }
+  return out;
 }
 
 std::vector<BlocksSpec::Block> blocksOf(const PiecesSpec& pieces, const Parts& parts) {

@@ -51,7 +51,9 @@ leaves its water behind. Server and guests need the same parts.json.
 by `stc` in a process of its own, with limits, while the world goes on, and is
 run ten times a second for as long as it has power, with so many steps a time.
 Its state goes into a save, so nothing is compiled again. A guest asks how a
-program does rather than being told all the time. Still to come are laying pipes with a brush, touchscreens, and how parts look. [Tests](../forge/tests/test_engine.py) drive the running
+program does rather than being told all the time. [Where a part goes](../forge/include/forge/snap.hpp)
+that somebody points at is worked out from what is shown, alike for a guest,
+the owner and the agent. Still to come are laying pipes with a brush, touchscreens, and how parts look. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
 Several can be in it (stage 4): [net](../forge/net) and
