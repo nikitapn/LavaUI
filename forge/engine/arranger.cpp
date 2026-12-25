@@ -681,6 +681,23 @@ void Arranger::frame() {
         ghost_.on = thing->on;
         mark(*thing, thing->is == Item::Is::Camera ? Vec3{0.45f, 0.6f, 0.75f} : thing->light.color);
       }
+  // A world that is chosen has a ring round it where it is in the sky.
+  if (const Simulation* world = idle ? engine_.world() : nullptr; world && world->sky() && chosen_ >= 0 && size_t(chosen_) < world->worlds() && WorldId(chosen_) != engine_.camera().on) {
+    const Camera& eye = engine_.camera();
+    const auto from = world->settings(eye.on).body, to = world->settings(WorldId(chosen_)).body;
+    const Sky::State now = world->sky()->state(world->skyTime(), eye.eye(), from.value_or(world->sky()->home));
+    for (const Sky::Seen& seen : now.others) {
+      if (seen.body != to.value_or(world->sky()->home)) continue;
+      const Vec3 way(seen.direction), a = normalized(cross(way, std::abs(way.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0})), b = cross(way, a);
+      const float wide = std::tan(std::min(float(seen.angularRadius) * 1.1f + 0.008f, 1.4f));
+      const auto at = [&](int i) {
+        const float t = float(i) * 2 * std::numbers::pi_v<float> / 64;
+        return eye.eye() + DVec3((way + (a * std::cos(t) + b * std::sin(t)) * wide) * 100);
+      };
+      ghost_.on = eye.on;
+      for (int i = 0; i < 64; ++i) ghost_.over.push_back({at(i), at(i + 1), kChosen});
+    }
+  }
   const auto is = item(chosen_);
   if (!is || is->on != engine_.camera().on || !idle) {
     drag_.reset();

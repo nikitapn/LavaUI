@@ -51,6 +51,10 @@ struct AgentAsk {
   std::optional<int> node;
   std::optional<std::string> parameters;
   std::optional<double> day_minutes, tilt_degrees, speed, hour;
+  std::optional<std::vector<float>> rotation, sides;
+  std::optional<float> emissive, metallic, roughness, bends, intensity, range, inner, outer;
+  std::optional<std::string> shines;
+  std::optional<uint32_t> debug;
 };
 
 using Point = std::array<double, 3>;
@@ -132,6 +136,11 @@ struct AgentPool {
   double volume = 0;
   uint32_t tiles = 0, awake = 0, costly = 0;
 };
+struct AgentNode {
+  int node = 0, parent = -1;
+  std::string name, kind, thing;
+  uint32_t world = 0;
+};
 struct AgentReply {
   bool ok = true;
   std::optional<std::string> error, device, world, path, player, thing, outcome, png_base64, part;
@@ -152,6 +161,8 @@ struct AgentReply {
   std::optional<std::string> state, source, why, name;
   std::optional<uint64_t> scans;
   std::optional<int> selected;
+  std::optional<std::vector<AgentNode>> nodes;
+  std::optional<bool> water_aging, studio;
   std::optional<std::string> undoes, redoes;
   std::optional<Point> sides;
   std::optional<float> density;
@@ -170,6 +181,8 @@ struct AgentReply {
   std::optional<AgentServer> server;
   std::optional<AgentSky> sky;
   std::optional<double> gravity, planet_radius, slowest_tick_ms, slowest_frame_ms;
+  /// Of the last picture.
+  std::optional<uint32_t> triangles, draw_calls;
   std::optional<Point> target, eye;
   std::optional<float> distance;
 };
@@ -697,14 +710,22 @@ void Agent::handle(const std::string& line, Answer answer) {
     } else if (cmd == "surround") {
       engine_.surround(ask.path.value_or(""));
     } else if (cmd == "new_scene") {
-      engine_.newScene();
+      return engine_.newScene(later);
     } else if (cmd == "set_ray_tracing") {
       if (ask.enabled) engine_.setRayTracing(*ask.enabled);
       LFRendererStats stats{};
       if (engine_.view()) lf_renderer_stats(engine_.view()->renderer(), &stats);
       reply.ray_tracing = stats.ray_tracing != 0;
     } else if (cmd == "studio") {
-      engine_.setStudio(ask.on.value_or(!engine_.studio()));
+      if (ask.debug && engine_.view()) lf_renderer_set_debug_view(engine_.view()->renderer(), uint8_t(std::min(*ask.debug, 255u)));
+      if (ask.on || !ask.debug) engine_.setStudio(ask.on.value_or(!engine_.studio()));
+    } else if (cmd == "set_water_aging") {
+      if (ask.enabled) engine_.ageWater(*ask.enabled);
+      reply.water_aging = engine_.ages();
+    } else if (cmd == "reset_scene") {
+      const std::filesystem::path path = engine_.path();
+      if (path.empty() || !std::filesystem::is_regular_file(path)) throw std::runtime_error("this is not out of a scene's file");
+      return engine_.openScene(path, [later](const std::string& error) { later(error); });
     } else if (cmd == "arrange") {
       // As the app does it: what is chosen, and what is done to it.
       Arranger& things = engine_.arranger();
@@ -729,11 +750,25 @@ void Agent::handle(const std::string& line, Answer answer) {
         things.duplicate(things.chosen());
       } else if (what == "delete") {
         things.remove(things.chosen());
+      } else if (what == "frame") {
+        engine_.lookAtChosen();
+      } else if (what == "list") {
+        constexpr std::array<const char*, 10> kKinds{"cube", "ship", "crate", "sphere", "plane", "light", "model", "camera", "lava", "group"};
+        reply.nodes.emplace();
+        for (const Arranger::Node& n : things.nodes()) {
+          const EntityId id = things.thing(n.id);
+          reply.nodes->push_back({n.id, n.parent, n.name, n.item ? kKinds[size_t(n.item->is)] : "world", id ? name(id) : "", n.item ? n.item->on : uint32_t(n.id)});
+        }
       } else if (what == "preview") {
         engine_.preview(ask.on.value_or(true) ? things.chosen() : -1);
       }
       auto is = things.item(things.chosen());
-      if (is && (ask.at || ask.size || ask.density || ask.name || ask.color || ask.target)) {
+      if (is && (ask.at || ask.size || ask.density || ask.name || ask.color || ask.target || ask.rotation || ask.sides || ask.emissive || ask.metallic || ask.roughness || ask.bends ||
+                 ask.shines || ask.intensity || ask.range || ask.radius || ask.inner || ask.outer)) {
+        const auto three = [](const std::vector<float>& v) {
+          if (v.size() != 3) throw std::runtime_error("that takes three numbers");
+          return Vec3{v[0], v[1], v[2]};
+        };
         if (ask.at) is->pose.at = place(*ask.at);
         if (ask.target) {
           // Its -Z is ahead, as of a light and a camera.
@@ -743,6 +778,22 @@ void Agent::handle(const std::string& line, Answer answer) {
           c.follow({}, normalized(way), engine_.upAt(is->pose.at, is->on), 1), is->pose.turn = c.turn;
         }
         if (ask.size) is->sides = {*ask.size, *ask.size, *ask.size};
+        if (ask.sides) is->sides = three(*ask.sides);
+        if (ask.rotation) {
+          const Vec3 by = three(*ask.rotation) * (std::numbers::pi_v<float> / 180);
+          is->pose.turn = normalized(Camera::about({0, 1, 0}, by.y) * Camera::about({1, 0, 0}, by.x) * Camera::about({0, 0, 1}, by.z));
+        }
+        Surface& s = is->surface;
+        s.emissive = ask.emissive.value_or(s.emissive), s.metallic = ask.metallic.value_or(s.metallic), s.roughness = ask.roughness.value_or(s.roughness), s.bends = ask.bends.value_or(s.bends);
+        if (ask.bends && s.bends > 0 && !(s.thickness > 0)) s.thickness = 0.5f;
+        Light& l = is->light;
+        if (ask.shines) {
+          static const std::map<std::string, Light::Kind> known{{"directional", Light::Kind::Sun}, {"point", Light::Kind::Bulb}, {"spot", Light::Kind::Spot}};
+          if (!known.contains(*ask.shines)) throw std::runtime_error("a light is directional, point or spot");
+          l.kind = known.at(*ask.shines);
+        }
+        l.intensity = ask.intensity.value_or(l.intensity), l.range = ask.range.value_or(l.range), l.radius = ask.radius.value_or(l.radius);
+        l.inner = ask.inner.value_or(l.inner), l.outer = ask.outer.value_or(l.outer);
         if (ask.density) is->density = *ask.density;
         if (ask.name) is->name = *ask.name;
         if (ask.color) {
@@ -843,8 +894,13 @@ void Agent::handle(const std::string& line, Answer answer) {
         for (const auto& b : now.others) add(b);
       }
       if (engine_.view()) reply.device = engine_.view()->device(), reply.ground_chunks = engine_.view()->groundChunks(), reply.world_pictures = engine_.view()->worldPictures();
+      if (engine_.view()) {
+        LFRendererStats stats{};
+        lf_renderer_stats(engine_.view()->renderer(), &stats);
+        reply.triangles = stats.triangles, reply.draw_calls = stats.draw_calls;
+      }
       reply.camera_world = engine_.camera().on;
-      reply.paused = engine_.paused(), reply.frames = engine_.frames();
+      reply.paused = engine_.paused(), reply.frames = engine_.frames(), reply.water_aging = engine_.ages(), reply.studio = engine_.studio();
       const auto [tick, frame] = engine_.slowest();
       reply.slowest_tick_ms = tick, reply.slowest_frame_ms = frame;
 

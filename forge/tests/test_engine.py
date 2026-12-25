@@ -5,7 +5,10 @@ looks at the pictures. Nothing is shown and no compositor is needed.
   forge/tests/test_engine.py build/forge/LavaForgeEngine [unittest arguments]
 """
 import base64
+import importlib.util
 import json
+import re
+import signal
 import collections
 import math
 import os
@@ -369,6 +372,80 @@ class OnFlatGround(unittest.TestCase):
         # The one that is refused is answered first.
         self.assertEqual(sorted(a["ok"] for a in e.lines(load, load)), [False, True])
         self.assertLess(e("get_scene")["tick"], 30)
+
+
+class WhatAnAgentCan(unittest.TestCase):
+    def test_every_command_has_a_tool_that_says_how(self):
+        source = (ROOT / "forge/engine/agent.cpp").read_text()
+        spec = importlib.util.spec_from_file_location("mcp", ROOT / "tools/lava_forge_mcp.py")
+        mcp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mcp)
+        # The desk is the app's own.
+        self.assertEqual(set(re.findall(r'cmd == "(\w+)"', source)) - {"desk"}, set(mcp.TOOLS))
+        asked = set(re.findall(r"\w+", source[source.index("struct AgentAsk") : source.index("using Point")]))
+        for name, tool in mcp.TOOLS.items():
+            self.assertLessEqual(set(tool["inputSchema"]["properties"]) - {"output_path"}, asked, name)
+            self.assertLessEqual(set(tool["inputSchema"]["required"]), set(tool["inputSchema"]["properties"]), name)
+
+    def test_it_says_where_it_crashed(self):
+        engine = Engine()
+        engine.process.send_signal(signal.SIGSEGV)
+        self.assertEqual(engine.process.wait(10), -signal.SIGSEGV)
+        self.assertIn("crashed at", engine.said())
+        self.assertRegex(engine.said(), r"LavaForgeEngine\(.*\+0x")
+
+    def test_an_edited_shader_is_used_at_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for file in (ROOT / "Sources/CLavaForgeRender/shaders").iterdir():
+                if file.is_file():
+                    (pathlib.Path(folder) / file.name).write_bytes(file.read_bytes())
+            engine = Engine(env={"LAVA_FORGE_SHADERS": folder})
+            try:
+                engine("new_scene")
+                before = engine.picture()
+                tonemap = pathlib.Path(folder) / "tonemap.frag"
+                text = tonemap.read_text()
+                end = text.rindex("}")
+                tonemap.write_text(text[:end] + "  outColor = vec4(1, 0, 0, 1);\n" + text[end:])
+                red = lambda p: p[0] > 200 and p[1] < 60 and p[2] < 60
+                self.assertLess(count(before, red), 100)
+                until = time.time() + 20
+                while count(engine.picture(), red) < 100_000:
+                    self.assertLess(time.time(), until, "the old one is still drawn")
+                    time.sleep(0.2)
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+    def test_things_are_changed_by_their_numbers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            engine = Engine()
+            try:
+                engine("new_scene")
+                engine("set_paused", paused=True)
+                cube = engine("arrange", action="add", kind="cube", at=[3, 1, 0], sides=[4, 1, 1], rotation=[0, 90, 0], color=[1, 0, 0], roughness=0.9)["selected"]
+                light = engine("arrange", action="add", kind="light", at=[0, 3, 0], shines="spot", intensity=7, inner=10, outer=30)["selected"]
+                listed = {n["node"]: (n["kind"], n["thing"] != "") for n in engine("arrange", action="list")["nodes"]}
+                self.assertEqual((listed[cube], listed[light]), (("cube", True), ("light", True)))
+                with self.assertRaisesRegex(RuntimeError, "three numbers"):
+                    engine("arrange", node=cube, sides=[1, 2])
+                engine("arrange", node=cube, action="frame")
+                self.assertEqual(engine("set_orbit_camera")["target"], [3, 1, 0])
+
+                path = pathlib.Path(folder) / "scene.json"
+                engine("save_scene", path=str(path))
+                nodes = {n["name"]: n for n in json.loads(path.read_text())["nodes"]}
+                self.assertEqual(nodes["Cube"]["scale"], [4, 1, 1])
+                self.assertAlmostEqual(abs(nodes["Cube"]["rotation"][1]), 0.7071, places=3)
+                self.assertAlmostEqual(nodes["Cube"]["roughness"], 0.9, places=3)
+                self.assertEqual((nodes["Light"]["light"]["intensity"], nodes["Light"]["light"]["outerAngleDegrees"]), (7, 30))
+
+                engine("arrange", node=cube, action="delete")
+                engine("reset_scene")
+                self.assertIn("Cube", [n["name"] for n in engine("arrange", action="list")["nodes"]])
+                self.assertFalse(engine("set_water_aging", enabled=False)["water_aging"])
+                self.assertFalse(engine("get_settings")["water_aging"])
+            finally:
+                self.assertEqual(engine.stop(), 0)
 
 
 class UnderASky(unittest.TestCase):

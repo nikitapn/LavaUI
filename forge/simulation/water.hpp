@@ -116,6 +116,7 @@ class Water {
   /// From its next step on, which comes even at rest.
   void markTiles(bool shown);
   std::span<const Line> marks() const { return marks_; }
+  std::span<const Jet> jets() const { return jets_; }
   const WaterSettings& settings() const { return settings_; }
   /// From its next step on.
   void setGravity(float gravity) { gravity_ = gravity; }
@@ -141,6 +142,7 @@ class Water {
   /// What it looks like has to be fetched before the next step.
   void show();
   void inspect();
+  void pourOut();
   bool drawn() const { return copy_ || (compute_ && compute_->drawn()); }
 
   Ground& ground_;
@@ -165,6 +167,7 @@ class Water {
   std::vector<WaterBody> bodies_;
   bool marked_ = false;
   std::vector<Line> marks_;
+  std::vector<Jet> jets_;
   std::string lakesFailure_;
   /// Looked at from, and where that was at the last step.
   DVec3 eye_, seenFrom_;

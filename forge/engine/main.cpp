@@ -1,6 +1,10 @@
 // LavaForge's engine. The app starts it with --viewport and gets the frames;
 // started by hand with a scene it draws for the agent alone, with no window
 // and no compositor.
+#include <execinfo.h>
+#include <unistd.h>
+
+#include <array>
 #include <csignal>
 #include <chrono>
 #include <cstdio>
@@ -30,6 +34,30 @@ int usage() {
   return 2;
 }
 
+/// Says where it went wrong, which the app passes on, and dies of it as it
+/// would have. `addr2line -Cfpe LavaForgeEngine +0x...` makes lines of it.
+void crashed(int signal) {
+  constexpr char said[] = "LavaForgeEngine: crashed at\n";
+  if (write(2, said, sizeof said - 1) < 0) _exit(1);
+  std::array<void*, 64> way;
+  backtrace_symbols_fd(way.data(), backtrace(way.data(), int(way.size())), 2);
+  raise(signal);
+}
+
+void tellOfCrashes() {
+  // The first call loads what it needs, which is no time for it later.
+  std::array<void*, 1> none;
+  backtrace(none.data(), 1);
+  // Of its own, for when the stack is what ran out.
+  static std::array<std::byte, 65536> room;
+  stack_t stack{};
+  stack.ss_sp = room.data(), stack.ss_size = room.size();
+  sigaltstack(&stack, nullptr);
+  struct sigaction how{};
+  how.sa_handler = crashed, how.sa_flags = int(SA_RESETHAND) | SA_ONSTACK;
+  for (const int signal : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT}) sigaction(signal, &how, nullptr);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -55,6 +83,7 @@ int main(int argc, char** argv) {
   const pid_t parent = getppid();
   // The app goes, and nobody would say so.
   if (!headless && lf_die_with_parent(parent, SIGTERM) != 1) return 0;
+  tellOfCrashes();
   for (const int signal : {SIGINT, SIGTERM}) std::signal(signal, [](int) { over = 1; });
 
   const char* parts = std::getenv("LAVA_FORGE_PARTS");
@@ -120,7 +149,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "LavaForgeEngine: %s\n", wrong.what());
     return 1;
   }
-  if (paused) engine.setPaused(true);
+  // To compare pictures: nothing has moved yet.
+  if (paused || std::getenv("LAVA_FORGE_START_PAUSED")) engine.setPaused(true);
   // The app's runtime, or one of its own as soon as it is asked for: there
   // can be only one.
   nprpc::Rpc* rpc = editor ? &editor->rpc() : nullptr;

@@ -280,8 +280,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetWalkPointer(nprpc::flat::Boolean held) override { engine.setAiming(yes(held)); }
   void WalkButton(uint8_t button, nprpc::flat::Boolean pressed) override { engine.button(button, yes(pressed)); }
   void FrameSelected() override {
-    const double radius = engine.shown() ? engine.shown()->settings().planetRadius : 0;
-    engine.lookAt({}, radius > 0 ? float(3.4 * radius) : 12);
+    engine.lookAtChosen();
   }
   void FocusPoint(float x, float y, float z, float radius) override { engine.lookAt({x, y, z}, std::max(4.0f, 2.5f * radius)); }
   void SetDebugView(uint8_t flags) override {

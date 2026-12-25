@@ -132,7 +132,7 @@ END_VAR
 - **Buildable part**: `logic.plc` (**PLC Controller**, `2×2×1` cells = `0.50 × 0.50 × 0.25 m`) under `Power › Automation`.
 - **Persistence in `scene.json`**: Stored on `PlacedPart.state` (`program: String?`, `programRunning: Bool?`, `controllerName: String?`). On scene load, any `logic.plc` with `programRunning == true` compiles via `stc` and resumes automatically.
 - **App ↔ Engine RPC (`idl/forge.npidl`)**:
-  - `string PlcAction(action: in string, controllerId: in string, source: in string)` supporting `"deploy"`, `"stop"`, `"status"` (also mirrored in `ForgeAgentServer.swift` and `tools/lava_forge_mcp.py` as `plc_deploy`, `plc_stop`, `plc_status`).
+  - `string PlcAction(action: in string, controllerId: in string, source: in string)` supporting `"deploy"`, `"stop"`, `"status"` (agents use `program` and `get_program` of `tools/lava_forge_mcp.py`).
 - **Laptop Overlay (`LavaUI`)**:
   - Opened with `L` or clicking a `logic.plc` in Operate mode.
   - Left: `EditorView` with ST syntax highlighting, line numbers, **Run / Stop**, and controller selector (`Laptop` or any placed `PLC Controller`).

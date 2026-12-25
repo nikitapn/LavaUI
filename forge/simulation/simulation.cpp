@@ -675,6 +675,10 @@ std::vector<WaterBody> Simulation::waterBodies(WorldId on) const {
 void Simulation::markTiles(bool shown, WorldId on) {
   if (Land* in = world_->land(on); in && in->water) in->water->markTiles(shown);
 }
+std::span<const Jet> Simulation::jets(WorldId on) const {
+  const Land* in = world_->land(on);
+  return in && in->water ? in->water->jets() : std::span<const Jet>{};
+}
 std::span<const Line> Simulation::tileMarks(WorldId on) const {
   const Land* in = world_->land(on);
   return in && in->water ? in->water->marks() : std::span<const Line>{};

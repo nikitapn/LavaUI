@@ -53,9 +53,18 @@ stvm_lib = static_library(
 )
 stvm_dep = declare_dependency(link_with: stvm_lib, include_directories: include_directories('../stvm/include'))
 
+# With -Dtracy. Canvas has the client.
+forge_trace_args = []
+forge_trace_deps = []
+if is_variable('tracy_defines')
+  forge_trace_args = tracy_defines + ['-isystem', forge_root / 'third-party/tracy/public']
+  forge_trace_deps = [canvas_dep]
+endif
+
 forge_model_dep = declare_dependency(
   include_directories: include_directories('include'),
-  compile_args: ['-isystem', forge_root / 'third-party/hlslpp/include'],
+  compile_args: ['-isystem', forge_root / 'third-party/hlslpp/include'] + forge_trace_args,
+  dependencies: forge_trace_deps,
 )
 
 forge_gtest_dep = dependency('gtest', main: true, required: false)

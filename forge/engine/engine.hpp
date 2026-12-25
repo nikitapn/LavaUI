@@ -120,11 +120,11 @@ class Engine {
   const std::optional<Reworld>& toCome() const { return toCome_; }
   std::shared_ptr<Shelf> putAway();
   /// Opens that instead of what is open. `then` is told before the app is.
-  void takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then);
+  void takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then, Done done = {});
   /// The picture round everything, where there is no sky.
   void surround(const std::string& file);
   /// An empty floor.
-  void newScene();
+  void newScene(Done done = {});
   bool opening() const { return opening_.valid() || joining_ || coming_.valid(); }
 
   /// By whoever sits here: at once where the world is ours, and else as who
@@ -189,6 +189,8 @@ class Engine {
   void program(PartRef controller, bool run, std::string source, bool wipe = false);
   /// The laptop's own, which is only there in a world that runs here.
   void laptop(Program how);
+  /// At what is chosen, or all of a world that is.
+  void lookAtChosen();
   void ageWater(bool ages);
   bool ages() const { return ages_; }
   /// What a touchscreen shows from now on: by who walks, or else by who has

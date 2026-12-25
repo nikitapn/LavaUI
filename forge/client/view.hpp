@@ -211,6 +211,8 @@ class View {
   void clear();
   void meet(EntityId id);
   void hang(Wire& wire) const;
+  /// A round bar from one place to another, as the eye has them.
+  LFInstance bar(Vec3 from, Vec3 to, float radius) const;
   void hang(const Wire& wire, DVec3 eye, float pixel, std::vector<LFInstance>& into) const;
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;

@@ -282,6 +282,31 @@ TEST_F(Pumped, APumpFillsATank) {
   EXPECT_NEAR(sim->water().stored, all, 0.6);
 }
 
+TEST_F(Pumped, WaterFallsOutOfAnOpenPipe) {
+  build();
+  EXPECT_EQ(sim->unbuild(tank), Outcome::Done);
+  uint8_t back = 0;
+  for (int r = 0; r < Turned::kWays; ++r)
+    if (Turned::at(r)(Way(4)) == 5) back = uint8_t(r);
+  uint32_t c = valve.construct;
+  ASSERT_EQ(put("pipe.outlet", {0, 4, -13}, c, back).outcome, Outcome::Done);
+  run(30);
+  sim->set({machine(valve), 0});
+  run(30);
+  EXPECT_TRUE(sim->jets(0).empty()) << "the valve is shut";
+  sim->set({machine(valve), 1});
+  run(60);
+  ASSERT_EQ(sim->jets(0).size(), 1u);
+  const Jet jet = sim->jets(0)[0];
+  ASSERT_GT(jet.points.size(), 3u);
+  EXPECT_EQ(jet.points.size(), jet.radii.size());
+  const Vec3 out = jet.points.front(), down = jet.points.back();
+  std::printf("[pipes] it falls %.2f m and goes %.2f m\n", out.y - down.y, length(Vec3{down.x - out.x, 0, down.z - out.z}));
+  EXPECT_LT(down.z, out.z) << "the way the pipe points";
+  EXPECT_NEAR(down.y, 0, 0.3) << "to the ground";
+  EXPECT_GT(out.y, 0.5);
+}
+
 TEST_F(Site, WhatIsBuiltIsTheSameAfterASave) {
   const auto wall = put("struct.cement.2", {0, 0, 0});
   const uint32_t c = wall.part.construct;

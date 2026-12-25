@@ -902,8 +902,7 @@ scene reloads. Sleeping floods pick it up on wake. The agent command
 `water_aging`.
 
 Forge gives shallow moving water three simulated seconds before it
-starts fading. Set `LAVA_FORGE_FILM_SECONDS` to change the grace period,
-or to `0` to start with aging off. Enabling it then uses three seconds.
+starts fading (`WaterSettings::filmSeconds`).
 Standalone solvers default to zero.
 The clock follows water through transport and settling. Incoming amounts
 mix by volume. Full cut cells preserve that history, so crossing a ridge

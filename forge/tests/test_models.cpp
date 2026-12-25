@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 
 #include "forge/client/part_models.hpp"
 #include "forge/glb.hpp"
@@ -89,21 +90,88 @@ TEST_F(Models, ARotorIsRoundItsAxle) {
   }
 }
 
+/// What a side is as a whole: how large, and that no part of it is twice there.
+float area(const Mesh& m) {
+  float all = 0;
+  for (size_t i = 0; i < m.indices.size(); i += 3)
+    all += length(cross(at(m.vertices[m.indices[i + 1]]) - at(m.vertices[m.indices[i]]), at(m.vertices[m.indices[i + 2]]) - at(m.vertices[m.indices[i]]))) / 2;
+  return all;
+}
+
+TEST_F(Models, WallsAreMadeOfAsLittleAsTheyCan) {
+  using Walls = std::array<Mesh, kBlockMaterials>;
+  const auto cube = [](int x, int y = 0, int z = 0, size_t of = 0) { return Block{{{x, y, z}, {x + 3, y + 3, z + 3}}, of}; };
+  const auto triangles = [](const Walls& all) {
+    size_t n = 0;
+    for (const Mesh& m : all) n += m.indices.size() / 3;
+    return n;
+  };
+  std::vector<Block> row;
+  for (int i = 0; i < 10; ++i) row.push_back(cube(4 * i - 20));
+  Walls one;
+  addBlocks(one, Grid{}, row);
+  sound(one[0], "a row");
+  EXPECT_EQ(triangles(one), 12u) << "ten in a row are one box";
+  EXPECT_NEAR(area(one[0]), 42, 1e-3);
+
+  // Of another stuff in the middle: nothing between them all the same.
+  row[5].material = 1;
+  Walls two;
+  addBlocks(two, Grid{}, row);
+  EXPECT_EQ(two[0].indices.size() / 3, 20u);
+  EXPECT_EQ(two[1].indices.size() / 3, 8u);
+  EXPECT_NEAR(area(two[0]) + area(two[1]), 42, 1e-3);
+  for (const Mesh& m : two)
+    if (!m.indices.empty()) sound(m, "of two kinds");
+
+  // Lying across each other, and one on its own that only touches an edge.
+  Walls shape;
+  addBlocks(shape, Grid{}, std::vector<Block>{{{{0, 0, 0}, {7, 11, 0}}, 0}, {{{0, 12, 0}, {3, 15, 0}}, 0}, {{{4, 12, 0}, {7, 15, 0}}, 0}, cube(8, 16, 1, 3)});
+  EXPECT_EQ(shape[0].indices.size() / 3, 12u) << "a wall with two flush on top";
+  EXPECT_EQ(shape[3].indices.size() / 3, 12u);
+
+  // As the eye would find it, cell by cell, of a heap of anything.
+  uint32_t next = 5;
+  std::vector<Block> heap;
+  std::map<std::array<int, 3>, size_t> cells;
+  for (int i = 0; i < 300; ++i) {
+    next = next * 1664525u + 1013904223u;
+    const std::array<int, 3> at{int(next >> 8 & 7) - 4, int(next >> 12 & 7) - 4, int(next >> 16 & 7) - 4};
+    const size_t of = next >> 20 & 3;
+    if (cells.emplace(at, of).second) heap.push_back({{{at[0], at[1], at[2]}, {at[0], at[1], at[2]}}, of});
+  }
+  std::array<int, kBlockMaterials> sides{};
+  for (const auto& [at, of] : cells)
+    for (size_t axis = 0; axis < 3; ++axis)
+      for (const int way : {-1, 1}) {
+        auto by = at;
+        by[axis] += way;
+        sides[of] += !cells.contains(by);
+      }
+  Walls all;
+  addBlocks(all, Grid{}, heap);
+  for (size_t i = 0; i < kBlockMaterials; ++i) {
+    sound(all[i], "a heap");
+    EXPECT_NEAR(area(all[i]), float(sides[i]) / 16, 1e-2);
+  }
+  EXPECT_LT(triangles(all), 2u * size_t(sides[0] + sides[1] + sides[2] + sides[3]));
+
+  // Too far apart to be of one piece: a server can say anything.
+  Walls far;
+  addBlocks(far, Grid{}, std::vector<Block>{cube(0), cube(1 << 30, 0, 0, 200)});
+  EXPECT_EQ(triangles(far), 24u);
+}
+
 TEST_F(Models, TexturesGoOnFromWallToWall) {
-  Mesh m;
-  addBlock(m, Grid{}, {{0, 0, 0}, {3, 3, 3}});
-  addBlock(m, Grid{}, {{4, 0, 0}, {7, 3, 3}});
-  sound(m, "walls");
-  int same = 0;
-  for (size_t i = 0; i < 24; ++i)
-    for (size_t k = 24; k < 48; ++k) {
-      const LFVertex &a = m.vertices[i], &b = m.vertices[k];
-      if (length(at(a) - at(b)) > 1e-5f || dot(facing(a), facing(b)) < 0.9f) continue;
-      ++same;
-      EXPECT_NEAR(a.uv[0], b.uv[0], 1e-5);
-      EXPECT_NEAR(a.uv[1], b.uv[1], 1e-5);
-    }
-  EXPECT_EQ(same, 8);
+  // Where a rectangle lies and what is on it follow each other everywhere.
+  std::array<Mesh, kBlockMaterials> walls;
+  addBlocks(walls, Grid{}, std::vector<Block>{{{{0, 0, 0}, {3, 3, 3}}, 0}, {{{4, 0, 0}, {7, 7, 3}}, 0}, {{{-9, 0, 2}, {-1, 3, 9}}, 0}});
+  sound(walls[0], "walls");
+  for (const LFVertex& v : walls[0].vertices) {
+    const Vec3 p = at(v), n = facing(v);
+    EXPECT_NEAR(v.uv[0], std::abs(n.x) > 0.5f ? -n.x * p.z : std::abs(n.y) > 0.5f ? p.x : n.z * p.x, 1e-5);
+    EXPECT_NEAR(v.uv[1], std::abs(n.y) > 0.5f ? n.y * p.z : -p.y, 1e-5);
+  }
   sound(crateMesh(), "a crate");
   for (size_t i = 0; i < kBlockMaterials; ++i) {
     const BlockMaterial b = blockMaterial(i);

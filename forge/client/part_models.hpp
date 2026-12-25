@@ -2,6 +2,7 @@
 // What parts look like: shapes that are made here by the name parts.json has
 // for them, and models out of .glb files. How one is moved by what the world
 // says of its machine is for the view.
+#include <span>
 #include <array>
 #include <filesystem>
 #include <map>
@@ -40,7 +41,7 @@ struct ModelPiece {
 struct PartModel {
   std::vector<ModelPiece> pieces;
   /// Plain blocks of what the part is said to be made from, without a seam
-  /// between it and the next: made as `blocksMesh`, and not in `pieces`.
+  /// between it and the next: made by `addBlocks`, and not in `pieces`.
   bool blocks = false;
 };
 
@@ -48,8 +49,6 @@ struct PartModel {
 /// left out, and said so in `wrong`.
 std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, const std::filesystem::path& models, std::vector<std::string>& wrong);
 
-/// Boxes of a grid, metres, with textures that go on across all of them.
-void addBlock(Mesh& to, const Grid& grid, const CellBox& box);
 /// Boards in a frame, a metre wide about its middle.
 Mesh crateMesh();
 /// Up its Y for a metre, and a metre out to all sides.
@@ -64,6 +63,14 @@ struct BlockMaterial {
   float metallic, roughness;
 };
 BlockMaterial blockMaterial(size_t which);
+struct Block {
+  CellBox cells;
+  size_t material = 0;
+};
+/// Blocks of a grid, metres: a mesh for each material. What is flat and of one
+/// material is one rectangle however many blocks it goes over, with a texture
+/// that goes on across them, and there is nothing between blocks that touch.
+void addBlocks(std::array<Mesh, kBlockMaterials>& to, const Grid& grid, std::span<const Block> blocks);
 
 /// Triangles of a glTF binary, node by node, each in the space of the whole.
 /// Textures, skins and animations are not read. False with a reason.

@@ -391,6 +391,12 @@ struct Line {
   std::array<float, 4> color;
 };
 
+/// Water that falls out of the open end of a pipe, to where it lands.
+struct Jet {
+  std::vector<Vec3> points;
+  std::vector<float> radii;
+};
+
 struct WaterReport {
   /// Steps of 50 ms that were taken in, and ticks that found one not done.
   uint64_t steps = 0;
@@ -513,6 +519,8 @@ class Shown {
   /// awake, red costly.
   virtual void markTiles(bool, WorldId) {}
   virtual std::span<const Line> tileMarks(WorldId) const { return {}; }
+  /// Of the last step. None where the water runs elsewhere.
+  virtual std::span<const Jet> jets(WorldId) const { return {}; }
   virtual Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const = 0;
   /// Pieces of what is built as near as that to the way from `a` to `b`, and
   /// maybe a few more.
@@ -648,6 +656,7 @@ class Simulation : public Shown {
   std::vector<WaterBody> waterBodies(WorldId on) const override;
   void markTiles(bool shown, WorldId on) override;
   std::span<const Line> tileMarks(WorldId on) const override;
+  std::span<const Jet> jets(WorldId on) const override;
 
   size_t worlds() const override;
   const WorldSettings& settings(WorldId on = 0) const override;

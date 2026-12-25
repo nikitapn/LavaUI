@@ -187,8 +187,23 @@ Water::Turn Water::collect(std::string& failure) {
   const uint32_t count = lf_cms_flood_shared(flood_, &tiles);
   shared_ = {tiles, count}, ++sharedAt_;
   read();
+  pourOut();
   if (drawn()) show(), inspect();
   return Turn::Taken;
+}
+
+/// What falls out of open pipes.
+void Water::pourOut() {
+  constexpr uint32_t kMost = 80;
+  std::array<float, 3 * kMost> xyz;
+  std::array<float, kMost> radii;
+  jets_.clear();
+  for (uint32_t i = 0, n = lf_cms_flood_pipe_stream_count(flood_); i < n; ++i) {
+    const uint32_t points = lf_cms_flood_pipe_stream_points(flood_, i, xyz.data(), radii.data(), kMost);
+    if (points < 2) continue;
+    Jet& jet = jets_.emplace_back();
+    for (uint32_t k = 0; k < points; ++k) jet.points.push_back({xyz[3 * k], xyz[3 * k + 1], xyz[3 * k + 2]}), jet.radii.push_back(radii[k]);
+  }
 }
 
 /// Borrowed from the flood, which has another step out most of the time.

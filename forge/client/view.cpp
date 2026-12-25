@@ -1,5 +1,6 @@
 #include "view.hpp"
 
+#include "forge/trace.hpp"
 #include "forge/ship.hpp"
 
 #include <algorithm>
@@ -565,6 +566,16 @@ void View::hang(Wire& wire) const {
   for (size_t i = 0; i < a.size(); ++i) wire.lines.push_back({a[i], b[i]});
 }
 
+LFInstance View::bar(Vec3 from, Vec3 to, float radius) const {
+  const Vec3 along = to - from, dir = normalized(along), side = normalized(cross(dir, std::abs(dir.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
+  const Vec3 x = side * radius, z = cross(side, dir) * radius;
+  LFInstance one{};
+  const Mat4 model{x.x, x.y, x.z, 0, along.x, along.y, along.z, 0, z.x, z.y, z.z, 0, from.x, from.y, from.z, 1};
+  std::ranges::copy(model, one.model);
+  one.mesh = wire_, one.color[3] = 1;
+  return one;
+}
+
 /// 44 mm thick, or as much as can still be drawn from far away. A parabola,
 /// which one this taut is: it hangs through by 3% of its length.
 void View::hang(const Wire& wire, DVec3 eye, float pixel, std::vector<LFInstance>& into) const {
@@ -578,16 +589,11 @@ void View::hang(const Wire& wire, DVec3 eye, float pixel, std::vector<LFInstance
       return a + way * t - top * (4 * 0.03f * span * t * (1 - t));
     };
     for (int i = 0; i < pieces; ++i) {
-      const Vec3 p = at(i), along = at(i + 1) - p;
-      if (!(length(along) > 0)) continue;
-      const Vec3 dir = normalized(along), side = normalized(cross(dir, std::abs(dir.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0})), other = cross(side, dir);
-      const float thick = std::max(0.022f, length(p + along * 0.5f) * pixel * 0.35f);
-      const Vec3 x = side * thick, z = other * thick;
-      LFInstance& one = into.emplace_back();
-      const Mat4 model{x.x, x.y, x.z, 0, along.x, along.y, along.z, 0, z.x, z.y, z.z, 0, p.x, p.y, p.z, 1};
-      std::ranges::copy(model, one.model);
+      const Vec3 p = at(i), q = at(i + 1);
+      if (!(length(q - p) > 0)) continue;
+      LFInstance& one = into.emplace_back(bar(p, q, std::max(0.022f, length((p + q) * 0.5f) * pixel * 0.35f)));
       one.color[0] = one.color[1] = 0.06f, one.color[2] = 0.07f, one.color[3] = 1;
-      one.mesh = wire_, one.metallic = 0.1f, one.roughness = 0.6f;
+      one.metallic = 0.1f, one.roughness = 0.6f;
     }
   }
 }
@@ -613,6 +619,7 @@ void View::forget(EntityId id) {
 }
 
 void View::apply(const Changes& changes) {
+  FORGE_ZONE("View: changes");
   const Tick passed = changes.tick > tick_ ? std::min<Tick>(changes.tick - tick_, 30) : 0;
   tick_ = changes.tick;
   for (const EntityId id : changes.removed) forget(id);
@@ -739,27 +746,27 @@ void View::build(EntityId id, const PiecesSpec& spec, WorldId on) {
   const Vec3 corner = Vec3{float(first[0]), float(first[1]), float(first[2])} * grid.cell;
   const DVec3 origin = grid.out(corner);
   std::vector<LFInstance> all;
-  std::array<Mesh, kBlockMaterials> walls;
+  std::vector<Block> blocks;
   const Grid own{{{}, {}}, grid.cell};
   for (const Piece& p : spec.pieces) {
     const auto model = models_.find(p.kind);
     if (model == models_.end()) continue;
-    if (model->second.blocks) {
-      Mesh& into = walls[p.material < kBlockMaterials ? p.material : 0];
-      const size_t from = into.vertices.size();
-      for (const CellBox& box : learned_->find(p.kind)->solids) addBlock(into, own, p.on(box));
-      for (size_t i = from; i < into.vertices.size(); ++i)
-        into.vertices[i].position[0] -= corner.x, into.vertices[i].position[1] -= corner.y, into.vertices[i].position[2] -= corner.z;
-    }
+    if (model->second.blocks)
+      for (const CellBox& box : learned_->find(p.kind)->solids) blocks.push_back({p.on(box), p.material < kBlockMaterials ? p.material : size_t(0)});
     const Pose pose{grid.out(grid.middle(p.cell)), grid.turnOf(p)};
     for (const Drawn& d : model->second.pieces)
       if (d.moves == ModelPiece::Moves::No) all.push_back(instance(d, pose, origin));
     if (model->second.moves) working_[id].push_back({{spec.construct, p.part}, pose, &model->second, on});
   }
+  // By themselves: what is in the next piece of the grid may not be known here,
+  // and would leave a hole when it goes.
+  std::array<Mesh, kBlockMaterials> walls;
+  addBlocks(walls, own, blocks);
   char why[256]{};
   for (size_t i = 0; i < walls.size(); ++i) {
-    const Mesh& m = walls[i];
+    Mesh& m = walls[i];
     if (m.indices.empty()) continue;
+    for (LFVertex& v : m.vertices) v.position[0] -= corner.x, v.position[1] -= corner.y, v.position[2] -= corner.z;
     const uint32_t mesh = lf_renderer_create_mesh(renderer_, m.vertices.data(), uint32_t(m.vertices.size()), m.indices.data(), uint32_t(m.indices.size()), why, sizeof why);
     if (!mesh) {
       std::fprintf(stderr, "forge: walls cannot be drawn: %s\n", why);
@@ -1038,6 +1045,7 @@ void View::picture(uint32_t index, const Far& f, double time, double now, float 
 }
 
 int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
+  FORGE_ZONE("View: draw");
   const DVec3 eye = shot.camera.eye();
   const float aspect = float(shot.width) / float(std::max(shot.height, 1u));
   const WorldId on = shot.camera.on;
@@ -1143,6 +1151,14 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   }
   for (const auto& [id, wire] : wires_)
     if (wire.on == on) hang(wire, eye, pixel, instances);
+  if (world_)
+    for (const Jet& jet : world_->jets(on))
+      for (size_t i = 0; i + 1 < jet.points.size(); ++i) {
+        const Vec3 p(DVec3(jet.points[i]) - eye), q(DVec3(jet.points[i + 1]) - eye);
+        if (!(length(q - p) > 0)) continue;
+        LFInstance& one = instances.emplace_back(bar(p, q, std::max((jet.radii[i] + jet.radii[i + 1]) / 2, length(p) * pixel * 0.35f)));
+        one.color[0] = 0.62f, one.color[1] = 0.8f, one.color[2] = 0.88f, one.roughness = 0.08f;
+      }
 
   if (here && here->ground) here->ground->marks(eye, lines);
   if (world_)

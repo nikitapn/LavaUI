@@ -1,5 +1,6 @@
 #include "engine.hpp"
 
+#include "forge/trace.hpp"
 #include "forge/ship.hpp"
 #include "forge/snap.hpp"
 
@@ -310,15 +311,20 @@ std::shared_ptr<Shelf> Engine::putAway() {
   return shelf;
 }
 
-void Engine::takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then) {
+void Engine::takeOut(std::shared_ptr<Shelf> shelf, std::function<void()> then, Done done) {
   const std::filesystem::path path = path_;
   const std::string name = name_;
-  openScene(shelf->folder / "scene.json", [this, shelf, path, name, kept = arranger_.kept(), then = std::move(then)](const std::string& error) {
-    if (!error.empty()) return say("It is as it was: " + error);
+  openScene(shelf->folder / "scene.json", [this, shelf, path, name, kept = arranger_.kept(), then = std::move(then), done = std::move(done)](const std::string& error) {
+    if (!error.empty()) {
+      say("It is as it was: " + error);
+      if (done) done(error);
+      return;
+    }
     path_ = path, name_ = name, shelf_ = shelf;
     arranger_.restore(*kept);
     then();
     changed();
+    if (done) done({});
   });
 }
 
@@ -392,7 +398,7 @@ void Engine::surround(const std::string& file) {
   changed();
 }
 
-void Engine::newScene() {
+void Engine::newScene(Done done) {
   if (opening()) throw std::runtime_error("Another world is being opened.");
   std::string at = (std::filesystem::temp_directory_path() / "forge-scene-XXXXXX").string();
   if (!mkdtemp(at.data())) throw std::runtime_error("There is no room for a scene.");
@@ -400,7 +406,7 @@ void Engine::newScene() {
   std::ofstream(shelf->folder / "scene.json") << R"({"version": 1, "camera": {"target": [0, 0.5, 0], "yaw": 0.6, "pitch": 0.35, "distance": 9}, "nodes": [
     {"id": 1, "parent": -1, "name": "Ground", "position": [0, -0.1, 0], "rotation": [0, 0, 0, 1], "scale": [12, 0.2, 12],
      "color": [0.32, 0.34, 0.38, 1], "checker": 12, "mesh": {"primitive": {"_0": "cube"}}}]})";
-  takeOut(shelf, [this] { path_.clear(), name_ = "New scene", arranger_.forget(); });
+  takeOut(shelf, [this] { path_.clear(), name_ = "New scene", arranger_.forget(); }, std::move(done));
 }
 
 // MARK: Others' worlds
@@ -590,6 +596,7 @@ Input Engine::inputOf(EntityId player) {
 }
 
 void Engine::step() {
+  FORGE_ZONE("Tick");
   const auto began = std::chrono::steady_clock::now();
   if (remote_) {
     const Changes& changes = remote_->step(inputOf(remote_->you()));
@@ -650,6 +657,7 @@ void Engine::setPaused(bool paused) {
 }
 
 void Engine::frame(double delta) {
+  FORGE_ZONE("Frame");
   const auto began = std::chrono::steady_clock::now();
   if (opening_.valid() && opening_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) adopt(opening_.get());
   if (coming_.valid() || joining_) goThere();
@@ -677,6 +685,8 @@ void Engine::frame(double delta) {
     toldOf_ = is;
   }
   for (Wanted& w : pictures_) w.patience -= delta;
+  // The source was edited.
+  if (view_ && lf_renderer_poll_shaders(view_->renderer()) > 0) changed(false);
   if (view_ && width_ && (display_ || !pictures_.empty())) draw();
   slowFrame_ = std::max(slowFrame_, since(began));
 }
@@ -834,6 +844,21 @@ void Engine::lookAt(DVec3 target, float distance) {
   Vec3 along = way - up * dot(way, up);
   if (length(along) < 1e-3f) along = camera_.up() - up * dot(camera_.up(), up);
   camera_.follow(target, normalized(normalized(along) - up * 0.7f), up, camera_.distance);
+}
+
+void Engine::lookAtChosen() {
+  Shown* const world = shown();
+  if (!world) return;
+  const int node = arranger_.chosen();
+  if (const auto is = arranger_.item(node)) {
+    camera_.on = is->on;
+    // No nearer than it is large, and not from another planet.
+    const float large = std::max({is->sides.x, is->sides.y, is->sides.z, 0.5f});
+    return lookAt(is->pose.at, std::clamp(camera_.distance, 1.5f * large, 40 * large));
+  }
+  if (node >= 0 && size_t(node) < world->worlds()) camera_.on = WorldId(node);
+  const double radius = world->settings(camera_.on).planetRadius;
+  lookAt({}, radius > 0 ? float(3.4 * radius) : 12);
 }
 
 /// Keeps the camera with the world whose surface is nearest, where they are in

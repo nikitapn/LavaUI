@@ -104,9 +104,9 @@ if get_option('tracy') != 'off'
   endif
   # Localhost only: the client otherwise listens on every interface, serving
   # the process's strings and timings to anyone who connects.
-  canvas_defines += ['-DTRACY_ENABLE', '-DTRACY_ONLY_LOCALHOST']
+  tracy_defines = ['-DTRACY_ENABLE', '-DTRACY_ONLY_LOCALHOST']
   if get_option('tracy') == 'on'
-    canvas_defines += ['-DTRACY_ON_DEMAND']
+    tracy_defines += ['-DTRACY_ON_DEMAND']
   endif
   # rdtsc only where the kernel trusts the TSC itself; otherwise zones jump by
   # the warp between cores. See `tracyTimer` in Package.swift for why
@@ -115,8 +115,9 @@ if get_option('tracy') != 'off'
     '/sys/devices/system/clocksource/clocksource0/current_clocksource',
     check: false).stdout().strip()
   if clocksource != '' and clocksource != 'tsc'
-    canvas_defines += ['-DTRACY_DISALLOW_HW_TIMER']
+    tracy_defines += ['-DTRACY_DISALLOW_HW_TIMER']
   endif
+  canvas_defines += tracy_defines
 endif
 
 libcanvas = static_library(

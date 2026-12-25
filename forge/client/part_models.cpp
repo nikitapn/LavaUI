@@ -3,6 +3,7 @@
 #include "forge/glb.hpp"
 #include "forge/screen.hpp"
 
+#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -285,20 +286,97 @@ bool readModel(const std::filesystem::path& file, std::vector<ModelNode>& out, s
   return true;
 }
 
-void addBlock(Mesh& to, const Grid& grid, const CellBox& box) {
-  Builder b;
-  const auto [middle, half] = metres(grid, box);
-  b.scale = 1;
-  b.box(middle - half, middle + half);
-  // A square metre of it lies the same way everywhere on the grid.
-  for (LFVertex& v : b.m.vertices) {
-    const float *p = v.position, *n = v.normal;
-    v.uv[0] = std::abs(n[0]) > 0.5f ? -n[0] * p[2] : std::abs(n[1]) > 0.5f ? p[0] : n[2] * p[0];
-    v.uv[1] = std::abs(n[1]) > 0.5f ? n[1] * p[2] : -p[1];
-  }
+namespace {
+
+/// One side of a box of cells, out along an axis.
+void addSide(Mesh& to, const Grid& grid, const CellBox& cells, int axis, bool front) {
+  const auto [middle, half] = metres(grid, cells);
+  const std::array<float, 3> mid{middle.x, middle.y, middle.z}, by{half.x, half.y, half.z};
+  // The next two axes in turn make a right-handed corner with it.
+  const int u = (axis + 1) % 3, v = (axis + 2) % 3;
   const uint32_t first = uint32_t(to.vertices.size());
-  to.vertices.insert(to.vertices.end(), b.m.vertices.begin(), b.m.vertices.end());
-  for (const uint32_t i : b.m.indices) to.indices.push_back(first + i);
+  constexpr float kCorners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+  for (const auto& corner : kCorners) {
+    LFVertex& vertex = to.vertices.emplace_back();
+    float *p = vertex.position, *n = vertex.normal;
+    p[axis] = mid[axis] + (front ? by[axis] : -by[axis]);
+    p[u] = mid[u] + corner[0] * by[u], p[v] = mid[v] + corner[1] * by[v];
+    n[0] = n[1] = n[2] = 0, n[axis] = front ? 1 : -1;
+    // A square metre of it lies the same way everywhere on the grid.
+    vertex.uv[0] = axis == 0 ? -n[0] * p[2] : axis == 1 ? p[0] : n[2] * p[0];
+    vertex.uv[1] = axis == 1 ? n[1] * p[2] : -p[1];
+  }
+  for (const uint32_t i : {0, 1, 2, 0, 2, 3}) to.indices.push_back(first + (front || !i ? i : 4 - i));
+}
+
+}  // namespace
+
+void addBlocks(std::array<Mesh, kBlockMaterials>& to, const Grid& grid, std::span<const Block> blocks) {
+  if (blocks.empty()) return;
+  using Cell3 = std::array<int64_t, 3>;
+  Cell3 lo, hi;
+  lo.fill(std::numeric_limits<int64_t>::max()), hi.fill(std::numeric_limits<int64_t>::min());
+  for (const Block& b : blocks)
+    for (size_t i = 0; i < 3; ++i) lo[i] = std::min<int64_t>(lo[i], b.cells.lo[i]), hi[i] = std::max<int64_t>(hi[i], b.cells.hi[i]);
+  // With nothing all round, so that each cell has a neighbour.
+  Cell3 size;
+  double volume = 1;
+  for (size_t i = 0; i < 3; ++i) size[i] = hi[i] - lo[i] + 3, volume *= double(size[i]);
+  // They are of one piece of a construct. If they are not, each is by itself.
+  if (volume > double(1 << 24)) {
+    for (const Block& b : blocks)
+      for (int axis = 0; axis < 3; ++axis)
+        for (const bool front : {false, true}) addSide(to[std::min(b.material, kBlockMaterials - 1)], grid, b.cells, axis, front);
+    return;
+  }
+  const Cell3 stride{1, size[0], size[0] * size[1]};
+  std::vector<uint8_t> all(size_t(volume), 0);
+  for (const Block& b : blocks)
+    for (int64_t z = b.cells.lo[2]; z <= b.cells.hi[2]; ++z)
+      for (int64_t y = b.cells.lo[1]; y <= b.cells.hi[1]; ++y) {
+        const size_t row = size_t((b.cells.lo[0] - lo[0] + 1) + (y - lo[1] + 1) * stride[1] + (z - lo[2] + 1) * stride[2]);
+        std::fill_n(all.begin() + ptrdiff_t(row), b.cells.hi[0] - b.cells.lo[0] + 1, uint8_t(1 + std::min(b.material, kBlockMaterials - 1)));
+      }
+
+  std::vector<uint8_t> seen;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const size_t u = (axis + 1) % 3, v = (axis + 2) % 3;
+    const int64_t wide = size[u] - 2, high = size[v] - 2;
+    seen.resize(size_t(wide * high));
+    for (int64_t deep = 1; deep <= size[axis] - 2; ++deep)
+      for (const bool front : {false, true}) {
+        const int64_t next = front ? stride[axis] : -stride[axis];
+        for (int64_t j = 0; j < high; ++j)
+          for (int64_t i = 0; i < wide; ++i) {
+            const int64_t at = deep * stride[axis] + (i + 1) * stride[u] + (j + 1) * stride[v];
+            seen[size_t(j * wide + i)] = all[size_t(at + next)] ? 0 : all[size_t(at)];
+          }
+        // As far along as it goes, then as many such rows as there are.
+        for (int64_t j = 0; j < high; ++j)
+          for (int64_t i = 0; i < wide;) {
+            const uint8_t is = seen[size_t(j * wide + i)];
+            if (!is) {
+              ++i;
+              continue;
+            }
+            int64_t w = 1, h = 1;
+            while (i + w < wide && seen[size_t(j * wide + i + w)] == is) ++w;
+            const auto same = [&](int64_t row) {
+              const auto from = seen.begin() + ptrdiff_t(row * wide + i);
+              return std::all_of(from, from + w, [is](uint8_t c) { return c == is; });
+            };
+            while (j + h < high && same(j + h)) ++h;
+            for (int64_t row = j; row < j + h; ++row) std::fill_n(seen.begin() + ptrdiff_t(row * wide + i), w, uint8_t(0));
+            CellBox cells;
+            const auto set = [&](size_t a, int64_t from, int64_t count) {
+              cells.lo[a] = decltype(+cells.lo[a])(lo[a] + from), cells.hi[a] = decltype(+cells.hi[a])(lo[a] + from + count - 1);
+            };
+            set(axis, deep - 1, 1), set(u, i, w), set(v, j, h);
+            addSide(to[is - 1u], grid, cells, int(axis), front);
+            i += w;
+          }
+      }
+  }
 }
 
 Mesh wireMesh() {

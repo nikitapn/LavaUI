@@ -105,7 +105,7 @@ input capture, HUD composition and interactive surfaces in the C++ client.
 | Script rebuilds, hot reload and ABI | [ScriptBuilder.swift](../../Sources/LavaForgeApp/ScriptBuilder.swift), [ScriptHost.swift](../../Sources/LavaForgeEngine/ScriptHost.swift), [C ABI](../../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) |
 | Wax simulation and clips | [Volume renderer](../../Sources/CLavaForgeRender/volumes.cpp), [LavaLamp.swift](../../Sources/LavaForgeCore/LavaLamp.swift), [LampClipEditing.swift](../../Sources/LavaForgeCore/LampClipEditing.swift), [ClipEditor.swift](../../Sources/LavaForgeApp/ClipEditor.swift) |
 | CMS voxels and CSG | [C API](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h), [CMS core](../../Sources/CLavaForgeCMS/voxel/cms), [CMS shaders](../../Sources/CLavaForgeCMS/shaders), [CMS tests](../../Sources/CLavaForgeCMS/tests) |
-| Agent control and MCP | [ForgeAgentServer.swift](../../Sources/LavaForgeEngine/ForgeAgentServer.swift), [lava_forge_mcp.py](../../tools/lava_forge_mcp.py) |
+| Agent control and MCP | [agent.cpp](../../forge/engine/agent.cpp), [lava_forge_mcp.py](../../tools/lava_forge_mcp.py) |
 
 ## Build and verify
 
@@ -137,11 +137,14 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   `EngineLoop`, update an attached editor live, and `screenshot` reads back the
   Vulkan target directly as PNG.
   `get_settings` and `set_ray_tracing` cover the Engine menu's settings.
+  Every command has a tool of its name with the same arguments, which
+  `test_engine.py` checks. `arrange` changes nodes (its action `list` names
+  them), `build`, `pipe` and `tie` parts, `program` a controller. Only the
+  Swift engine knew `add_node`, `set_transform`, `place_part` and the like.
   The engine reports `rayTracing` in `ForgeScene`, so the editor adopts a
   switch an agent made as its saved setting. GPU choice stays the editor's,
-  because it restarts the engine. `set_preview_camera` enables `screenshot`
-  target 1. Unknown nodes and kinds are refused, not ignored. A relative
-  `set_environment` path is resolved against the scene's folder. Positive
+  because it restarts the engine. `arrange` with action `preview` chooses the
+  camera of `screenshot` with `preview`. Unknown things are refused, not ignored. Positive
   `set_orbit_camera` pitch looks down from above.
 
 ## Ownership and rendering
@@ -166,17 +169,16 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   folders.
 - The frame also includes HDR bloom, tonemapping, and overlays. Check
   dynamic-rendering attachment formats and barriers when changing passes.
-- For GPU and CPU pass profiling, build with `LAVA_TRACY=1` (e.g.
-  `LAVA_TRACY=1 ./build-debug.sh --product LavaForgeEngine`). `CLavaForgeRender`
+- For GPU and CPU pass profiling, build the engine with Tracy
+  (`meson setup build-tracy -Dtracy=on -Dbuildtype=release`, then `ninja -C
+  build-tracy forge/LavaForgeEngine`, run with `LAVA_FORGE_ENGINE=`). `CLavaForgeRender`
   emits calibrated Vulkan timestamp zones (`TracyVulkan`) for wax compute,
   TLAS build, RT shadows, opaque/wax, glass batches, bloom, and tonemap.
-  CPU zones cover the voxel LOD path end to end: `Engine: CMS view LOD` and
-  `Engine: sync CMS chunks` (Swift, through `traceZone` in EngineTrace.swift),
+  CPU zones cover the voxel LOD path end to end: `Frame`, `Tick`,
+  `View: changes` and `View: draw` (`forge/trace.hpp`),
   `CMS refresh view`, `CMS prepare chunks` (worker),
   `BrickCut recut`, `Brick CMS remesh`, `CMS sync chunks`
-  (value: chunks changed), and mesh add/remove/batch in the renderer. Profile
-  in release (`LAVA_TRACY=1 ./build-release.sh --scratch-path .build/tracy-release
-  --product LavaForgeEngine`, run with `LAVA_FORGE_ENGINE=`), and read a capture
+  (value: chunks changed), and mesh add/remove/batch in the renderer. Read a capture
   with `tracy-capture` + `tracy-csvexport`.
 - Creating meshes in a loop: wrap it in `lf_renderer_begin_mesh_batch` /
   `lf_renderer_end_mesh_batch` (one submit and one wait for every upload and
@@ -330,12 +332,11 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   half its longest side. A stamp applies once per click. Features thinner
   than a field cell, such as a floating base lip or a knife-edge rim, come
   out toothed, so bury a model's base below its origin.
-- The engine agent drives sculpting with `set_sculpt_brush`,
-  `load_sculpt_stamp` (poll `sculpt_status` until it reports a stamp), and
-  `sculpt_at` (one click at a 0…1 viewport point on the selected Voxel node),
-  `sculpt_undo` (takes back that node's last stroke; `undo` is the scene's).
-  Op 4 places a [spring](../forge-water-v2.md#34-springs) of `flow` m³/s;
-  `sculpt_status` lists them and `remove_spring` takes an index.
+- The engine agent drives sculpting with `brush` (its `path` loads a stamp)
+  and `pointer` (a click at a 0…1 viewport point); `brush_undo` takes back the
+  last stroke, `undo` is the scene's. Mode `spring` places a
+  [spring](../forge-water-v2.md#34-springs) of `flow` m³/s; `things` of kind
+  `spring` lists them and `remove` takes one away.
   `LAVA_FILE_CHOOSER=<script>` can answer the Load… dialog headlessly by
   writing a path to the file named by `--output=`.
 - Run the C++ and Vulkan compute unit tests with `meson test -C build cms_tests`

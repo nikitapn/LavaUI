@@ -17,6 +17,10 @@ if vulkan_dep.found()
     '-isystem', cms_third_party / 'taskflow',
     '-isystem', cms_third_party / 'glaze/include',
   ]
+  # Its zones, where canvas brings the one Tracy client that they go to.
+  if is_variable('tracy_defines')
+    cms_third_party_args += tracy_defines
+  endif
   cms_inc = include_directories(
     '.',
     'include',
