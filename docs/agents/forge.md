@@ -51,6 +51,11 @@ is the world as a player sees it, `link.hpp` what carries it (memory in tests,
 - A player's key is in `~/.local/state/lavaforge/players`, one file for each
   that plays from this machine at once; tests set `XDG_STATE_HOME`. The server
   keeps who was there in `people` beside its save. Neither is for others.
+- Every place is in the space of one world (`WorldId`, `Shown::on`); a place
+  without its world is a bug waiting for a second one. `--on` says in which the
+  server lets people in.
+- What is read from the network is checked in `wire.hpp` (`needs`): Box3D stops
+  the program for numbers no world has.
 - A guest's lakes have levels and no volumes: only the server works them out.
 - The packed form is in `messages.hpp`: change both ends together.
 

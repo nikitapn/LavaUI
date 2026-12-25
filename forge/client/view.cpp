@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <numbers>
+#include <utility>
+
+#include <unistd.h>
 
 namespace forge {
 
@@ -47,7 +51,6 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
     return nullptr;
   }
   std::unique_ptr<View> view(new View(renderer));
-  view->water_ = std::make_unique<WaterView>(renderer);
   view->cube_ = makeCube(renderer, error);
   if (!view->cube_) return nullptr;
   LFRenderVulkanContext gpu{};
@@ -59,34 +62,60 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
 
 View::~View() {
   clear();
-  water_.reset();
   compute_.reset();
   lf_renderer_destroy(renderer_);
 }
 
 void View::clear() {
-  for (const auto& [id, group] : standing_) lf_renderer_remove_group(renderer_, group);
-  standing_.clear(), loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
-  ground_.reset();
-  water_ = std::make_unique<WaterView>(renderer_);  // waits for what reads the old world
+  for (const Side& s : sides_)
+    for (const auto& [id, group] : s.standing) lf_renderer_remove_group(renderer_, group);
+  sides_.clear();  // waits for what reads the old world
+  loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear();
   world_ = nullptr;
 }
 
-bool View::show(Shown* world, DVec3 eye, std::string& error) {
+bool View::show(Shown* world, const Camera& camera, std::string& error) {
   clear();
   error.clear();
   if (!(world_ = world)) return true;
-  tick_ = world->tick();
+  const DVec3 eye = camera.eye();
+  tick_ = world->tick(), from_ = camera.on;
+  sides_.resize(world->worlds());
+  for (size_t i = 0; i < sides_.size(); ++i) sides_[i].water = std::make_unique<WaterView>(renderer_, WorldId(i));
   for (const EntityId id : world->everything()) meet(id);
   // Without a sky it stands still: an afternoon where one looks first.
-  const Vec3 top = up(eye), side = normalized(cross(top, std::abs(top.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
+  const Vec3 top = up(eye, camera.on), side = normalized(cross(top, std::abs(top.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
   sun_ = normalized(top * 0.75f + side * 0.55f + cross(side, top) * 0.35f);
-  ground_ = GroundView::make(renderer_, *world, eye, 1000, error);
+  this->side(camera.on, eye, error);
+  // The others are seen from here before long, and a planet takes a while.
+  if (const auto from = world->settings(camera.on).body; from && world->sky())
+    for (size_t i = 0; i < sides_.size(); ++i)
+      if (const auto to = world->settings(WorldId(i)).body; to && error.empty())
+        this->side(WorldId(i), world->sky()->carried(eye, *from, *to, world->skyTime()), error);
   return error.empty();
 }
 
-Vec3 View::up(DVec3 at) const {
-  return world_ && world_->settings().planetRadius > 0 && length(at) > 0 ? Vec3(normalized(at)) : Vec3{0, 1, 0};
+View::Side& View::side(WorldId on, DVec3 eye, std::string& error) {
+  Side& s = sides_[on];
+  if (!std::exchange(s.met, true)) s.ground = GroundView::make(renderer_, *world_, on, eye, 1000, error), s.detailFrom = eye;
+  return s;
+}
+
+bool View::settled() const {
+  return std::ranges::all_of(sides_, [](const Side& s) { return !s.drawn || ((!s.ground || s.ground->settled()) && s.water->settled()); });
+}
+uint32_t View::groundChunks() const { return from_ < sides_.size() && sides_[from_].ground ? sides_[from_].ground->chunks() : 0; }
+
+/// The renderer knows one space. The worlds are so far apart in it that none
+/// reaches into another, and exact there all the same.
+constexpr double kApart = 1e8;
+void View::origin(WorldId on, DVec3 eye) const {
+  const double at[3] = {eye.x + kApart * on, eye.y, eye.z};
+  lf_renderer_set_frame_origin(renderer_, at);
+}
+
+Vec3 View::up(DVec3 at, WorldId on) const {
+  return world_ && world_->settings(on).planetRadius > 0 && length(at) > 0 ? Vec3(normalized(at)) : Vec3{0, 1, 0};
 }
 
 void View::box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const {
@@ -99,11 +128,12 @@ void View::box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 ey
 void View::meet(EntityId id) {
   const auto thing = world_->thing(id);
   if (!thing) return;
+  const WorldId on = world_->on(id);
   const auto stand = [&](const Pose& pose, const std::vector<BlocksSpec::Block>& blocks, Vec3 color) {
     std::vector<LFInstance> all;
     for (const auto& b : blocks) box({pose.at + DVec3(pose.turn.turn(b.middle)), pose.turn}, b.half * 2.0f, color, 0, pose.at, all);
-    const double origin[3] = {pose.at.x, pose.at.y, pose.at.z};
-    if (!all.empty()) standing_[id] = lf_renderer_add_group(renderer_, origin, all.data(), uint32_t(all.size()));
+    const double origin[3] = {pose.at.x + kApart * on, pose.at.y, pose.at.z};
+    if (!all.empty()) sides_[on].standing[id] = lf_renderer_add_group(renderer_, origin, all.data(), uint32_t(all.size()));
   };
   if (std::get_if<PersonSpec>(&*thing)) {
     const PlayerState now = world_->player(id).value_or(PlayerState{});
@@ -129,17 +159,18 @@ void View::meet(EntityId id) {
                     part(-half, half, t->height + half, high)}, kSteel);
   } else if (const auto* lamp = std::get_if<LampSpec>(&*thing)) {
     const MachineState now = world_->machine(id).value_or(MachineState{});
-    lamps_[id] = {lamp->at, now.level, now.on, lamp->watts >= 100};
+    lamps_[id] = {lamp->at, on, now.level, now.on, lamp->watts >= 100};
   } else if (const auto* cable = std::get_if<CableSpec>(&*thing)) {
-    wires_[id] = {cable->from, cable->to};
+    wires_[id] = {cable->from, cable->to, on};
   }
 }
 
 void View::forget(EntityId id) {
-  if (const auto it = standing_.find(id); it != standing_.end()) {
-    lf_renderer_remove_group(renderer_, it->second);
-    standing_.erase(it);
-  }
+  for (Side& s : sides_)
+    if (const auto it = s.standing.find(id); it != s.standing.end()) {
+      lf_renderer_remove_group(renderer_, it->second);
+      s.standing.erase(it);
+    }
   loose_.erase(id), people_.erase(id), lamps_.erase(id), wires_.erase(id);
 }
 
@@ -147,17 +178,17 @@ void View::apply(const Changes& changes) {
   tick_ = changes.tick;
   for (const EntityId id : changes.removed) forget(id);
   for (const EntityId id : changes.added)
-    if (!loose_.contains(id) && !people_.contains(id) && !standing_.contains(id)) meet(id);
+    if (!loose_.contains(id) && !people_.contains(id) && std::ranges::none_of(sides_, [id](const Side& s) { return s.standing.contains(id); })) meet(id);
   const auto move = [this](auto& known, const auto& states) {
     for (const auto& [id, state] : states)
-      if (const auto it = known.find(id); it != known.end()) it->second.before = it->second.now, it->second.now = state, it->second.moved = tick_;
+      if (const auto it = known.find(id); it != known.end()) it->second.before = it->second.now.on == state.on ? it->second.now : state, it->second.now = state, it->second.moved = tick_;
   };
   move(loose_, changes.loose);
   move(people_, changes.players);
   for (const auto& [id, state] : changes.machines)
-    if (const auto it = lamps_.find(id); it != lamps_.end()) it->second.level = state.level, it->second.on = state.on;
-  if (ground_)
-    for (const Cut& cut : changes.cuts) ground_->cut(cut);
+    if (const auto it = lamps_.find(id); it != lamps_.end()) it->second.level = state.level, it->second.lit = state.on;
+  for (const Cut& cut : changes.cuts)
+    if (sides_[cut.on].ground) sides_[cut.on].ground->cut(cut);
 }
 
 Pose View::poseOf(EntityId id, float t) const {
@@ -214,25 +245,30 @@ LFLight shines(DVec3 from, std::array<float, 3> color, float intensity, float ra
 }
 }  // namespace
 
-/// The sky over the planet and what shines in it: the sun, then the moon that
-/// shines most.
-std::optional<LFSky> View::sky(DVec3 eye, float between, std::vector<LFLight>& lights) const {
-  const double radius = world_ ? world_->settings().planetRadius : 0;
-  if (!(radius > 0)) return std::nullopt;
-  LFSky out{};
+/// The sky over a planet from a place there, and what shines on it: the sun,
+/// then the moon that shines most.
+std::optional<View::Look> View::look(WorldId on, DVec3 eye, double time) const {
+  const WorldSettings* is = world_ ? &world_->settings(on) : nullptr;
+  if (!is || !(is->planetRadius > 0)) return std::nullopt;
+  Look all{};
+  LFSky& out = all.sky;
+  std::vector<LFLight>& lights = all.lights;
   put(out.center, eye * -1.0);
-  out.radius = float(radius);
+  // Without air it only stands in for ground too far off to be drawn, and must
+  // not show over the lowest there is.
+  out.radius = float(is->planetRadius * (is->airless ? 0.965 : 1));
+  out.airless = is->airless;
   const auto& sky = world_->sky();
-  if (!sky) {
+  if (!sky || !is->body) {
     put(out.sun_direction, DVec3(sun_));
     out.sun_angular_radius = 0.00465f, out.sun_shown = 1;
     std::ranges::fill(out.sun_color, 1.0f);
     out.to_system[0] = out.to_system[4] = out.to_system[8] = 1;
     lights.push_back(shines(DVec3(sun_), {1, 1, 1}, lf_sky_sun_strength(), 0.02f));
-    return out;
+    return all;
   }
-  const int host = sky->home;
-  const double time = world_->skyTime(between), away = length(eye), low = 1.1 * radius;
+  const int host = *is->body;
+  const double away = length(eye), low = 1.1 * is->planetRadius;
   const Sky::State state = sky->state(time, eye, host);
   put(out.sun_direction, state.sun.direction);
   out.sun_angular_radius = float(state.sun.angularRadius);
@@ -249,14 +285,16 @@ std::optional<LFSky> View::sky(DVec3 eye, float between, std::vector<LFLight>& l
     b.angular_radius = float(s.angularRadius);
     std::ranges::copy(sky->bodies[size_t(s.body)].color, b.color);
     b.sunlight = float(s.sunlight);
-    b.living = s.body == sky->home;
+    b.living = s.body == sky->home && !world_->settings().airless;
     put(b.towards_sun, s.towardsSun);
+    all.bodies.push_back(s.body);
   }
 
   // What shines on the planet is what does at its ground, also when that is
   // seen from halfway to its moon.
   const Sky::State there = away > low ? sky->state(time, eye * (low / away), host) : state;
-  lights.push_back(shines(there.sun.direction, sky->bodies[0].color, lf_sky_sun_strength() * float(there.sunShown), 0.02f));
+  all.sunShown = float(there.sunShown);
+  lights.push_back(shines(there.sun.direction, sky->bodies[0].color, lf_sky_sun_strength() * all.sunShown, 0.02f));
   // Moonlight, far stronger than it is, as nights here are to be played in.
   const Sky::Seen* moon = nullptr;
   float strength = 0.001f;
@@ -271,37 +309,142 @@ std::optional<LFSky> View::sky(DVec3 eye, float between, std::vector<LFLight>& l
     const float full = std::max(std::ranges::max(c), 0.01f);
     lights.push_back(shines(moon->direction, {0.8f * c[0] / full, 0.9f * c[1] / full, 1.1f * c[2] / full}, strength, 0.03f));
   }
+  return all;
+}
+
+/// Those that can be seen, the widest first.
+std::vector<View::Far> View::others(const Shot& shot, double time) const {
+  std::vector<Far> out;
+  const auto from = world_->settings(shot.camera.on).body;
+  if (!world_->sky() || !from) return out;
+  const Sky& sky = *world_->sky();
+  const DVec3 eye = shot.camera.eye();
+  const double aspect = double(shot.width) / std::max(shot.height, 1u);
+  const double corner = std::atan(std::tan(0.5 * double(shot.camera.fovY)) * std::sqrt(1 + aspect * aspect));
+  for (size_t i = 0; i < sides_.size(); ++i) {
+    const WorldSettings& is = world_->settings(WorldId(i));
+    if (i == shot.camera.on || !is.body) continue;
+    Far f;
+    f.on = WorldId(i), f.body = *is.body;
+    f.place = sky.carried(eye, *from, *is.body, time);
+    f.away = length(f.place);
+    if (!(f.away > 1.05 * is.planetRadius)) continue;
+    const DVec3 ahead = f.place * (-1 / f.away);
+    const DVec3 right = normalized(cross(ahead, std::abs(ahead.y) < 0.9 ? DVec3{0, 1, 0} : DVec3{1, 0, 0}));
+    // Past its edge as far as there is air to see, or hills to stand out.
+    f.half = std::tan(std::asin(std::min(is.planetRadius * (is.airless ? 1.06 : 1.24) / f.away, 0.95)));
+    f.camera.on = f.on, f.camera.fovY = 2 * std::atan(float(f.half)), f.camera.distance = 1;
+    f.camera.turn = fromAxes(Vec3(right), Vec3(cross(right, ahead)), Vec3(ahead * -1.0));
+    f.camera.target = f.place + DVec3(f.camera.forward());
+    f.right = sky.turned(DVec3(f.camera.right()), *is.body, *from, time);
+    f.ahead = sky.turned(DVec3(f.camera.forward()), *is.body, *from, time);
+    const double aside = std::acos(std::clamp(dot(f.ahead, DVec3(shot.camera.forward())), -1.0, 1.0));
+    if (aside < corner + std::atan(f.half * std::numbers::sqrt2)) out.push_back(f);
+  }
+  std::ranges::sort(out, std::greater{}, &Far::half);
+  if (out.size() > LF_MAX_PICTURES) out.resize(LF_MAX_PICTURES);
   return out;
+}
+
+/// Draws a world as it is from the eye, for the sky to show: the same ground,
+/// water, light and air as when one is there. Leaves the renderer with that
+/// world's sky, water and lights. `pixel`: how wide one of the viewport is,
+/// radians.
+void View::picture(uint32_t index, const Far& f, double time, double now, float pixel, Look& into) {
+  std::string error;
+  Side& s = side(f.on, f.place, error);
+  if (!error.empty()) std::fprintf(stderr, "forge: the ground of a world in the sky cannot be drawn: %s\n", error.c_str());
+  s.drawn = true;
+  const WorldSettings& is = world_->settings(f.on);
+  // Kept until the eye has moved for good. Worlds never stand still in each
+  // other's sky, and would be meshed anew all the time.
+  if (length(f.place - s.detailFrom) > 0.1 * (f.away - is.planetRadius)) s.detailFrom = f.place;
+  world_->lookFrom(s.detailFrom, f.on);
+  s.water->advance(*world_, s.detailFrom, now);
+  if (!s.ground) return;
+  s.ground->advance(s.detailFrom, 1 / pixel);
+
+  // Small ones larger, to be averaged. Only halved with room to spare, as
+  // another size costs a wait.
+  const double shown = 2 * f.half / double(pixel), need = shown * std::clamp(512 / shown, 1.0, 6.0);
+  uint32_t size = 64;
+  while (size < need && size < 2048) size *= 2;
+  if (size * 2 == pictureSizes_[index] && need > 0.8 * size) size *= 2;
+  char why[256]{};
+  const int32_t texture = lf_renderer_allocate_picture(renderer_, index, size, why, sizeof why);
+  if (texture < 0 && pictureSizes_[index]) std::fprintf(stderr, "forge: no picture of a world in the sky: %s\n", why);
+  pictureSizes_[index] = texture < 0 ? 0 : size;
+  auto look = this->look(f.on, f.place, time);
+  std::vector<LFInstance> ground;
+  const auto ocean = s.water->draw(*world_, f.place, now);
+  s.ground->draw(f.place, ocean ? std::optional(double(ocean->sea_level)) : std::nullopt, ground);
+  if (texture < 0 || !look || ground.empty()) return;
+  look->sky.only_air = 1, look->sky.sun_shown = look->sunShown;
+  LFCamera camera{};
+  // Nothing is nearer, and depth is worth more so.
+  const float near = float(std::max(0.5 * (f.away - 1.1 * is.planetRadius), 0.1));
+  std::ranges::copy(f.camera.viewProjection(1, float(f.away + 2 * is.planetRadius), near), camera.view_proj);
+  camera.eye[3] = 1;
+  origin(f.on, f.place);
+  lf_renderer_set_sky(renderer_, &look->sky);
+  lf_renderer_set_ocean(renderer_, ocean ? &*ocean : nullptr);
+  lf_renderer_set_lights(renderer_, look->lights.data(), uint32_t(look->lights.size()));
+  const int fence = lf_renderer_draw_target(renderer_, LF_TARGET_PICTURES + index, frame_ % LF_PICTURE_BUFFERS, &camera, ground.data(),
+                                            uint32_t(ground.size()), nullptr, 0, 0, nullptr, 0, 0, nullptr, 0);
+  if (fence >= 0) ::close(fence);
+  if (fence == -2) return;
+  const auto at = std::ranges::find(into.bodies, f.body);
+  if (at == into.bodies.end()) return;
+  LFSkyBody& body = into.sky.bodies[at - into.bodies.begin()];
+  body.picture = uint32_t(texture) + 1, body.picture_half = float(f.half);
+  put(body.right, f.right);
+  ++pictured_;
 }
 
 int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   const DVec3 eye = shot.camera.eye();
   const float aspect = float(shot.width) / float(std::max(shot.height, 1u));
-  const bool planet = world_ && world_->settings().planetRadius > 0;
+  const WorldId on = shot.camera.on;
+  const bool planet = world_ && world_->settings(on).planetRadius > 0;
+  from_ = on, pictured_ = 0, ++frame_;
   const double now = (double(tick_) + shot.between - 1) * double(kTickSeconds);
-  if (world_) world_->lookFrom(eye), water_->advance(*world_, eye, now);
-  if (ground_) ground_->advance(eye, float(shot.height) / (2 * std::tan(shot.camera.fovY / 2)));
+  const float pixel = 2 * std::tan(shot.camera.fovY / 2) / float(std::max(shot.height, 1u));
+  std::string error;
+  for (Side& s : sides_) s.drawn = false;
+  Side* const here = world_ ? &side(on, eye, error) : nullptr;
+  if (here) {
+    here->drawn = true, here->detailFrom = eye;
+    world_->lookFrom(eye, on), here->water->advance(*world_, eye, now);
+    if (here->ground) here->ground->advance(eye, 1 / pixel);
+  }
+  // The other worlds first, for the sky of this one to show.
+  const double time = world_ ? world_->skyTime(shot.between) : 0;
+  auto look = this->look(on, eye, time);
+  if (look) {
+    uint32_t k = 0;
+    for (const Far& f : others(shot, time)) picture(k++, f, time, now, pixel, *look);
+  }
 
   std::vector<LFInstance> instances;
-  std::vector<LFLight> lights;
+  std::vector<LFLight> lights = look ? look->lights : std::vector<LFLight>{};
   std::vector<LFOverlayVertex> lines;
-  const auto ocean = world_ ? water_->draw(*world_, eye, now) : std::nullopt;
+  const auto ocean = here ? here->water->draw(*world_, eye, now) : std::nullopt;
   // Told of the frame its water is in, sea or none.
-  if (ground_) ground_->draw(eye, ocean ? std::optional(double(ocean->sea_level)) : std::nullopt, instances);
+  if (here && here->ground) here->ground->draw(eye, ocean ? std::optional(double(ocean->sea_level)) : std::nullopt, instances);
   for (const auto& [id, l] : loose_) {
+    if (l.now.on != on) continue;
     const Pose p = poseOf(id, shot.between);
     box({p.at + DVec3(p.turn.turn(l.middle)), p.turn}, l.size, kWood, 0, eye, instances);
   }
   for (const auto& [id, who] : people_)
-    if (id != shot.self) person(who, shot.between, eye, instances);
+    if (id != shot.self && who.now.on == on) person(who, shot.between, eye, instances);
 
-  const auto sky = this->sky(eye, shot.between, lights);
   std::vector<std::pair<double, const LampLook*>> lit;
   for (const auto& [id, lamp] : lamps_) {
-    if (!lamp.glows) continue;
-    const float glow = lamp.on ? std::clamp(lamp.level, 0.0f, 1.0f) : 0;
-    const DVec3 bulb = lamp.at + DVec3(up(lamp.at) * 3.4f);
-    const Vec3 top = up(lamp.at), side = normalized(cross(top, std::abs(top.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
+    if (!lamp.glows || lamp.on != on) continue;
+    const float glow = lamp.lit ? std::clamp(lamp.level, 0.0f, 1.0f) : 0;
+    const DVec3 bulb = lamp.at + DVec3(up(lamp.at, on) * 3.4f);
+    const Vec3 top = up(lamp.at, on), side = normalized(cross(top, std::abs(top.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
     box({bulb, fromAxes(side, top, cross(side, top))}, {0.3f, 0.3f, 0.3f}, {1, 0.85f, 0.6f}, glow, eye, instances);
     if (glow > 0.05f) lit.push_back({length(bulb - eye), &lamp});
   }
@@ -309,7 +452,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   for (const auto& [far, lamp] : lit) {
     if (lights.size() == 64) break;
     LFLight& l = lights.emplace_back();
-    const Vec3 at(lamp->at + DVec3(up(lamp->at) * 3.1f) - eye);
+    const Vec3 at(lamp->at + DVec3(up(lamp->at, on) * 3.1f) - eye);
     l.kind = LF_LIGHT_POINT;
     l.position[0] = at.x, l.position[1] = at.y, l.position[2] = at.z;
     l.direction[1] = -1;
@@ -317,8 +460,9 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     l.color[0] = 1, l.color[1] = 0.82f, l.color[2] = 0.56f;
   }
   for (const auto& [id, wire] : wires_) {
+    if (wire.on != on) continue;
     // It hangs through by a fiftieth of its length.
-    const Vec3 a(wire.from - eye), b(wire.to - eye), down = up(wire.from) * -(length(b - a) * 0.02f);
+    const Vec3 a(wire.from - eye), b(wire.to - eye), down = up(wire.from, on) * -(length(b - a) * 0.02f);
     const auto at = [&](float t) { return a + (b - a) * t + down * (4 * t * (1 - t)); };
     constexpr int kPieces = 16;
     for (int i = 0; i < kPieces; ++i)
@@ -329,9 +473,8 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
   std::ranges::copy(shot.camera.viewProjection(aspect, planet ? 262144.0f : 5000.0f), camera.view_proj);
   camera.eye[3] = 1;  // how much of the light from all round
   camera.clear[0] = 0.11f, camera.clear[1] = 0.12f, camera.clear[2] = 0.14f, camera.clear[3] = 1;
-  const double origin[3] = {eye.x, eye.y, eye.z};
-  lf_renderer_set_frame_origin(renderer_, origin);
-  lf_renderer_set_sky(renderer_, sky ? &*sky : nullptr);
+  origin(on, eye);
+  lf_renderer_set_sky(renderer_, look ? &look->sky : nullptr);
   lf_renderer_set_ocean(renderer_, ocean ? &*ocean : nullptr);
   lf_renderer_set_lights(renderer_, lights.data(), uint32_t(lights.size()));
   return lf_renderer_draw_target(renderer_, target, index, &camera, instances.data(), uint32_t(instances.size()), nullptr, 0, 1,

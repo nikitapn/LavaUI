@@ -38,6 +38,22 @@ struct WorldSettings {
   /// Down is towards the origin when there is a radius, else along -Y. A
   /// ground that is a planet brings its own.
   double planetRadius = 0;
+  std::string name{};
+  /// The scene's node that it is, by which a sky knows it.
+  std::optional<int32_t> node{};
+  /// Nobody has weather there, and nothing is blue.
+  bool airless = false;
+  /// Which body of the sky it is. Without one it is seen from nowhere else.
+  std::optional<int> body{};
+};
+
+/// Which body each of these is: the first the sky's home, and others by their
+/// nodes.
+void seat(const std::optional<Sky>& sky, std::span<WorldSettings* const> worlds);
+
+struct Spot {
+  DVec3 at;
+  WorldId on = 0;
 };
 
 /// Terrain: made from a recipe or a baked planet, and what was dug since.
@@ -214,6 +230,7 @@ struct Gait {
   bool wet = false;
   float over = 0;
   Vec3 flow;
+  WorldId on = 0;
 };
 
 /// A world to look at and to be asked about: the one that is right, or a copy
@@ -229,7 +246,11 @@ class Shown {
   };
   virtual ~Shown() = default;
   virtual Tick tick() const = 0;
-  virtual const WorldSettings& settings() const = 0;
+  /// One at least.
+  virtual size_t worlds() const = 0;
+  virtual const WorldSettings& settings(WorldId on = 0) const = 0;
+  /// Where something is, 0 for what is gone.
+  virtual WorldId on(EntityId id) const = 0;
   virtual std::vector<EntityId> everything() const = 0;
   virtual std::vector<EntityId> machines() const = 0;
   virtual std::optional<Thing> thing(EntityId id) const = 0;
@@ -238,61 +259,65 @@ class Shown {
   virtual std::optional<MachineState> machine(EntityId id) const = 0;
   /// What the ground is made from, the planet of it, and what was dug so far,
   /// in a file: false when nothing was, or with a reason in `error`.
-  virtual std::optional<GroundSpec> groundSpec() const = 0;
-  virtual std::shared_ptr<const LFCmsPlanet> planet() const = 0;
-  virtual bool writeCuts(const std::filesystem::path& file, std::string& error) const = 0;
+  virtual std::optional<GroundSpec> groundSpec(WorldId on = 0) const = 0;
+  virtual std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const = 0;
+  virtual bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const = 0;
   /// How high the sea stands, m over the datum.
-  virtual std::optional<double> sea() const = 0;
-  /// The one over it, or none: then the light stands still.
+  virtual std::optional<double> sea(WorldId on = 0) const = 0;
+  /// The one over all of them, or none: then the light stands still.
   virtual const std::optional<Sky>& sky() const = 0;
   /// What the time is in it, `between` 0 and 1 of the way from the tick before
   /// to this one.
   virtual double skyTime(double between = 1) const = 0;
   /// Nothing unless its compute is a renderer's.
-  virtual WaterLook waterLook() = 0;
+  virtual WaterLook waterLook(WorldId on = 0) = 0;
   /// Where it is looked at from: the water is finer there.
-  virtual void lookFrom(DVec3 eye) = 0;
-  virtual WaterReport water() const = 0;
-  virtual Hit cast(DVec3 origin, Vec3 ray) const = 0;
+  virtual void lookFrom(DVec3 eye, WorldId on = 0) = 0;
+  virtual WaterReport water(WorldId on = 0) const = 0;
+  virtual Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const = 0;
   /// Where a ray from anywhere meets the ground itself.
-  virtual std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const = 0;
+  virtual std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const = 0;
 };
 
 class Simulation : public Shown {
  public:
+  /// With its first world.
   explicit Simulation(const WorldSettings& settings = {});
   ~Simulation() override;
   Simulation(const Simulation&) = delete;
   Simulation& operator=(const Simulation&) = delete;
 
-  /// Both once, before the first tick. False with a reason in `error`.
-  bool setGround(const GroundSpec& ground, std::string& error);
+  /// Before the first tick. They have nothing in common but the time and the
+  /// sky: each has its own ground, water and solver.
+  std::optional<WorldId> addWorld(const WorldSettings& settings);
+  /// Both once for each, before the first tick. False with a reason in `error`.
+  bool setGround(const GroundSpec& ground, std::string& error, WorldId on = 0);
   /// Without `compute` on the CPU, which has no splashes: for tests. Never
   /// one instead of the other by itself.
-  bool startWater(std::shared_ptr<Compute> compute, const WaterSettings& settings, std::string& error);
+  bool startWater(std::shared_ptr<Compute> compute, const WaterSettings& settings, std::string& error, WorldId on = 0);
 
   /// Something that stays where it is: triangles, counter-clockwise from
   /// their front.
-  EntityId addSolid(std::span<const Vec3> vertices, std::span<const uint32_t> indices, const Pose& at = {});
+  EntityId addSolid(std::span<const Vec3> vertices, std::span<const uint32_t> indices, const Pose& at = {}, WorldId on = 0);
   /// A box round its own middle, `half` to each side. It holds water.
-  EntityId addSolidBox(DVec3 half, const Pose& at);
+  EntityId addSolidBox(DVec3 half, const Pose& at, WorldId on = 0);
   /// Nothing when the shape has no room in it.
-  EntityId addLoose(const LooseSpec& spec);
-  EntityId addSpring(DVec3 at, float cubicMetresPerSecond);
-  EntityId addTurbine(const TurbineSpec& spec);
-  EntityId addLamp(const LampSpec& spec);
-  EntityId addPole(const PoleSpec& spec);
-  EntityId addTransformer(const TransformerSpec& spec);
-  /// Between two machines, `metres` long, by the sides it is tied to.
+  EntityId addLoose(const LooseSpec& spec, WorldId on = 0);
+  EntityId addSpring(DVec3 at, float cubicMetresPerSecond, WorldId on = 0);
+  EntityId addTurbine(const TurbineSpec& spec, WorldId on = 0);
+  EntityId addLamp(const LampSpec& spec, WorldId on = 0);
+  EntityId addPole(const PoleSpec& spec, WorldId on = 0);
+  EntityId addTransformer(const TransformerSpec& spec, WorldId on = 0);
+  /// Between two machines of one world, `metres` long, by the sides it is tied to.
   EntityId addCable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0);
-  EntityId join(DVec3 at, Vec3 heading = {0, 0, 1});
+  EntityId join(DVec3 at, Vec3 heading = {0, 0, 1}, WorldId on = 0);
   /// False for an id of something that is gone. A player lets go of everything.
   bool remove(EntityId id);
 
   /// With the water's next step, as it must not run while the ground changes.
-  void dig(DVec3 at, float radius);
-  void fill(DVec3 at, float radius);
-  void pour(DVec3 at, float radius);
+  void dig(DVec3 at, float radius, WorldId on = 0);
+  void fill(DVec3 at, float radius, WorldId on = 0);
+  void pour(DVec3 at, float radius, WorldId on = 0);
 
   /// What a player holds down from the next tick on. Older than what is known
   /// already, it is left out.
@@ -309,9 +334,10 @@ class Simulation : public Shown {
   static std::unique_ptr<Simulation> load(const std::filesystem::path& folder, std::shared_ptr<Compute> compute,
                                           std::string& error);
 
-  /// A new world from a scene. `skipped` says what of it is not in there.
-  static std::unique_ptr<Simulation> open(const SceneSpec& spec, std::shared_ptr<Compute> compute,
-                                          std::vector<std::string>& skipped, std::string& error);
+  /// A new one from a scene. `skipped` says what of it is not in there, and
+  /// `placed` where the scene had each of its worlds, which means nothing here.
+  static std::unique_ptr<Simulation> open(const SceneSpec& spec, std::shared_ptr<Compute> compute, std::vector<std::string>& skipped,
+                                          std::string& error, std::vector<Pose>* placed = nullptr);
 
   Tick tick() const override;
   /// A machine by the name the scene had for it.
@@ -321,40 +347,43 @@ class Simulation : public Shown {
   std::optional<Gait> gait(EntityId player) const;
   std::optional<MachineState> machine(EntityId id) const override;
   /// How high the terrain is under or over `at`, along up: m from it.
-  std::optional<double> ground(DVec3 at) const;
+  std::optional<double> ground(DVec3 at, WorldId on = 0) const;
   /// How high the water stands over `at`, whoever's it is; none in the dry.
-  std::optional<double> waterOver(DVec3 at) const;
-  WaterReport water() const override;
+  std::optional<double> waterOver(DVec3 at, WorldId on = 0) const;
+  WaterReport water(WorldId on = 0) const override;
 
-  const WorldSettings& settings() const override;
+  size_t worlds() const override;
+  const WorldSettings& settings(WorldId on = 0) const override;
+  WorldId on(EntityId id) const override;
   std::vector<EntityId> everything() const override;
   std::vector<EntityId> machines() const override;
   std::optional<Thing> thing(EntityId id) const override;
-  std::optional<GroundSpec> groundSpec() const override;
-  std::shared_ptr<const LFCmsPlanet> planet() const override;
-  bool writeCuts(const std::filesystem::path& file, std::string& error) const override;
-  std::optional<double> sea() const override;
+  std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
+  std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
+  bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
+  std::optional<double> sea(WorldId on = 0) const override;
   const std::optional<Sky>& sky() const override;
   double skyTime(double between = 1) const override;
-  /// Another one, whose `time` is now, or none. False when it cannot be.
+  /// Another one, whose `time` is now, or none. The first world is its home, and
+  /// the others that it does not know become moons. False when it cannot be.
   bool setSky(std::optional<Sky> sky, std::string& error);
-  WaterLook waterLook() override;
+  WaterLook waterLook(WorldId on = 0) override;
   /// What it was started with, when there is any.
-  std::optional<WaterSettings> waterSettings() const;
+  std::optional<WaterSettings> waterSettings(WorldId on = 0) const;
   /// For others to see it: from its next step on, its tiles within `reach` of
   /// these points are kept packed.
-  void shareWater(std::vector<DVec3> points, float reach);
+  void shareWater(const std::vector<Spot>& points, float reach);
   /// Of its last step that counts, until the next tick. Empty when `since` is
   /// of that step already; it is then of this one.
-  std::vector<WaterTile> sharedWater(uint64_t& since) const;
+  std::vector<WaterTile> sharedWater(uint64_t& since, WorldId on = 0) const;
   /// How high all lakes stand, packed: `Changes::levels` go on from there.
-  std::vector<uint8_t> sharedLevels() const;
+  std::vector<uint8_t> sharedLevels(WorldId on = 0) const;
   /// How the rivers differ from when they rest, packed. Nothing when `since` is
   /// of that already; it is then of this.
-  std::optional<std::vector<uint8_t>> sharedRivers(uint64_t& since) const;
-  void lookFrom(DVec3 eye) override;
-  Hit cast(DVec3 origin, Vec3 ray) const override;
-  std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const override;
+  std::optional<std::vector<uint8_t>> sharedRivers(uint64_t& since, WorldId on = 0) const;
+  void lookFrom(DVec3 eye, WorldId on = 0) override;
+  Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const override;
+  std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const override;
   /// With LateWater::Lag, for whoever ticks faster than time goes by: waits
   /// until the water's step is done, so that it is not late for the next tick.
   void awaitWater();

@@ -5,6 +5,7 @@
 #include <numbers>
 
 #include "forge/math.hpp"
+#include "forge/model.hpp"
 
 namespace forge {
 
@@ -29,6 +30,8 @@ inline Mat4 placed(const Pose& pose, Vec3 scale, DVec3 eye) {
 /// It looks along its own -Z at `target`, from `distance` before it.
 struct Camera {
   DVec3 target;
+  /// Which world that is in.
+  WorldId on = 0;
   Quat turn;
   float distance = 9;
   float fovY = 50 * std::numbers::pi_v<float> / 180;
@@ -48,8 +51,7 @@ struct Camera {
   }
 
   /// The picture from the eye, with the eye at 0: y down, and depth from 0 to 1.
-  Mat4 viewProjection(float aspect, float far) const {
-    constexpr float near = 0.1f;
+  Mat4 viewProjection(float aspect, float far, float near = 0.1f) const {
     const float f = 1 / std::tan(fovY / 2);
     const Mat4 lens{f / aspect, 0, 0, 0, 0, -f, 0, 0, 0, 0, far / (near - far), -1, 0, 0, near * far / (near - far), 0};
     return lens * placed({{}, turn.inverse()}, {1, 1, 1}, {});
@@ -64,8 +66,12 @@ struct Camera {
   void zoom(float notches, float most) { distance = std::clamp(distance * std::pow(0.88f, notches), 1.5f, most); }
   /// Looks along `way` past `at`, with the horizon level.
   void follow(DVec3 at, Vec3 way, Vec3 up, float far) {
-    const Vec3 right = normalized(cross(way, up));
-    if (length(right) > 0) turn = fromAxes(right, cross(right, way), -way);
+    // Straight up or down there is no horizon: about as it was turned before.
+    Vec3 aside = cross(way, up);
+    if (length(aside) < 1e-3f) aside = right() - way * dot(right(), way);
+    if (length(aside) < 1e-3f) aside = this->up() - way * dot(this->up(), way);
+    const Vec3 right = normalized(aside);
+    turn = fromAxes(right, cross(right, way), -way);
     target = at, distance = far;
   }
   /// Through a point of the picture, 0 to 1 and y down: its way is a unit.

@@ -90,9 +90,9 @@ class Engine {
   void ask(EntityId player, const Action& action, std::function<void(const Result&)> then = {});
   /// What they hold down until told otherwise.
   void steer(EntityId player, Input input);
-  EntityId join(DVec3 at, Vec3 heading);
+  EntityId join(DVec3 at, Vec3 heading, WorldId on);
   void leave(EntityId player);
-  EntityId crate(DVec3 at, float size, float density);
+  EntityId crate(DVec3 at, float size, float density, WorldId on);
 
   // The one who walks at this screen, and the camera.
   void setWalking(bool active);
@@ -114,7 +114,7 @@ class Engine {
   struct SkySettings {
     std::optional<double> dayMinutes, tiltDegrees, speed;
   };
-  /// Gives the world a sky, or changes the one it has, whose hour stays; or
+  /// Gives the worlds a sky, or changes the one it has, whose hour stays; or
   /// takes it away.
   void setSky(bool enabled, const SkySettings& how);
   /// Goes to the nearest time when it is that hour where the camera is.
@@ -154,7 +154,8 @@ class Engine {
   void moveCamera(float seconds);
   void turn(float dx, float dy);
   void aim();
-  Vec3 upAt(DVec3 at) const;
+  Vec3 upAt(DVec3 at, WorldId on) const;
+  void carryCamera();
   std::optional<uint32_t> freeSlot() const;
   void draw();
   void answerPictures(uint32_t slot);

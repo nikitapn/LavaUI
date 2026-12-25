@@ -72,8 +72,6 @@ TEST_F(Scene, WhatCannotBeRunIsRefused) {
   EXPECT_NE(error, "");
   EXPECT_FALSE(open("{\"version\": 2, \"nodes\": []}"));
   EXPECT_NE(error.find("version 2"), std::string::npos) << error;
-  EXPECT_FALSE(open("{\"version\": 1, \"nodes\": [" + kFlat + "," + kFlat + "]}"));
-  EXPECT_NE(error.find("several worlds"), std::string::npos) << error;
   sim = Simulation::open({folder / "none.json", kParts}, nullptr, skipped, error);
   EXPECT_FALSE(sim);
   EXPECT_TRUE(open("{\"version\": 1, \"nodes\": []}")) << error;

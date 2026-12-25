@@ -2,6 +2,7 @@
 // How things of a world are written down to be sent. One description of each,
 // `io`, both writes and reads it. What is read came from somebody else: it is
 // never more than there are bytes for, and `good` says whether it made sense.
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -114,12 +115,28 @@ void io(A& a, T& v) {
   v = T(n);
 }
 
+/// What is read has to be something a world can hold: the solver and the
+/// ground stop the program for what is not.
 template <class A>
-void io(A& a, Vec3& v) { io(a, v.x), io(a, v.y), io(a, v.z); }
+void needs(A& a, bool good) {
+  if constexpr (A::kReads) a.good &= good;
+}
+constexpr double kFarthest = 1e9, kLongest = 1e6;
 template <class A>
-void io(A& a, DVec3& v) { io(a, v.x), io(a, v.y), io(a, v.z); }
+void io(A& a, Vec3& v) {
+  io(a, v.x), io(a, v.y), io(a, v.z);
+  needs(a, std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)}) <= kLongest);
+}
 template <class A>
-void io(A& a, Quat& q) { io(a, q.x), io(a, q.y), io(a, q.z), io(a, q.w); }
+void io(A& a, DVec3& v) {
+  io(a, v.x), io(a, v.y), io(a, v.z);
+  needs(a, std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)}) <= kFarthest);
+}
+template <class A>
+void io(A& a, Quat& q) {
+  io(a, q.x), io(a, q.y), io(a, q.z), io(a, q.w);
+  needs(a, std::abs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1) < 0.01f);
+}
 template <class A>
 void io(A& a, Pose& p) { io(a, p.at), io(a, p.turn); }
 template <class A>
@@ -185,6 +202,7 @@ void near(A& a, DVec3& v) {
     x = double(mm) / 1000;
   };
   one(v.x), one(v.y), one(v.z);
+  needs(a, std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)}) <= kFarthest);
 }
 /// Each part to a 32767th of `most`, and no more than that.
 template <class A>
@@ -214,7 +232,9 @@ constexpr float kFastest = 200, kSpins = 60;
 
 template <class A>
 void io(A& a, LooseState& s) {
-  io(a, s.asleep);
+  uint8_t head = uint8_t(s.asleep | s.on << 1);
+  io(a, head);
+  s.asleep = head & 1, s.on = head >> 1;
   near(a, s.pose.at), unit(a, s.pose.turn);
   if (s.asleep) s.velocity = s.spin = {};
   else within(a, s.velocity, kFastest), within(a, s.spin, kSpins);
@@ -222,7 +242,7 @@ void io(A& a, LooseState& s) {
 template <class A>
 void io(A& a, PlayerState& s) {
   uint8_t flags = uint8_t(s.onGround | s.swimming << 1 | (s.holding ? 4 : 0) | (s.standing ? 8 : 0));
-  io(a, flags);
+  io(a, flags), io(a, s.on);
   s.onGround = flags & 1, s.swimming = flags & 2;
   near(a, s.at), within(a, s.velocity, kFastest), unit(a, s.up), unit(a, s.heading), within(a, s.pitch, 2);
   flags & 4 ? io(a, s.holding) : void(s.holding = {});
@@ -235,7 +255,7 @@ void io(A& a, MachineState& s) { io(a, s.on), io(a, s.flow), io(a, s.head), io(a
 template <class A>
 void io(A& a, Gait& g) {
   uint8_t flags = uint8_t(g.onGround | g.swimming << 1 | (g.standing ? 4 : 0) | g.wet << 3);
-  io(a, flags);
+  io(a, flags), io(a, g.on);
   g.onGround = flags & 1, g.swimming = flags & 2, g.wet = flags & 8;
   io(a, g.at), io(a, g.velocity), io(a, g.spring), io(a, g.climb);
   if (flags & 4) io(a, g.standing), io(a, g.carried);
@@ -248,11 +268,14 @@ void io(A& a, Input& i) { io(a, i.keys), unit(a, i.heading), within(a, i.pitch, 
 // MARK: What there is
 
 template <class A>
-void io(A& a, Cut& c) { io(a, c.at), io(a, c.radius), io(a, c.add); }
+void io(A& a, Cut& c) { io(a, c.at), io(a, c.radius), io(a, c.add), io(a, c.on), needs(a, c.radius > 0 && c.radius <= 1000); }
 template <class A>
 void io(A&, PersonSpec&) {}
 template <class A>
-void io(A& a, LooseSpec& s) { io(a, s.pose), io(a, s.hull), io(a, s.density), io(a, s.friction), io(a, s.awake); }
+void io(A& a, LooseSpec& s) {
+  io(a, s.pose), io(a, s.hull), io(a, s.density), io(a, s.friction), io(a, s.awake);
+  needs(a, s.density > 0 && s.density < 1e5f && s.friction >= 0 && s.friction < 100 && s.hull.size() <= 256);
+}
 template <class A>
 void io(A& a, MeshSpec& s) { io(a, s.vertices), io(a, s.indices), io(a, s.pose); }
 template <class A>

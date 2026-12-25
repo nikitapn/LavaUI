@@ -22,7 +22,7 @@ int usage() {
   std::fprintf(stderr,
                "LavaForgeServer (--scene <scene.json> | --world <saved folder>) --invitation <file to write>\n"
                "                [--host localhost] [--port 4950] [--keys <folder>] [--save <folder, as it ends>]\n"
-               "                [--at x,y,z] [--players 16] [--gpu <part of its name> | --no-gpu]\n");
+               "                [--at x,y,z] [--on <number of the world>] [--players 16] [--gpu <part of its name> | --no-gpu]\n");
   return 2;
 }
 
@@ -54,6 +54,10 @@ int main(int argc, char** argv) {
       const int most = std::atoi(value().c_str());
       if (most < 1 || most > 1000) return usage();
       options.most = size_t(most);
+    } else if (arg == "--on") {
+      const int on = std::atoi(value().c_str());
+      if (on < 0 || size_t(on) >= kMostWorlds) return usage();
+      options.on = WorldId(on);
     } else if (arg == "--at") {
       if (std::sscanf(value().c_str(), "%lf,%lf,%lf", &options.spawn.x, &options.spawn.y, &options.spawn.z) != 3) return usage();
       placed = true;
@@ -83,12 +87,16 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "LavaForgeServer: %s\n", error.c_str());
     return 1;
   }
+  if (options.on >= world->worlds()) {
+    std::fprintf(stderr, "LavaForgeServer: there is no world %d, only %zu\n", int(options.on), world->worlds());
+    return 1;
+  }
   // Dropped from above, they land where there is ground.
-  const double radius = world->settings().planetRadius;
+  const double radius = world->settings(options.on).planetRadius;
   if (!placed && radius > 0) options.spawn = {0, radius + 1000, 0};
   else if (!placed) options.spawn = {0, 1000, 0};
   const Vec3 up = radius > 0 ? Vec3(normalized(options.spawn)) : Vec3{0, 1, 0};
-  if (const auto ground = world->groundAlong(options.spawn + DVec3(up * (placed ? 2.0f : 0.0f)), up * -1.0f)) options.spawn = *ground + DVec3(up * 0.3f);
+  if (const auto ground = world->groundAlong(options.spawn + DVec3(up * (placed ? 2.0f : 0.0f)), up * -1.0f, options.on)) options.spawn = *ground + DVec3(up * 0.3f);
   else if (!placed) options.spawn = {0, 1, 0};
 
   const auto server = net::QuicServer::open(door, error);

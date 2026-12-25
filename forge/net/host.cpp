@@ -50,10 +50,12 @@ std::optional<Content> contentOf(const std::filesystem::path& file) {
 
 Host::Host(Simulation& world, Options options, std::vector<Person> known) : world_(world), options_(options) {
   for (Person& p : known) people_[p.key] = std::move(p);
-  if (const auto ground = world.groundSpec()) {
-    if (!ground->recipe.empty()) recipe_ = contentOf(ground->recipe);
-    if (!ground->planet.empty()) planet_ = contentOf(ground->planet);
-  }
+  files_.resize(world.worlds()), waterAt_.resize(world.worlds()), riversAt_.resize(world.worlds());
+  for (size_t i = 0; i < files_.size(); ++i)
+    if (const auto ground = world.groundSpec(WorldId(i))) {
+      if (!ground->recipe.empty()) files_[i].recipe = contentOf(ground->recipe);
+      if (!ground->planet.empty()) files_[i].planet = contentOf(ground->planet);
+    }
 }
 
 Host::~Host() {
@@ -74,7 +76,7 @@ void Host::say(Observer& o, const Bytes& message) {
 std::optional<Host::Person> Host::person(const Observer& o) const {
   const auto now = o.player && !o.key.empty() ? world_.player(o.player) : std::nullopt;
   if (!now) return std::nullopt;
-  return Person{o.key, o.name, now->at, now->heading, now->pitch};
+  return Person{o.key, o.name, now->at, now->heading, now->pitch, now->on};
 }
 
 std::vector<Host::Person> Host::people() const {
@@ -93,17 +95,17 @@ void Host::leave(Observer& o) {
   world_.remove(std::exchange(o.player, {}));
 }
 
-bool Host::room(DVec3 at) const {
-  const DVec3 up = world_.settings().planetRadius > 0 ? normalized(at) : DVec3{0, 1, 0};
+bool Host::room(DVec3 at, WorldId on) const {
+  const DVec3 up = world_.settings(on).planetRadius > 0 ? normalized(at) : DVec3{0, 1, 0};
   const DVec3 head = at + up * kTall;
   // A crate can be pushed aside.
   const auto free = [&](DVec3 from, DVec3 to) {
-    const auto hit = world_.cast(from, Vec3(to - from));
+    const auto hit = world_.cast(from, Vec3(to - from), on);
     return hit.far >= 1 || hit.loose ? 1.0 : double(hit.far);
   };
   const auto ground = [&](DVec3 from, DVec3 to) {
     const double far = length(to - from);
-    const auto hit = world_.groundAlong(from, Vec3((to - from) * (1 / far)));
+    const auto hit = world_.groundAlong(from, Vec3((to - from) * (1 / far)), on);
     return hit ? std::min(length(*hit - from) / far, 1.0) : 1.0;
   };
   // Surfaces are only met from outside. So what is met on the way back from
@@ -133,17 +135,17 @@ void Host::enter(Observer& o) {
   if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) {
     const Person& p = it->second;
     // Something may be there by now, or it was filled in.
-    if (room(p.at)) {
-      o.player = world_.join(p.at, p.heading);
+    if (p.on < world_.worlds() && room(p.at, p.on)) {
+      o.player = world_.join(p.at, p.heading, p.on);
       world_.input(o.player, {++inputs_, 0, p.heading, p.pitch});
       return;
     }
   }
-  o.player = world_.join(options_.spawn, options_.heading);
+  o.player = world_.join(options_.spawn, options_.heading, options_.on);
 }
 
 Added::One Host::described(EntityId id) const {
-  Added::One one{id, world_.thing(id).value_or(PersonSpec{}), world_.loose(id), world_.player(id), world_.machine(id)};
+  Added::One one{id, world_.on(id), world_.thing(id).value_or(PersonSpec{}), world_.loose(id), world_.player(id), world_.machine(id)};
   return one;
 }
 
@@ -165,32 +167,39 @@ void Host::greet(Observer& o, const Hello& hello) {
   o.name = hello.name.substr(0, 64);
   o.greeted = true;
 
-  Welcome w{.tick = world_.tick(), .gravity = world_.settings().gravity, .planetRadius = world_.settings().planetRadius, .ground = false,
-            .recipe = recipe_, .planet = planet_, .extent = 0, .depth = 0, .seed = {}, .sea = world_.sea(), .sky = world_.sky(), .spacing = {}, .cuts = 0, .levels = 0};
-  if (const auto water = world_.waterSettings()) w.spacing = water->spacing;
-  Bytes cuts;
-  if (const auto ground = world_.groundSpec()) {
-    w.ground = true, w.extent = ground->extent, w.depth = ground->depth, w.seed = ground->seed;
-    const auto file = std::filesystem::temp_directory_path() / ("forge-cuts-" + std::to_string(getpid()) + ".cms");
-    std::string error;
-    if (world_.writeCuts(file, error)) {
-      std::ifstream in(file, std::ios::binary);
-      cuts.assign(std::istreambuf_iterator<char>(in), {});
+  Welcome w{.tick = world_.tick(), .sky = world_.sky(), .worlds = {}};
+  Bytes parts;
+  for (size_t i = 0; i < files_.size(); ++i) {
+    const WorldId on = WorldId(i);
+    Place& p = w.worlds.emplace_back(Place{world_.settings(on), false, files_[i].recipe, files_[i].planet, 0, 0, {}, world_.sea(on), {}});
+    if (const auto water = world_.waterSettings(on)) p.spacing = water->spacing;
+    if (const auto ground = world_.groundSpec(on)) {
+      p.ground = true, p.extent = ground->extent, p.depth = ground->depth, p.seed = ground->seed;
+      const auto file = std::filesystem::temp_directory_path() / ("forge-cuts-" + std::to_string(getpid()) + ".cms");
+      std::string error;
+      if (world_.writeCuts(file, error, on)) {
+        std::ifstream in(file, std::ios::binary);
+        const size_t before = parts.size();
+        parts.insert(parts.end(), std::istreambuf_iterator<char>(in), {});
+        p.cuts = parts.size() - before;
+      }
+      std::error_code ignored;
+      std::filesystem::remove(file, ignored);
+      if (!error.empty()) return refuse("What was dug could not be read: " + error);
     }
-    std::error_code ignored;
-    std::filesystem::remove(file, ignored);
-    if (!error.empty()) return refuse("What was dug could not be read: " + error);
+    const Bytes levels = world_.sharedLevels(on);
+    p.levels = levels.size();
+    parts.insert(parts.end(), levels.begin(), levels.end());
   }
-  w.cuts = cuts.size();
-  const Bytes levels = world_.sharedLevels();
-  w.levels = levels.size();
-  cuts.insert(cuts.end(), levels.begin(), levels.end());
   say(o, written(ToClient(w)));
-  for (size_t at = 0; at < cuts.size(); at += kPartBytes)
-    say(o, written(ToClient(Part{{cuts.begin() + ptrdiff_t(at), cuts.begin() + ptrdiff_t(std::min(cuts.size(), at + kPartBytes))}})));
+  for (size_t at = 0; at < parts.size(); at += kPartBytes)
+    say(o, written(ToClient(Part{{parts.begin() + ptrdiff_t(at), parts.begin() + ptrdiff_t(std::min(parts.size(), at + kPartBytes))}})));
 
-  uint64_t any = 0;
-  if (auto rivers = world_.sharedRivers(any); rivers && !rivers->empty()) say(o, written(ToClient(Rivers{std::move(*rivers)})));
+  for (size_t i = 0; i < files_.size(); ++i) {
+    uint64_t any = 0;
+    if (auto rivers = world_.sharedRivers(any, WorldId(i)); rivers && !rivers->empty())
+      say(o, written(ToClient(Rivers{WorldId(i), std::move(*rivers)})));
+  }
 
   // Some at a time: the ones that things are tied to come before the ties.
   auto all = world_.everything();
@@ -224,8 +233,8 @@ void Host::heed(Observer& o, const Steps& steps) {
         if (const auto it = o.owed.find(key); it != o.owed.end() && it->second.changed <= changed) {
           o.owed.erase(it);
           // They forgot it, and so do we.
-          if (key.first == Kind::Water)
-            if (const auto tile = o.water.find(nameOf(key.second)); tile != o.water.end() && !tile->second) o.water.erase(tile);
+          if (key.kind == Kind::Water)
+            if (const auto tile = o.water.find({key.on, nameOf(key.id)}); tile != o.water.end() && !tile->second) o.water.erase(tile);
         }
       packet = o.packets.erase(packet);
     } else if (int32_t(steps.seen.last - packet->sequence) > 32) {
@@ -301,31 +310,37 @@ void Host::before(std::vector<Request>& requests) {
   }
   std::erase_if(observers_, [](const auto& o) { return o->gone; });
 
-  std::vector<DVec3> round;
+  std::vector<Spot> round;
   for (const auto& o : observers_)
-    if (const auto me = o->player ? world_.player(o->player) : std::nullopt) round.push_back(me->at);
+    if (const auto me = o->player ? world_.player(o->player) : std::nullopt) round.push_back({me->at, me->on});
   // Water at rest is only looked at again once somebody went a tenth of that:
   // what comes near meanwhile has to be in it already.
-  world_.shareWater(std::move(round), 1.2f * options_.waterReach);
+  world_.shareWater(round, 1.2f * options_.waterReach);
 }
 
 void Host::owe(Observer& o, Key key, Tick changed) {
-  if (o.since.contains(key.second)) o.owed[key].changed = changed;
+  if (o.since.contains(key.id)) o.owed[key].changed = changed;
 }
 
-/// What is new of the water.
-void Host::takeWater() {
-  const uint64_t before = waterAt_;
-  const auto tiles = world_.sharedWater(waterAt_);
-  if (waterAt_ == before) return;
-  std::map<uint64_t, Tile> next;
-  for (const WaterTile& t : tiles) {
-    Tile& tile = next[t.name];
-    if (auto it = water_.find(t.name); it != water_.end()) tile = std::move(it->second);
-    if (tile.version == t.version) continue;
-    tile = {t.middle, t.version, t.wet, {t.bytes.begin(), t.bytes.end()}};
+bool Host::takeWater() {
+  bool any = false;
+  for (size_t i = 0; i < waterAt_.size(); ++i) {
+    const WorldId on = WorldId(i);
+    const uint64_t before = waterAt_[i];
+    const auto tiles = world_.sharedWater(waterAt_[i], on);
+    if (waterAt_[i] == before) continue;
+    any = true;
+    std::map<TileName, Tile> next;
+    for (const WaterTile& t : tiles) {
+      Tile& tile = next[{on, t.name}];
+      if (auto it = water_.find({on, t.name}); it != water_.end()) tile = std::move(it->second);
+      if (tile.version == t.version) continue;
+      tile = {t.middle, t.version, t.wet, {t.bytes.begin(), t.bytes.end()}};
+    }
+    std::erase_if(water_, [on](const auto& tile) { return tile.first.first == on; });
+    water_.merge(next);
   }
-  water_ = std::move(next);
+  return any;
 }
 
 /// Owes them the tiles that changed or came near, and that others are gone.
@@ -333,47 +348,52 @@ void Host::tellWater(Observer& o) {
   const auto me = o.player ? world_.player(o.player) : std::nullopt;
   if (!me) return;
   const Tick now = world_.tick();
-  for (const auto& [name, tile] : water_) {
+  const auto owe = [&](const TileName& name) { o.owed[{Kind::Water, idOf(name.second), name.first}].changed = now; };
+  for (auto it = water_.lower_bound({me->on, 0}); it != water_.end() && it->first.first == me->on; ++it) {
+    const auto& [name, tile] = *it;
     if (length(tile.middle - me->at) > options_.waterReach) continue;
     const auto known = o.water.find(name);
     // New to them, or not to be forgotten after all, or not as it was.
     if (known == o.water.end() ? !tile.wet : known->second == tile.version) continue;
     o.water[name] = tile.version;
-    o.owed[{Kind::Water, idOf(name)}].changed = now;
+    owe(name);
   }
   for (auto& [name, version] : o.water) {
     if (!version) continue;
     // A little farther than they are told of it first, or it would come and
     // go with every step.
     const auto it = water_.find(name);
-    if (it != water_.end() && length(it->second.middle - me->at) < 1.2 * options_.waterReach) continue;
+    if (it != water_.end() && name.first == me->on && length(it->second.middle - me->at) < 1.2 * options_.waterReach) continue;
     version.reset();
-    o.owed[{Kind::Water, idOf(name)}].changed = now;
+    owe(name);
   }
 }
 
 double Host::farOff(const Observer& o, const Key& key) const {
   const auto me = o.player ? world_.player(o.player) : std::nullopt;
   if (!me) return 0;
-  if (key.second == me->holding || key.second == me->standing) return -1;
-  if (key.first == Kind::Loose) return length(world_.loose(key.second)->pose.at - me->at);
-  if (key.first == Kind::Player) return length(world_.player(key.second)->at - me->at);
-  if (key.first != Kind::Water) return 0;
+  if (key.id == me->holding || key.id == me->standing) return -1;
+  // Of another world they are told last.
+  constexpr double kElsewhere = 10000;
+  const auto far = [&](DVec3 at, WorldId on) { return on == me->on ? length(at - me->at) : kElsewhere; };
+  if (key.kind == Kind::Loose) return far(world_.loose(key.id)->pose.at, world_.on(key.id));
+  if (key.kind == Kind::Player) return far(world_.player(key.id)->at, world_.on(key.id));
+  if (key.kind != Kind::Water) return 0;
   // There is much of it, and nobody stumbles over it: things go first.
-  const auto it = water_.find(nameOf(key.second));
-  return 20 + (it == water_.end() ? 0 : 2 * length(it->second.middle - me->at));
+  const auto it = water_.find({key.on, nameOf(key.id)});
+  return 20 + (it == water_.end() ? 0 : 2 * far(it->second.middle, key.on));
 }
 
 void Host::after(const Changes& changes) {
-  const uint64_t water = waterAt_;
-  takeWater();
+  const bool water = takeWater();
   std::vector<Bytes> all;
   if (!changes.removed.empty()) all.push_back(written(ToClient(Removed{changes.tick, changes.removed})));
   if (!changes.cuts.empty()) all.push_back(written(ToClient(Cuts{changes.cuts})));
   if (changes.sky) all.push_back(written(ToClient(Heavens{world_.sky()})));
-  for (const Bytes& change : changes.levels) all.push_back(written(ToClient(Levels{change})));
+  for (const auto& l : changes.levels) all.push_back(written(ToClient(Levels{l.on, l.change})));
   if (changes.tick % kRivers == 0)
-    if (auto rivers = world_.sharedRivers(riversAt_)) all.push_back(written(ToClient(Rivers{std::move(*rivers)})));
+    for (size_t i = 0; i < riversAt_.size(); ++i)
+      if (auto rivers = world_.sharedRivers(riversAt_[i], WorldId(i))) all.push_back(written(ToClient(Rivers{WorldId(i), std::move(*rivers)})));
   std::vector<std::pair<EntityId, Bytes>> added;
   for (const EntityId id : changes.added) {
     Added one{changes.tick, {}};
@@ -401,33 +421,33 @@ void Host::after(const Changes& changes) {
     for (const auto& of : changes.machines) owe(o, {Kind::Machine, of.id}, changes.tick);
     for (const Result& r : changes.results)
       if (r.player == o.player && r.request > o.askedBefore) say(o, written(ToClient(Answer{r.request - o.askedBefore, r.outcome, r.tick})));
-    if (waterAt_ != water || changes.tick % 15 == 0) tellWater(o);
+    if (water || changes.tick % 15 == 0) tellWater(o);
     tell(o);
   }
 }
 
 bool Host::write(Writer& w, const Observer& o, const Key& key) const {
-  if (key.first == Kind::Water) {
-    Kind kind = key.first;
-    EntityId id = key.second;
-    const auto tile = water_.find(nameOf(id));
-    const auto known = o.water.find(nameOf(id));
+  Kind kind = key.kind;
+  EntityId id = key.id;
+  if (kind == Kind::Water) {
+    const TileName name{key.on, nameOf(id)};
+    WorldId on = key.on;
+    const auto tile = water_.find(name);
+    const auto known = o.water.find(name);
     const bool there = tile != water_.end() && tile->second.wet && known != o.water.end() && known->second;
     Bytes bytes = there ? tile->second.bytes : Bytes{};
-    io(w, kind), io(w, id), io(w, bytes);
+    io(w, kind), io(w, id), io(w, on), io(w, bytes);
     return true;
   }
   const auto put = [&](auto state) {
     if (!state) return false;
-    Kind kind = key.first;
-    EntityId id = key.second;
     io(w, kind), io(w, id), io(w, *state);
     return true;
   };
-  switch (key.first) {
-    case Kind::Loose: return put(world_.loose(key.second));
-    case Kind::Player: return put(world_.player(key.second));
-    case Kind::Machine: return put(world_.machine(key.second));
+  switch (kind) {
+    case Kind::Loose: return put(world_.loose(id));
+    case Kind::Player: return put(world_.player(id));
+    case Kind::Machine: return put(world_.machine(id));
     case Kind::Water: break;
   }
   return false;
@@ -442,7 +462,7 @@ void Host::tell(Observer& o) {
     const Tick again = Tick(o.roundTrip * 1.5f) + options_.every;
     std::vector<std::pair<double, Key>> due;
     for (const auto& [key, owed] : o.owed) {
-      if (key.first != Kind::Water && o.got < o.since.at(key.second)) continue;  // it does not know of it yet
+      if (key.kind != Kind::Water && o.got < o.since.at(key.id)) continue;  // it does not know of it yet
       if (owed.changed <= owed.sent && now < owed.at + again) continue;
       const double far = farOff(o, key);
       // The longer it was not told of, the sooner; nearer things first.
@@ -494,7 +514,7 @@ std::vector<Host::Guest> Host::guests() const {
 // MARK: Kept
 
 template <class A>
-void io(A& a, Host::Person& p) { io(a, p.key), io(a, p.name), io(a, p.at), io(a, p.heading), io(a, p.pitch); }
+void io(A& a, Host::Person& p) { io(a, p.key), io(a, p.name), io(a, p.at), io(a, p.heading), io(a, p.pitch), io(a, p.on); }
 
 namespace {
 struct Kept {

@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <fstream>
 #include <glaze/glaze.hpp>
 #include <sstream>
@@ -18,6 +19,7 @@ struct Saved {
   template <class T>
   struct Of {
     EntityId id;
+    WorldId on = 0;
     T is;
   };
   struct GroundFile {
@@ -94,14 +96,23 @@ struct Saved {
     DVec3 from, to;
   };
 
+  struct Place {
+    std::string name;
+    float gravity = 0;
+    double planetRadius = 0;
+    std::optional<int32_t> node;
+    bool airless = false;
+    std::optional<GroundFile> ground;
+    std::optional<WaterFile> water;
+    std::vector<Dug> cuts;
+    std::vector<Poured> pours;
+  };
+
   int version = 1;
   uint64_t serial = 0;
   Tick tick = 0;
-  float gravity = 0;
-  double planetRadius = 0;
   std::optional<Sky> sky;
-  std::optional<GroundFile> ground;
-  std::optional<WaterFile> water;
+  std::vector<Place> worlds;
   Directory::Saved ids;
   std::vector<Of<SolidMesh>> meshes;
   std::vector<Of<SolidBox>> boxes;
@@ -114,8 +125,6 @@ struct Saved {
   std::vector<Of<Standing<PoleSpec>>> poles;
   std::vector<Of<Standing<TransformerSpec>>> transformers;
   std::vector<Of<Tied>> cables;
-  std::vector<Dug> cuts;
-  std::vector<Poured> pours;
 };
 
 struct SavedVersion {
@@ -144,8 +153,9 @@ std::optional<std::string> readFile(const std::filesystem::path& path) {
   return in ? std::optional(std::move(text).str()) : std::nullopt;
 }
 
-std::string groundFile(uint64_t serial) { return "ground-" + std::to_string(serial) + ".cms"; }
-std::string waterFile(uint64_t serial) { return "water-" + std::to_string(serial) + ".water"; }
+std::string numbered(uint64_t serial, size_t world) { return std::to_string(serial) + (world ? "-" + std::to_string(world) : ""); }
+std::string groundFile(uint64_t serial, size_t world) { return "ground-" + numbered(serial, world) + ".cms"; }
+std::string waterFile(uint64_t serial, size_t world) { return "water-" + numbered(serial, world) + ".water"; }
 
 /// The reason why it cannot be gone by, or none.
 std::string understand(const std::string& text, Saved& out) {
@@ -157,10 +167,14 @@ std::string understand(const std::string& text, Saved& out) {
   if (const auto wrong = glz::read<kStrict>(out, text)) return glz::format_error(wrong, text);
   // Its files are its own, by the names they are given here: nothing else in
   // the folder, or out of it, is read or taken away for it.
-  if (out.ground && out.ground->edits != groundFile(out.serial)) return "its ground is in a file of another name";
-  if (out.water && out.water->file != waterFile(out.serial)) return "its water is in a file of another name";
-  if (out.water && !out.ground) return "it has water and no ground";
-  if (out.water && out.water->heldCells.size() != out.water->heldVolumes.size()) return "the water held in its lakes does not add up";
+  if (out.worlds.empty() || out.worlds.size() > kMostWorlds) return "it has no world, or too many";
+  for (size_t i = 0; i < out.worlds.size(); ++i) {
+    const Saved::Place& w = out.worlds[i];
+    if (w.ground && w.ground->edits != groundFile(out.serial, i)) return "its ground is in a file of another name";
+    if (w.water && w.water->file != waterFile(out.serial, i)) return "its water is in a file of another name";
+    if (w.water && !w.ground) return "it has water and no ground";
+    if (w.water && w.water->heldCells.size() != w.water->heldVolumes.size()) return "the water held in its lakes does not add up";
+  }
   return {};
 }
 
@@ -178,7 +192,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   std::error_code failed;
   std::filesystem::create_directories(folder, failed);
   if (failed) return "could not make " + folder.string();
-  if (waterStopped) return "the water has stopped: " + folder.string() + " is left as it was";
+  if (std::ranges::any_of(lands, [](const auto& in) { return in->waterStopped; })) return "the water has stopped: " + folder.string() + " is left as it was";
 
   // Never the names a save before used: those files are good until this one is.
   Saved before;
@@ -190,58 +204,63 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
     if (!wrong.empty()) return folder.string() + " holds a save that is not understood, and is left as it was: " + wrong;
   }
   serial = std::max(serial, before.serial) + 1;
-  while (std::filesystem::exists(folder / groundFile(serial), failed) || std::filesystem::exists(folder / waterFile(serial), failed)) ++serial;
+  const auto used = [&](size_t i) {
+    return std::filesystem::exists(folder / groundFile(serial, i), failed) || std::filesystem::exists(folder / waterFile(serial, i), failed);
+  };
+  for (size_t i = 0; i < lands.size();) used(i) ? (++serial, i = 0) : ++i;
 
   Saved out;
   out.serial = serial;
   out.tick = tick - 1;  // this one has not begun
-  out.gravity = settings.gravity;
-  out.planetRadius = settings.planetRadius;
   out.sky = sky;
   out.ids = directory.save();
   char why[256]{};
-  if (ground) {
-    const GroundSpec& spec = ground->spec();
-    out.ground = {from(folder, spec.recipe), from(folder, spec.planet), groundFile(serial), spec.extent, spec.depth, spec.seed};
-    if (lf_cms_save(ground->volume(), (folder / out.ground->edits).c_str(), why, sizeof why) != 0) return why;
+  for (const auto& in : lands) {
+    const WorldSettings& w = in->settings;
+    Saved::Place& to = out.worlds.emplace_back(Saved::Place{w.name, w.gravity, w.planetRadius, w.node, w.airless, {}, {}, {}, {}});
+    if (in->ground) {
+      const GroundSpec& spec = in->ground->spec();
+      to.ground = {from(folder, spec.recipe), from(folder, spec.planet), groundFile(serial, in->id), spec.extent, spec.depth, spec.seed};
+      if (lf_cms_save(in->ground->volume(), (folder / to.ground->edits).c_str(), why, sizeof why) != 0) return why;
+    }
+    if (in->water) {
+      const WaterSettings& s = in->water->settings();
+      const WaterReport r = in->water->report();
+      to.water = {waterFile(serial, in->id), 0, r.steps, uint8_t(s.late), r.onGpu, s.giveUpSeconds, s.spacing, s.filmSeconds, s.sea, {}, {}, {}};
+      if (const Lakes* lakes = in->water->lakes())
+        to.water->heldCells = lakes->heldCells(), to.water->heldVolumes = lakes->heldVolumes(), to.water->rivers = lakes->liveRivers();
+      std::string error;
+      to.water->end = in->water->save((folder / to.water->file).string(), (folder / to.ground->edits).string(), error);
+      if (!to.water->end) return error;
+    }
+    for (const Cut& c : in->cuts) to.cuts.push_back({c.at, c.radius, c.add});
+    for (const auto& [at, radius] : in->pours) to.pours.push_back({at, radius});
   }
-  if (water) {
-    const WaterSettings& s = water->settings();
-    const WaterReport r = water->report();
-    out.water = {waterFile(serial), 0, r.steps, uint8_t(s.late), r.onGpu, s.giveUpSeconds, s.spacing, s.filmSeconds, s.sea, {}, {}, {}};
-    if (const Lakes* lakes = water->lakes())
-      out.water->heldCells = lakes->heldCells(), out.water->heldVolumes = lakes->heldVolumes(), out.water->rivers = lakes->liveRivers();
-    std::string error;
-    out.water->end = water->save((folder / out.water->file).string(), (folder / out.ground->edits).string(), error);
-    if (!out.water->end) return error;
-  }
-  for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, mesh});
-  for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine>).each()) out.boxes.push_back({id.id, box});
-  for (const auto [e, id, built] : registry.view<Id, Structure>().each()) out.structures.push_back({id.id, built});
+  const auto at = [this](entt::entity e) { return registry.get<On>(e).on; };
+  for (const auto [e, id, mesh] : registry.view<Id, SolidMesh>().each()) out.meshes.push_back({id.id, at(e), mesh});
+  for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine>).each()) out.boxes.push_back({id.id, at(e), box});
+  for (const auto [e, id, built] : registry.view<Id, Structure>().each()) out.structures.push_back({id.id, at(e), built});
   for (const auto [e, id, l] : registry.view<Id, Loose>().each())
-    out.loose.push_back({id.id, {l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow}});
+    out.loose.push_back({id.id, at(e), {l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow}});
   for (const entt::entity e : players) {
     const PlayerState s = playerState(e);
     const Hold* hold = registry.try_get<Hold>(e);
-    out.players.push_back({id(e), {s.at, s.velocity, s.heading, s.pitch, s.onGround, s.swimming, s.holding, hold ? hold->turn : Quat{}, s.input, {}}});
+    out.players.push_back({id(e), at(e), {s.at, s.velocity, s.heading, s.pitch, s.onGround, s.swimming, s.holding, hold ? hold->turn : Quat{}, s.input, {}}});
     for (const Result& a : registry.get<Player>(e).answers)
       if (a.request) out.players.back().is.answers.push_back({a.request, uint8_t(a.outcome), a.tick});
   }
-  for (const auto [e, id, spring] : registry.view<Id, Spring>().each()) out.springs.push_back({id.id, spring});
+  for (const auto [e, id, spring] : registry.view<Id, Spring>().each()) out.springs.push_back({id.id, at(e), spring});
   for (const entt::entity e : machines) {
     const Machine& m = registry.get<Machine>(e);
-    if (const Turbine* t = registry.try_get<Turbine>(e)) out.turbines.push_back({id(e), {t->spec, m.state.on, m.part}});
-    else if (const Pole* p = registry.try_get<Pole>(e)) out.poles.push_back({id(e), {p->spec, m.part}});
-    else if (const Transformer* f = registry.try_get<Transformer>(e)) out.transformers.push_back({id(e), {f->spec, m.part}});
-    else out.lamps.push_back({id(e), {registry.get<Lamp>(e).spec, m.state.on, m.part}});
+    if (const Turbine* t = registry.try_get<Turbine>(e)) out.turbines.push_back({id(e), at(e), {t->spec, m.state.on, m.part}});
+    else if (const Pole* p = registry.try_get<Pole>(e)) out.poles.push_back({id(e), at(e), {p->spec, m.part}});
+    else if (const Transformer* f = registry.try_get<Transformer>(e)) out.transformers.push_back({id(e), at(e), {f->spec, m.part}});
+    else out.lamps.push_back({id(e), at(e), {registry.get<Lamp>(e).spec, m.state.on, m.part}});
   }
   for (const entt::entity e : cables) {
     const Cable& c = registry.get<Cable>(e);
-    out.cables.push_back({id(e), {id(c.a), id(c.b), c.metres, c.aSide, c.bSide, c.from, c.to}});
+    out.cables.push_back({id(e), at(e), {id(c.a), id(c.b), c.metres, c.aSide, c.bSide, c.from, c.to}});
   }
-
-  for (const Cut& c : cuts) out.cuts.push_back({c.at, c.radius, c.add});
-  for (const auto& [at, radius] : pours) out.pours.push_back({at, radius});
 
   std::string text;
   if (glz::write_json(out, text)) return "could not write down the world";
@@ -257,27 +276,31 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   // Until the folder is on the disk, the save from before may be what is found
   // there after a power cut: its files stay.
   if (!flushed(folder, O_RDONLY | O_DIRECTORY)) return "could not make sure that " + folder.string() + " is written";
-  if (known && before.ground) std::filesystem::remove(folder / groundFile(before.serial), failed);
-  if (known && before.water) std::filesystem::remove(folder / waterFile(before.serial), failed);
+  for (size_t i = 0; known && i < before.worlds.size(); ++i) {
+    if (before.worlds[i].ground) std::filesystem::remove(folder / groundFile(before.serial, i), failed);
+    if (before.worlds[i].water) std::filesystem::remove(folder / waterFile(before.serial, i), failed);
+  }
   return {};
 }
 
-std::string Simulation::World::flood(std::shared_ptr<Compute> compute, const WaterSettings& how, const Water::Restored* saved,
+std::string Simulation::World::flood(Land& in, std::shared_ptr<Compute> compute, const WaterSettings& how, const Water::Restored* saved,
                                      const std::string& file, const std::string& edits) {
   std::string error;
-  water = Water::make(*ground, std::move(compute), how, settings.gravity, error);
-  if (!water || !saved) return error;
+  in.water = Water::make(*in.ground, std::move(compute), how, in.settings.gravity, error);
+  if (!in.water || !saved) return error;
   // Its walls and pipes are there before it is, and so is whoever is in it.
   std::vector<DVec3> eyes;
-  for (const entt::entity e : players) eyes.push_back(registry.get<Player>(e).walk.at());
-  for (const auto [e, l] : registry.view<Loose>().each()) eyes.push_back(l.middle);
-  water->setPipes(pipes());
-  pipesChanged = false;
-  water->setSolids(solids());
-  boxesChanged = false;
-  water->watch(eyes);
-  water->follow(true);
-  water->restore(file, *saved, edits, error);
+  for (const entt::entity e : players)
+    if (registry.get<On>(e).on == in.id) eyes.push_back(registry.get<Player>(e).walk.at());
+  for (const auto [e, l, on] : registry.view<Loose, On>().each())
+    if (on.on == in.id) eyes.push_back(l.middle);
+  in.water->setPipes(pipes(in));
+  in.pipesChanged = false;
+  in.water->setSolids(solids(in));
+  in.boxesChanged = false;
+  in.water->watch(eyes);
+  in.water->follow(true);
+  in.water->restore(file, *saved, edits, error);
   return error;
 }
 
@@ -286,50 +309,57 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
   if (!text) return "no world in " + folder.string();
   Saved in;
   if (const std::string wrong = understand(*text, in); !wrong.empty()) return "world.json: " + wrong;
-  if (in.water && in.water->gpu != (compute != nullptr))
-    return in.water->gpu ? "its water ran on a GPU, and there is none" : "its water ran on the CPU";
+  for (const Saved::Place& w : in.worlds)
+    if (w.water && w.water->gpu != (compute != nullptr)) return w.water->gpu ? "its water ran on a GPU, and there is none" : "its water ran on the CPU";
 
   tick = in.tick;
   serial = in.serial;
-  settings = {in.gravity, in.planetRadius};
   if (in.sky) {
     if (const std::string wrong = in.sky->problem(); !wrong.empty()) return "world.json: its sky: " + wrong;
     sky = std::move(in.sky);
   }
   std::string error;
-  if (in.ground) {
-    const GroundSpec spec{to(folder, in.ground->recipe), to(folder, in.ground->planet), in.ground->extent, in.ground->depth, in.ground->seed};
-    ground = Ground::make(spec, (folder / in.ground->edits).string(), physics, error);
-    if (!ground) return error;
+  lands.clear();
+  for (Saved::Place& w : in.worlds) {
+    Land& land = *lands.emplace_back(std::make_unique<Land>(WorldId(lands.size()), WorldSettings{w.gravity, w.planetRadius, w.name, w.node, w.airless, {}}));
+    if (!w.ground) continue;
+    const GroundSpec spec{to(folder, w.ground->recipe), to(folder, w.ground->planet), w.ground->extent, w.ground->depth, w.ground->seed};
+    land.ground = Ground::make(spec, (folder / w.ground->edits).string(), land.physics, error);
+    if (!land.ground) return error;
   }
+  seat();
 
   directory.restore(in.ids);
   // What others lie on comes before them.
   bool good = true;
-  for (auto& s : in.meshes) good &= bool(solid(std::move(s.is), s.id));
-  for (const auto& s : in.boxes) good &= bool(box(s.is, s.id));
-  for (auto& s : in.structures) good &= bool(structure(std::move(s.is), s.id));
+  const auto there = [&](const auto& things) { return std::ranges::all_of(things, [&](const auto& s) { return s.on < lands.size(); }); };
+  if (!there(in.meshes) || !there(in.boxes) || !there(in.structures) || !there(in.loose) || !there(in.players) || !there(in.springs) ||
+      !there(in.turbines) || !there(in.lamps) || !there(in.poles) || !there(in.transformers))
+    return "world.json: something is in a world that is not there";
+  for (auto& s : in.meshes) good &= bool(solid(*lands[s.on], std::move(s.is), s.id));
+  for (const auto& s : in.boxes) good &= bool(box(*lands[s.on], s.is, s.id));
+  for (auto& s : in.structures) good &= bool(structure(*lands[s.on], std::move(s.is), s.id));
   const auto name = [&](EntityId made, PartRef part) {
     if (Machine* m = find<Machine>(made)) m->part = part;
     good &= bool(made);
   };
-  for (const auto& s : in.turbines) name(turbine(s.is.spec, s.is.on, s.id), s.is.part);
-  for (const auto& s : in.lamps) name(lamp(s.is.spec, s.is.on, s.id), s.is.part);
-  for (const auto& s : in.poles) name(pole(s.is.spec, s.id), s.is.part);
-  for (const auto& s : in.transformers) name(transformer(s.is.spec, s.id), s.is.part);
+  for (const auto& s : in.turbines) name(turbine(*lands[s.on], s.is.spec, s.is.on, s.id), s.is.part);
+  for (const auto& s : in.lamps) name(lamp(*lands[s.on], s.is.spec, s.is.on, s.id), s.is.part);
+  for (const auto& s : in.poles) name(pole(*lands[s.on], s.is.spec, s.id), s.is.part);
+  for (const auto& s : in.transformers) name(transformer(*lands[s.on], s.is.spec, s.id), s.is.part);
   for (const auto& s : in.cables) {
     const std::pair ends{s.is.from, s.is.to};
     good &= bool(cable(s.is.a, s.is.b, s.is.metres, s.is.aSide, s.is.bSide, &ends, s.id));
   }
-  for (const auto& s : in.springs) good &= bool(spring(s.is, s.id));
+  for (const auto& s : in.springs) good &= bool(spring(*lands[s.on], s.is, s.id));
   for (const auto& s : in.loose) {
     LooseSpec spec;
     spec.hull = s.is.hull, spec.density = s.is.density, spec.friction = s.is.friction;
-    good &= bool(loose(spec, s.id, &s.is.state));
+    good &= bool(loose(*lands[s.on], spec, s.id, &s.is.state));
     if (Loose* l = find<Loose>(s.id)) l->sea = s.is.sea, l->flow = s.is.flow;
   }
   for (const auto& s : in.players) {
-    good &= bool(player(s.is.at, s.is.heading, s.id));
+    good &= bool(player(*lands[s.on], s.is.at, s.is.heading, s.id));
     Player* p = find<Player>(s.id);
     if (!p) continue;
     put(p->walk.body.velocity, s.is.velocity);
@@ -343,7 +373,8 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     }
     if (!s.is.holding) continue;
     const entt::entity thing = directory.find(s.is.holding), who = directory.find(s.id);
-    if (thing == entt::null || !registry.all_of<Loose>(thing) || registry.all_of<HeldBy>(thing)) {
+    if (thing == entt::null || !registry.all_of<Loose>(thing) || registry.all_of<HeldBy>(thing) ||
+        registry.get<On>(thing).on != s.on) {
       good = false;
       continue;
     }
@@ -351,13 +382,14 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     registry.get<Hold>(who).turn = s.is.turn;
   }
   if (!good || !directory.whole()) return "world.json names something twice, or that cannot be";
-  for (const auto& c : in.cuts) cuts.push_back({c.at, c.radius, c.add});
-  for (const auto& p : in.pours) pours.push_back({p.at, p.radius});
-
-  if (in.water) {
-    const WaterSettings s{LateWater(in.water->late), in.water->giveUpSeconds, in.water->spacing, in.water->filmSeconds, in.water->sea};
-    const Water::Restored saved{in.water->end, in.water->steps, in.water->heldCells, in.water->heldVolumes, in.water->rivers};
-    error = flood(std::move(compute), s, &saved, (folder / in.water->file).string(), (folder / in.ground->edits).string());
+  for (size_t i = 0; i < lands.size(); ++i) {
+    const Saved::Place& w = in.worlds[i];
+    for (const auto& c : w.cuts) lands[i]->cuts.push_back({c.at, c.radius, c.add, WorldId(i)});
+    for (const auto& p : w.pours) lands[i]->pours.push_back({p.at, p.radius});
+    if (!w.water) continue;
+    const WaterSettings s{LateWater(w.water->late), w.water->giveUpSeconds, w.water->spacing, w.water->filmSeconds, w.water->sea};
+    const Water::Restored saved{w.water->end, w.water->steps, w.water->heldCells, w.water->heldVolumes, w.water->rivers};
+    error = flood(*lands[i], compute, s, &saved, (folder / w.water->file).string(), (folder / w.ground->edits).string());
     if (!error.empty()) return error;
   }
   // The lamps were lit, and nobody has to hear of it again.

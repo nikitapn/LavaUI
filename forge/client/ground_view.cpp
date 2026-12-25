@@ -16,15 +16,15 @@ constexpr float kPixelError = 32, kFinest = 28;
 constexpr size_t kFrameBytes = 4 << 20;
 }  // namespace
 
-std::unique_ptr<GroundView> GroundView::make(LFRenderer* renderer, const Shown& world, DVec3 eye, float focal, std::string& error) {
-  const auto spec = world.groundSpec();
+std::unique_ptr<GroundView> GroundView::make(LFRenderer* renderer, const Shown& world, WorldId on, DVec3 eye, float focal, std::string& error) {
+  const auto spec = world.groundSpec(on);
   if (!spec) return nullptr;
   std::unique_ptr<GroundView> view(new GroundView(renderer));
   LFRenderVulkanContext gpu{};
   lf_renderer_get_vulkan_context(renderer, &gpu);
   lf_cms_set_shared_gpu_context(view->volume_, gpu.physical_device, gpu.device, gpu.queue, gpu.queue_family, gpu.queue_mutex, gpu.allocator);
-  view->planet_ = world.planet();
-  view->extent_ = spec->extent;
+  view->planet_ = world.planet(on);
+  view->extent_ = spec->extent, view->airless_ = world.settings(on).airless;
   lf_cms_set_lod(view->volume_, -1, 0, 70, 1, kPixelError);
   lf_cms_set_use_gpu(view->volume_, 1);
   lf_cms_set_async(view->volume_, 1);
@@ -33,7 +33,7 @@ std::unique_ptr<GroundView> GroundView::make(LFRenderer* renderer, const Shown& 
   std::string dug = (std::filesystem::temp_directory_path() / "forge-cuts-XXXXXX").string();
   if (const int fd = mkstemp(dug.data()); fd >= 0) ::close(fd);
   view->edits_ = dug;
-  const char* edits = world.writeCuts(dug, error) ? dug.c_str() : nullptr;
+  const char* edits = world.writeCuts(dug, error, on) ? dug.c_str() : nullptr;
   if (!error.empty()) return nullptr;
 
   char why[256]{};
@@ -153,7 +153,7 @@ void GroundView::draw(DVec3 eye, std::optional<double> sea, std::vector<LFInstan
     std::ranges::fill(i.color, 1.0f);
     i.mesh = chunk.mesh, i.material = material_;
     i.voxel_origin[0] = chunk.origin.x, i.voxel_origin[1] = chunk.origin.y, i.voxel_origin[2] = chunk.origin.z;
-    i.voxel_planet_radius = radius;
+    i.voxel_planet_radius = radius, i.voxel_airless = airless_;
     i.voxel_ocean = sea.has_value(), i.voxel_sea_level = float(sea.value_or(0));
   }
 }

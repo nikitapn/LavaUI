@@ -27,8 +27,13 @@ Swift app runs on it when `LAVA_FORGE_ENGINE` names it: walking, the camera,
 pause, reset and the numbers over the picture work, and what comes with a
 later stage says so. Parts are plain boxes until stage 6. The
 [sky](../forge/include/forge/sky.hpp) is the first part of stage 5: its time
-follows from the tick, so guests are told of it once. One scene still has one
-world, and no ships. [Tests](../forge/tests/test_engine.py) drive the running
+follows from the tick, so guests are told of it once. A scene can have
+[several worlds](../forge/tests/test_worlds.cpp). Each has its own ground,
+water and solver, and every place is in the space of one of them, by its
+`WorldId`: so what lies on a moon costs nothing while the moon flies. Another
+world shows in the sky by a picture of its own, and the camera is carried over
+to the one whose ground is nearest. There are no ships yet, so nobody else
+gets from one to the other. [Tests](../forge/tests/test_engine.py) drive the running
 program and look at its pictures.
 
 Several can be in it (stage 4): [net](../forge/net) and

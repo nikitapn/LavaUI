@@ -74,6 +74,7 @@ def _resolve_kind(value: Any) -> int:
 
 
 PLACE = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+WORLD = {"type": "integer", "description": "Which of the scene's worlds the place is in, by get_scene: the camera's unless said"}
 PLAYER = {"type": "string", "description": "A player's id, from join or get_scene"}
 
 
@@ -93,10 +94,10 @@ WORLD_TOOLS: dict[str, dict] = {
     "things": world_tool(
         "What is in the world, the nearest first: id, kind, place and state.",
         kind={"type": "string", "description": "Only these, e.g. loose, turbine, lamp, pole, cable, spring"},
-        near=PLACE,
+        near=PLACE, world=WORLD,
         player=PLAYER,
     ),
-    "join": world_tool("Put a player on the ground at a place, or where the camera looks.", at=PLACE, heading=PLACE),
+    "join": world_tool("Put a player on the ground at a place, or where the camera looks.", at=PLACE, world=WORLD, heading=PLACE),
     "leave": world_tool("Take a player out of the world.", ["player"], player=PLAYER),
     "steer": world_tool(
         "What a player holds down from now on, and where they look: until the next steer.",
@@ -121,13 +122,13 @@ WORLD_TOOLS: dict[str, dict] = {
     "crate": world_tool(
         "Put a loose crate somewhere.",
         ["at"],
-        at=PLACE,
+        at=PLACE, world=WORLD,
         size={"type": "number", "default": 0.6},
         density={"type": "number", "default": 250},
     ),
-    "dig": world_tool("Dig a ball out of the ground.", ["at", "radius"], at=PLACE, radius={"type": "number"}),
-    "fill": world_tool("Fill a ball with ground.", ["at", "radius"], at=PLACE, radius={"type": "number"}),
-    "pour": world_tool("Pour a ball of water.", ["at", "radius"], at=PLACE, radius={"type": "number"}),
+    "dig": world_tool("Dig a ball out of the ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
+    "fill": world_tool("Fill a ball with ground.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
+    "pour": world_tool("Pour a ball of water.", ["at", "radius"], at=PLACE, world=WORLD, radius={"type": "number"}),
     "follow": world_tool("Keep the camera behind a player.", ["player"], player=PLAYER, distance={"type": "number"}),
     "save_world": world_tool("Save the running world into a folder.", ["path"], path={"type": "string"}),
     "load_world": world_tool("Go on with a world that save_world wrote.", ["path"], path={"type": "string"}),
@@ -205,8 +206,9 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             for k in ("yaw", "pitch", "roll", "distance"):
                 if k in arguments:
                     p[k] = float(arguments[k])
-            if "look_from" in arguments:
-                p["look_from"] = arguments["look_from"]
+            for k in ("look_from", "world"):
+                if k in arguments:
+                    p[k] = arguments[k]
             r = engine_call("set_orbit_camera", p)
         elif name == "set_shading_mode":
             p = {}
@@ -531,6 +533,7 @@ TOOLS = [
                 "roll": {"type": "number"},
                 "distance": {"type": "number"},
                 "look_from": {**PLACE, "description": "C++ engine only: look at target from this place"},
+                "world": {**WORLD, "description": "C++ engine only: which of the worlds that is in"},
             },
         },
     },

@@ -24,7 +24,7 @@ struct AgentAsk {
   std::optional<std::vector<std::string>> keys, content;
   std::optional<float> size, density, radius, distance, yaw, pitch, roll;
   std::optional<double> patience, within;
-  std::optional<uint32_t> ticks, width, height, limit;
+  std::optional<uint32_t> ticks, width, height, limit, world;
   std::optional<bool> paused, active, on, enabled;
   std::optional<double> day_minutes, tilt_degrees, speed, hour;
 };
@@ -32,6 +32,7 @@ struct AgentAsk {
 using Point = std::array<double, 3>;
 struct AgentPlayer {
   std::string id;
+  uint32_t world = 0;
   Point at{};
   std::array<float, 3> velocity{}, heading{};
   float pitch = 0;
@@ -41,11 +42,22 @@ struct AgentPlayer {
 };
 struct AgentThing {
   std::string id, kind;
+  uint32_t world = 0;
   Point at{};
   double distance = 0;
   std::optional<bool> asleep, on;
   std::optional<std::string> part;
   std::optional<float> flow, head, level, watts;
+};
+/// Every place is in the space of one of them.
+struct AgentWorld {
+  uint32_t world = 0;
+  std::string name;
+  double gravity = 0, planet_radius = 0;
+  bool airless = false;
+  /// Of the sky.
+  std::optional<std::string> body;
+  std::optional<double> sea;
 };
 struct AgentWater {
   uint64_t steps = 0, late = 0;
@@ -77,7 +89,8 @@ struct AgentReply {
   std::optional<std::vector<std::string>> skipped;
   std::optional<std::vector<AgentPlayer>> players;
   std::optional<std::vector<AgentThing>> things;
-  std::optional<uint32_t> count, width, height, frames, ground_chunks;
+  std::optional<uint32_t> count, width, height, frames, ground_chunks, camera_world, world_pictures;
+  std::optional<std::vector<AgentWorld>> worlds;
   std::optional<AgentWater> water;
   std::optional<AgentServer> server;
   std::optional<AgentSky> sky;
@@ -158,8 +171,8 @@ std::string text(const AgentReply& reply) {
 }
 
 AgentPlayer describe(const Simulation* here, EntityId id, const PlayerState& p) {
-  return {name(id), point(p.at), triple(p.velocity), triple(p.heading), p.pitch, p.onGround, p.swimming, name(p.holding),
-          name(p.standing), here ? here->waterOver(p.at) : std::nullopt};
+  return {name(id), p.on, point(p.at), triple(p.velocity), triple(p.heading), p.pitch, p.onGround, p.swimming, name(p.holding),
+          name(p.standing), here ? here->waterOver(p.at, p.on) : std::nullopt};
 }
 
 /// Nothing for what is nowhere in particular.
@@ -167,7 +180,7 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   const auto thing = world.thing(id);
   if (!thing) return std::nullopt;
   AgentThing out;
-  out.id = name(id);
+  out.id = name(id), out.world = world.on(id);
   const auto is = [&](const char* kind, DVec3 at) { out.kind = kind, out.at = point(at); };
   if (std::get_if<LooseSpec>(&*thing)) {
     const LooseState s = *world.loose(id);
@@ -220,6 +233,12 @@ void Agent::handle(const std::string& line, Answer answer) {
     if (!engine_.shown()) throw std::runtime_error("there is no world open");
     return *engine_.shown();
   };
+  // Which world a place is in: the camera's, unless it is said.
+  const auto on = [&]() -> WorldId {
+    const uint32_t which = ask.world.value_or(engine_.camera().on);
+    if (which >= shown().worlds()) throw std::runtime_error("there is no world " + std::to_string(which));
+    return WorldId(which);
+  };
   const auto later = [answer](const std::string& error) {
     AgentReply out;
     out.ok = error.empty();
@@ -254,8 +273,15 @@ void Agent::handle(const std::string& line, Answer answer) {
       const Shown& w = shown();
       reply.world = engine_.name(), reply.path = engine_.path().string(), reply.skipped = engine_.skipped();
       reply.tick = w.tick(), reply.paused = engine_.paused();
-      reply.gravity = w.settings().gravity, reply.planet_radius = w.settings().planetRadius;
-      const WaterReport r = w.water();
+      reply.gravity = w.settings(on()).gravity, reply.planet_radius = w.settings(on()).planetRadius;
+      reply.camera_world = engine_.camera().on;
+      reply.worlds.emplace();
+      for (size_t i = 0; i < w.worlds(); ++i) {
+        const WorldSettings& is = w.settings(WorldId(i));
+        const auto body = is.body && w.sky() ? std::optional(w.sky()->bodies[size_t(*is.body)].name) : std::nullopt;
+        reply.worlds->push_back({uint32_t(i), is.name, is.gravity, is.planetRadius, is.airless, body, w.sea(WorldId(i))});
+      }
+      const WaterReport r = w.water(on());
       reply.water = AgentWater{r.steps, r.late, r.resting, r.onGpu, r.added, r.stored, r.error, r.exchanged, r.inLakes, r.lakesError, r.drawings};
       reply.count = uint32_t(w.everything().size());
       reply.players.emplace();
@@ -270,9 +296,15 @@ void Agent::handle(const std::string& line, Answer answer) {
     } else if (cmd == "things") {
       // The nearest first: of a kind, round a place.
       const Shown& w = shown();
-      const DVec3 round = ask.near ? place(*ask.near) : ask.player ? need(w.player(idOf(*ask.player)), "player").at : engine_.camera().eye();
+      DVec3 round = ask.near ? place(*ask.near) : engine_.camera().eye();
+      WorldId here = on();
+      if (ask.player && !ask.near) {
+        const PlayerState p = need(w.player(idOf(*ask.player)), "player");
+        round = p.at, here = p.on;
+      }
       reply.things.emplace();
       for (const EntityId id : w.everything()) {
+        if (w.on(id) != here) continue;
         auto t = describe(w, id);
         if (!t || (ask.kind && t->kind != *ask.kind)) continue;
         t->distance = length(place(t->at) - round);
@@ -295,11 +327,11 @@ void Agent::handle(const std::string& line, Answer answer) {
       DVec3 at = engine_.camera().target;
       if (ask.at) at = place(*ask.at);
       const Vec3 heading = ask.heading ? Vec3(place(*ask.heading)) : engine_.camera().forward();
-      reply.player = name(engine_.join(at, heading));
+      reply.player = name(engine_.join(at, heading, on()));
     } else if (cmd == "leave") {
       engine_.leave(idOf(need(ask.player, "player")));
     } else if (cmd == "crate") {
-      reply.thing = name(engine_.crate(place(need(ask.at, "at")), ask.size.value_or(0.6f), ask.density.value_or(250)));
+      reply.thing = name(engine_.crate(place(need(ask.at, "at")), ask.size.value_or(0.6f), ask.density.value_or(250), on()));
     } else if (cmd == "steer") {
       const EntityId id = idOf(need(ask.player, "player"));
       const auto state = shown().player(id);
@@ -329,9 +361,9 @@ void Agent::handle(const std::string& line, Answer answer) {
       const DVec3 at = place(need(ask.at, "at"));
       const float radius = need(ask.radius, "radius");
       if (!(radius > 0) || radius > 64) throw std::runtime_error("a radius is over 0 and at most 64 m");
-      if (cmd == "dig") world().dig(at, radius);
-      else if (cmd == "fill") world().fill(at, radius);
-      else world().pour(at, radius);
+      if (cmd == "dig") world().dig(at, radius, on());
+      else if (cmd == "fill") world().fill(at, radius, on());
+      else world().pour(at, radius, on());
 
     } else if (cmd == "set_walking") {
       engine_.setWalking(need(ask.active, "active"));
@@ -339,10 +371,11 @@ void Agent::handle(const std::string& line, Answer answer) {
     } else if (cmd == "set_orbit_camera") {
       Camera& c = engine_.camera();
       engine_.follow({}, 0);
+      if (engine_.shown()) c.on = on();
       if (ask.look_from) {
         // From here to there, with the horizon level.
         const DVec3 to = place(need(ask.target, "target")), from = place(*ask.look_from);
-        const double radius = shown().settings().planetRadius;
+        const double radius = shown().settings(c.on).planetRadius;
         const float far = float(length(to - from));
         if (!(far > 0)) throw std::runtime_error("that is nowhere to look");
         c.follow(to, Vec3(to - from) * (1 / far), radius > 0 ? Vec3(normalized(from)) : Vec3{0, 1, 0}, far);
@@ -351,7 +384,7 @@ void Agent::handle(const std::string& line, Answer answer) {
         if (ask.distance) c.distance = std::max(*ask.distance, 0.2f);
         if (ask.yaw || ask.pitch || ask.roll) c.setAngles(ask.yaw.value_or(0), ask.pitch.value_or(0), ask.roll.value_or(0));
       }
-      reply.target = point(c.target), reply.eye = point(c.eye()), reply.distance = c.distance;
+      reply.target = point(c.target), reply.eye = point(c.eye()), reply.distance = c.distance, reply.camera_world = c.on;
     } else if (cmd == "follow") {
       engine_.follow(ask.player ? idOf(*ask.player) : EntityId{}, ask.distance.value_or(4));
 
@@ -374,14 +407,15 @@ void Agent::handle(const std::string& line, Answer answer) {
         const double time = world->skyTime(), degree = std::numbers::pi / 180;
         AgentSky& s = reply.sky.emplace();
         s.day_minutes = sky.dayLength / 60, s.tilt_degrees = sky.tilt / degree, s.speed = sky.speed, s.hour = engine_.hour().value_or(-1), s.time = time;
-        const Sky::State now = sky.state(time, engine_.camera().eye(), sky.home);
+        const Sky::State now = sky.state(time, engine_.camera().eye(), world->settings(engine_.camera().on).body.value_or(sky.home));
         const auto add = [&](const Sky::Seen& b) {
           s.bodies.push_back({sky.bodies[size_t(b.body)].name, point(b.direction), 2 * b.angularRadius / degree, b.phase(), b.sunlight});
         };
         add(now.sun);
         for (const auto& b : now.others) add(b);
       }
-      if (engine_.view()) reply.device = engine_.view()->device(), reply.ground_chunks = engine_.view()->groundChunks();
+      if (engine_.view()) reply.device = engine_.view()->device(), reply.ground_chunks = engine_.view()->groundChunks(), reply.world_pictures = engine_.view()->worldPictures();
+      reply.camera_world = engine_.camera().on;
       reply.paused = engine_.paused(), reply.frames = engine_.frames();
       const auto [tick, frame] = engine_.slowest();
       reply.slowest_tick_ms = tick, reply.slowest_frame_ms = frame;

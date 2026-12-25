@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <limits>
 #include <glaze/glaze.hpp>
 #include <iterator>
 #include <numbers>
@@ -16,6 +17,8 @@ struct SceneCamera {
   std::vector<double> target;
   float yaw = 0.6f, pitch = 0.45f, distance = 9;
   std::vector<float> rotation;
+  /// The node of the world it was at.
+  std::optional<int32_t> world;
 };
 struct SceneHead {
   std::optional<SceneCamera> camera;
@@ -41,19 +44,37 @@ Vec3 along(Vec3 v, Vec3 up) {
   return normalized(cross(up, std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}));
 }
 
-std::optional<Camera> cameraOf(const std::filesystem::path& scene) {
+std::optional<Camera> cameraOf(const std::filesystem::path& scene, std::optional<int32_t>& node) {
   std::ifstream in(scene, std::ios::binary);
   const std::string text{std::istreambuf_iterator<char>(in), {}};
   SceneHead head;
   constexpr glz::opts kLoose{.error_on_unknown_keys = false};
   if (glz::read<kLoose>(head, text) || !head.camera || head.camera->target.size() != 3) return std::nullopt;
   const SceneCamera& c = *head.camera;
+  node = c.world;
   Camera camera;
   camera.setAngles(c.yaw, c.pitch);
   if (const auto& q = c.rotation; q.size() == 4) camera.turn = normalized(Quat{q[0], q[1], q[2], q[3]});
   camera.target = {c.target[0], c.target[1], c.target[2]};
   camera.distance = std::max(c.distance, 0.2f);
   return camera;
+}
+
+/// From where the scene has it into the space of the world it looks at.
+void settle(Camera& camera, const Simulation& world, const std::vector<Pose>& placed, std::optional<int32_t> node) {
+  double least = std::numeric_limits<double>::max();
+  const DVec3 target = camera.target;
+  const Quat turn = camera.turn;
+  for (size_t i = 0; i < placed.size(); ++i) {
+    const DVec3 p = target - placed[i].at;
+    const WorldSettings& is = world.settings(WorldId(i));
+    const double far = node && is.node == node ? -1 : length(p) / std::max(is.planetRadius, 1.0);
+    if (far >= least) continue;
+    least = far;
+    const auto along = [&](Vec3 axis) { return dot(DVec3(placed[i].turn.turn(axis)), p); };
+    camera.on = WorldId(i), camera.target = {along({1, 0, 0}), along({0, 1, 0}), along({0, 0, 1})};
+    camera.turn = normalized(placed[i].turn.inverse() * turn);
+  }
 }
 
 }  // namespace
@@ -125,10 +146,13 @@ void Engine::openScene(const std::filesystem::path& scene, Done done) {
   begin([scene, parts = parts_, compute = view_ ? view_->compute() : nullptr] {
     Opened out;
     out.path = scene, out.name = scene.parent_path().filename().string();
-    out.camera = cameraOf(scene);
+    std::optional<int32_t> node;
+    out.camera = cameraOf(scene, node);
     SceneSpec spec{.scene = scene, .parts = parts};
     spec.water.late = LateWater::Lag, spec.water.giveUpSeconds = 10;
-    out.world = Simulation::open(spec, compute, out.skipped, out.error);
+    std::vector<Pose> placed;
+    out.world = Simulation::open(spec, compute, out.skipped, out.error, &placed);
+    if (out.world && out.camera) settle(*out.camera, *out.world, placed, node);
     return out;
   }, std::move(done));
 }
@@ -152,7 +176,8 @@ void Engine::close() {
   steered_.clear(), requests_.clear(), waiting_.clear();
   for (const Done& done : std::exchange(saved_, {})) done("the world was closed");
   std::string ignored;
-  if (view_) view_->show(nullptr, {}, ignored);
+  camera_.on = 0;
+  if (view_) view_->show(nullptr, camera_, ignored);
   world_.reset(), remote_.reset();
   name_.clear(), path_.clear(), skipped_.clear();
   owed_ = 0;
@@ -164,15 +189,16 @@ void Engine::adopt(Opened opened) {
   close();
   world_ = std::move(opened.world);
   name_ = opened.name, path_ = opened.path, skipped_ = opened.skipped;
+  camera_.on = 0;
   if (opened.camera) camera_ = *opened.camera;
   // From a save there are players: the first one's place is as good as any.
   for (const EntityId id : world_->everything())
     if (const auto player = world_->player(id)) {
       steered_[id] = {.input = {.sequence = player->input, .heading = player->heading, .pitch = player->pitch}, .requests = 1u << 20};
-      if (!opened.camera) camera_.follow(player->at + DVec3(player->up * kHead), player->heading, player->up, 6), opened.camera = camera_;
+      if (!opened.camera) camera_.follow(player->at + DVec3(player->up * kHead), player->heading, player->up, 6), camera_.on = player->on, opened.camera = camera_;
     }
   std::string error;
-  if (!view_->show(world_.get(), camera_.eye(), error) && display_) display_->notice("The ground cannot be drawn: " + error);
+  if (!view_->show(world_.get(), camera_, error) && display_) display_->notice("The ground cannot be drawn: " + error);
   if (display_) display_->sceneChanged();
   done("");
 }
@@ -228,28 +254,29 @@ void Engine::goThere() {
   paused_ = false, name_ = there_;
   me_ = followed_ = remote_->you(), distance_ = room_ = 4;
   steered_[me_] = {.input = {.keys = keys_, .heading = here->heading, .pitch = -0.2f}};
-  camera_.follow(here->at + DVec3(here->up * kHead), here->heading, here->up, 4);
+  camera_.follow(here->at + DVec3(here->up * kHead), here->heading, here->up, 4), camera_.on = here->on;
   std::string error;
-  if (!view_->show(remote_.get(), camera_.eye(), error) && display_) display_->notice("The ground cannot be drawn: " + error);
+  if (!view_->show(remote_.get(), camera_, error) && display_) display_->notice("The ground cannot be drawn: " + error);
   if (display_) display_->sceneChanged();
   done("");
 }
 
 // MARK: Players
 
-EntityId Engine::join(DVec3 at, Vec3 heading) {
-  const EntityId id = own().join(at, heading);
-  steered_[id].input.heading = along(heading, upAt(at));
+EntityId Engine::join(DVec3 at, Vec3 heading, WorldId on) {
+  const EntityId id = own().join(at, heading, on);
+  if (!id) throw std::runtime_error("There is no such world.");
+  steered_[id].input.heading = along(heading, upAt(at, on));
   return id;
 }
 
-EntityId Engine::crate(DVec3 at, float size, float density) {
+EntityId Engine::crate(DVec3 at, float size, float density, WorldId on) {
   Simulation& world = own();
   if (!(size > 0.05f && size <= 10 && density > 0 && density < 20000)) throw std::runtime_error("There is no such crate.");
   LooseSpec spec = LooseSpec::box({size, size, size}, density, at);
-  const Vec3 up = upAt(at), side = along({1, 0, 0}, up);
+  const Vec3 up = upAt(at, on), side = along({1, 0, 0}, up);
   spec.pose.turn = fromAxes(side, up, cross(side, up));
-  return world.addLoose(spec);
+  return world.addLoose(spec, on);
 }
 
 void Engine::leave(EntityId player) {
@@ -381,6 +408,7 @@ void Engine::setSky(bool enabled, const SkySettings& how) {
   const WorldSettings& settings = world.settings();
   if (!(settings.planetRadius > 0)) throw std::runtime_error("Only a planet has a sky.");
   const auto known = hour();
+  const int body = world.settings(camera_.on).body.value_or(1);
   if (sky) sky->time = world.skyTime();
   else sky = Sky::round(settings.planetRadius, settings.gravity);
   const auto within = [](std::optional<double> v, double now, double lo, double hi) {
@@ -394,7 +422,8 @@ void Engine::setSky(bool enabled, const SkySettings& how) {
   // A new one begins in the morning.
   if (!known || std::abs(day - sky->dayLength) > 0.5) {
     sky->dayLength = day;
-    sky->time = sky->timeOfHour(known.value_or(9), camera_.eye(), sky->time, sky->home);
+    if (!known) sky->time = sky->timeOfHour(9, settings.node == world.settings(camera_.on).node ? camera_.eye() : DVec3{1, 0, 0}, sky->time, sky->home);
+    else sky->time = sky->timeOfHour(*known, camera_.eye(), sky->time, body);
   }
   if (!world.setSky(std::move(sky), error)) throw std::runtime_error(error);
   if (display_) display_->sceneChanged();
@@ -404,8 +433,9 @@ void Engine::setHour(double hour) {
   Simulation& world = own();
   std::optional<Sky> sky = world.sky();
   if (!sky) throw std::runtime_error("There is no sky.");
+  const int body = world.settings(camera_.on).body.value_or(sky->home);
   if (!std::isfinite(hour)) throw std::runtime_error("That is no hour.");
-  sky->time = sky->timeOfHour(std::clamp(hour, 0.0, 24.0), camera_.eye(), world.skyTime() - 0.5 * sky->dayOn(sky->home), sky->home);
+  sky->time = sky->timeOfHour(std::clamp(hour, 0.0, 24.0), camera_.eye(), world.skyTime() - 0.5 * sky->dayOn(body), body);
   std::string error;
   if (!world.setSky(std::move(sky), error)) throw std::runtime_error(error);
 }
@@ -413,14 +443,14 @@ void Engine::setHour(double hour) {
 std::optional<double> Engine::hour() {
   Shown* world = shown();
   if (!world || !world->sky()) return std::nullopt;
-  return world->sky()->hour(world->skyTime(), camera_.eye(), world->sky()->home);
+  return world->sky()->hour(world->skyTime(), camera_.eye(), world->settings(camera_.on).body.value_or(world->sky()->home));
 }
 
 // MARK: The camera
 
-Vec3 Engine::upAt(DVec3 at) const {
+Vec3 Engine::upAt(DVec3 at, WorldId on) const {
   const Shown* world = remote_ ? static_cast<const Shown*>(remote_.get()) : world_.get();
-  return world && world->settings().planetRadius > 0 && length(at) > 1 ? Vec3(normalized(at)) : Vec3{0, 1, 0};
+  return world && world->settings(on).planetRadius > 0 && length(at) > 1 ? Vec3(normalized(at)) : Vec3{0, 1, 0};
 }
 
 void Engine::setWalking(bool active) {
@@ -438,10 +468,10 @@ void Engine::setWalking(bool active) {
   // On what the camera looks at: the ground, or what is built before it.
   const DVec3 eye = camera_.eye();
   const Vec3 way = camera_.forward();
-  const auto hit = world_->groundAlong(eye, way);
+  const auto hit = world_->groundAlong(eye, way, camera_.on);
   if (!hit) throw std::runtime_error("There is no ground to stand on where the camera looks");
-  const Vec3 up = upAt(*hit);
-  me_ = join(*hit + DVec3(up * 0.3f), way);
+  const Vec3 up = upAt(*hit, camera_.on);
+  me_ = join(*hit + DVec3(up * 0.3f), way, camera_.on);
   followed_ = me_, distance_ = room_ = 4;
   steered_[me_].input.pitch = -0.2f, steered_[me_].input.keys = keys_;
   if (display_) display_->sceneChanged();
@@ -470,7 +500,7 @@ void Engine::setKeys(uint16_t keys) {
 
 void Engine::orbit(float dx, float dy) {
   if (me_) return turn(dx, dy);
-  camera_.orbit(dx, dy, upAt(camera_.target));
+  camera_.orbit(dx, dy, upAt(camera_.target, camera_.on));
 }
 void Engine::look(float dx, float dy) {
   if (me_) return turn(dx, dy);
@@ -486,7 +516,7 @@ void Engine::zoom(float notches) {
     distance_ = std::min(notches > 0 && next < 1 ? 0.05f : std::max(next, notches < 0 ? 1.0f : 0.05f), 20.0f);
     return;
   }
-  camera_.zoom(notches, shown() && shown()->settings().planetRadius > 0 ? 131072.0f : 2500.0f);
+  camera_.zoom(notches, shown() && shown()->settings(camera_.on).planetRadius > 0 ? 131072.0f : 2500.0f);
 }
 void Engine::lookAt(DVec3 target, float distance) {
   if (me_) setWalking(false);
@@ -494,11 +524,44 @@ void Engine::lookAt(DVec3 target, float distance) {
   camera_.target = target, camera_.distance = std::max(distance, 0.2f);
 }
 
+/// Keeps the camera with the world whose surface is nearest, where they are in
+/// the sky. Nothing jumps in view: both skies are the same one.
+void Engine::carryCamera() {
+  // So much nearer than its own another has to be, not to be passed to and fro
+  // half way.
+  constexpr double kNearer = 0.8;
+  Shown* const world = shown();
+  if (!world || !world->sky() || world->worlds() < 2) return;
+  const Sky& sky = *world->sky();
+  const auto from = world->settings(camera_.on).body;
+  if (!from) return;
+  const double time = world->skyTime(paused_ ? 1 : owed_ / kTick);
+  const DVec3 eye = camera_.eye();
+  double nearest = kNearer * (length(eye) - world->settings(camera_.on).planetRadius);
+  std::optional<WorldId> next;
+  DVec3 there;
+  for (size_t i = 0; i < world->worlds(); ++i) {
+    const WorldSettings& is = world->settings(WorldId(i));
+    if (i == camera_.on || !is.body) continue;
+    const DVec3 at = sky.carried(eye, *from, *is.body, time);
+    if (const double height = length(at) - is.planetRadius; height < nearest) nearest = height, next = WorldId(i), there = at;
+  }
+  if (!next) return;
+  const int to = *world->settings(*next).body;
+  const auto turned = [&](Vec3 v) { return sky.turned(DVec3(v), *from, to, time); };
+  const Vec3 right(turned(camera_.right())), up(turned(camera_.up()));
+  camera_.turn = normalized(fromAxes(right, up, cross(right, up)));
+  camera_.on = *next;
+  // It goes on looking as far ahead.
+  camera_.target = there + DVec3(camera_.forward()) * double(camera_.distance);
+}
+
 void Engine::moveCamera(float seconds) {
   Shown* const world = shown();
   const auto state = world && followed_ ? world->player(followed_) : std::nullopt;
   if (!state) {
     followed_ = {};
+    carryCamera();
     if (!keys_ || me_) return;
     const auto axis = [this](uint16_t a, uint16_t b) { return float((keys_ & a) != 0) - float((keys_ & b) != 0); };
     if (const float bank = axis(1 << 7, 1 << 8)) camera_.roll(bank * seconds * 1.5708f);
@@ -517,13 +580,13 @@ void Engine::moveCamera(float seconds) {
   const Vec3 right = normalized(cross(way, up));
   const float aside = 0.5f * std::min(room_ / 1.5f, 1.0f);
   const auto reach = [&](DVec3 from, Vec3 direction, float far) {
-    return std::max(0.0f, world->cast(from, direction * (far + kGap)).far * (far + kGap) - kGap);
+    return std::max(0.0f, world->cast(from, direction * (far + kGap), state->on).far * (far + kGap) - kGap);
   };
   const DVec3 past = aside > 0 ? head + DVec3(right * reach(head, right, aside)) : head;
   const float free = std::max(0.05f, reach(past, way * -1.0f, distance_));
   // At once when something is in the way, and slowly back.
   room_ = free < room_ ? free : room_ + (free - room_) * (1 - std::exp(-6 * seconds));
-  camera_.follow(past, way, up, room_);
+  camera_.follow(past, way, up, room_), camera_.on = state->on;
   if (followed_ == me_) aim();
 }
 
@@ -545,7 +608,7 @@ void Engine::aim() {
   } else {
     const DVec3 eye = camera_.eye(), head = state->at + DVec3(state->up * kHead);
     const Vec3 ray = camera_.forward() * (room_ + kArms);
-    const auto hit = world->cast(eye, ray);
+    const auto hit = world->cast(eye, ray, state->on);
     const DVec3 point = eye + DVec3(ray * hit.far);
     if (hit.loose && length(point - head) < kArms) {
       at = 4, aimedThing_ = hit.loose;
@@ -554,7 +617,7 @@ void Engine::aim() {
       double best = 3;
       for (const EntityId id : world->machines()) {
         const auto thing = world->thing(id);
-        if (!thing) continue;
+        if (!thing || world->on(id) != state->on) continue;
         const auto* turbine = std::get_if<TurbineSpec>(&*thing);
         const auto* lamp = std::get_if<LampSpec>(&*thing);
         if (!turbine && !lamp) continue;

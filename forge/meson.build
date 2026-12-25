@@ -187,7 +187,7 @@ if forge_gtest_dep.found()
   ), timeout: 300)
   test('forge_simulation_tests', executable(
     'forge_simulation_tests', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp',
-    'tests/test_scene.cpp', 'tests/test_sky.cpp', 'tests/test_world.cpp',
+    'tests/test_scene.cpp', 'tests/test_sky.cpp', 'tests/test_world.cpp', 'tests/test_worlds.cpp',
     # To bake small planets.
     cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"',
                '-DFORGE_PARTS="' + (forge_root / 'Sources/LavaForgeCore/Resources/parts.json') + '"'] + cms_third_party_args,

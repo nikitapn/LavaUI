@@ -284,10 +284,6 @@ class OnFlatGround(unittest.TestCase):
         self.assertLess(e("get_scene")["tick"], 30)
 
 
-SERVER = pathlib.Path(ENGINE).with_name("LavaForgeServer")
-
-
-@unittest.skipUnless(SERVER.exists(), "there is no server")
 class UnderASky(unittest.TestCase):
     """Day and night over a planet. The world is made here, for its size."""
 
@@ -327,6 +323,76 @@ class UnderASky(unittest.TestCase):
                 self.assertEqual(engine.stop(), 0)
 
 
+class OnTwoWorlds(unittest.TestCase):
+    """A planet and its moon: the camera goes from one to the other, and what
+    is done is done where it is."""
+
+    def test_there_and_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scene = pathlib.Path(folder) / "scene.json"
+            scene.write_text(json.dumps({"version": 1, "nodes": [
+                {"id": 1, "parent": -1, "name": "Planet", "voxel": {"brickDepth": 11, "extent": 4096, "seed": 9}},
+                {"id": 2, "parent": -1, "name": "Luna", "position": [20000, 0, 0],
+                 "voxel": {"brickDepth": 9, "extent": 1024, "seed": 10}}]}))
+            engine = Engine()
+            try:
+                engine("load_scene", path=str(scene))
+                worlds = engine("get_scene")["worlds"]
+                self.assertEqual([w["name"] for w in worlds], ["Planet", "Luna"])
+                self.assertEqual([w["airless"] for w in worlds], [False, True])
+                engine("set_sky", hour=12, speed=0)
+                self.assertEqual([w["body"] for w in engine("get_scene")["worlds"]], ["Home", "Moon"])
+                home, luna = (w["planet_radius"] for w in worlds)
+                settings = lambda: engine("get_settings")
+                body = lambda name: next(b for b in settings()["sky"]["bodies"] if b["name"] == name)
+
+                # Where the moon is, and the two places before and after the
+                # one where the camera is carried over.
+                eye = engine("set_orbit_camera", look_from=[0, 1.7 * home, 0], target=[0, 0, 0])["eye"]
+                self.assertLess(math.dist(eye, [0, 1.7 * home, 0]), 0.1, "straight down it is where it was asked to be")
+                moon = body("Moon")
+                far = luna / math.sin(math.radians(moon["degrees_wide"] / 2))
+                there = [e + d * far for e, d in zip(eye, moon["direction"])]
+                apart = math.hypot(*there)
+                middle = (apart - luna + 0.8 * home) / 1.8
+                pictures = []
+                for along, world in ((middle - 1, 0), (middle + 1, 1)):
+                    at = [x / apart * along for x in there]
+                    engine("set_orbit_camera", world=0, look_from=at, target=there)
+                    pictures.append(engine.picture())
+                    self.assertEqual(settings()["camera_world"], world)
+                off = sum(max(abs(a - b) for a, b in zip(p, q)) > 40 for r, s in zip(pictures[0][2], pictures[1][2]) for p, q in zip(r, s))
+                self.assertLess(off, 0.005 * pictures[0][0] * pictures[0][1], "nobody sees that it was carried over")
+
+                # On the ground there, the planet stands in the sky.
+                engine("set_orbit_camera", world=1, look_from=[-luna - 90, 1, 0], target=[-luna - 1000, 200, 0])
+                engine.picture()
+                self.assertEqual((settings()["camera_world"], settings()["world_pictures"]), (1, 1))
+                self.assertGreater(body("Home")["degrees_wide"], 8)
+                engine("set_orbit_camera", world=1, look_from=[-luna - 90, 1, 30], target=[-luna, 0, 0])
+                crate = engine("crate", at=[-luna - 60, 0, 0])["thing"]
+                me = engine("join", at=[-luna - 60, 0, 4])["player"]
+                time.sleep(1)
+                moves = engine("get_scene")
+                self.assertAlmostEqual(moves["gravity"], 1.62, places=4)
+                self.assertEqual([(p["id"], p["world"]) for p in moves["players"]], [(me, 1)])
+                self.assertEqual([t["id"] for t in engine("things")["things"]], [crate])
+                self.assertEqual(engine("things", world=0)["count"], 0)
+                self.assertFalse(engine.lines({"cmd": "dig", "at": [0, 0, 0], "radius": 1, "world": 7})[0]["ok"])
+
+                saved = pathlib.Path(folder) / "saved"
+                engine("save_world", path=str(saved))
+                engine("load_world", path=str(saved))
+                self.assertEqual(settings()["camera_world"], 1, "with who is there")
+                self.assertEqual(engine("get_scene")["players"][0]["world"], 1)
+            finally:
+                self.assertEqual(engine.stop(), 0)
+
+
+SERVER = pathlib.Path(ENGINE).with_name("LavaForgeServer")
+
+
+@unittest.skipUnless(SERVER.exists(), "there is no server")
 class InOneWorld(unittest.TestCase):
     """Two engines and a server, as three machines would have it."""
 

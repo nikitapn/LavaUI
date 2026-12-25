@@ -68,24 +68,26 @@ class Remote : public Shown {
   std::optional<LooseState> heard(EntityId loose) const;
 
   Tick tick() const override { return ticks_; }
-  const WorldSettings& settings() const override { return settings_; }
+  size_t worlds() const override { return places_.size(); }
+  const WorldSettings& settings(WorldId on = 0) const override { return places_.at(on).settings; }
+  WorldId on(EntityId id) const override;
   std::vector<EntityId> everything() const override;
   std::vector<EntityId> machines() const override;
   std::optional<Thing> thing(EntityId id) const override;
   std::optional<LooseState> loose(EntityId id) const override;
   std::optional<PlayerState> player(EntityId id) const override;
   std::optional<MachineState> machine(EntityId id) const override;
-  std::optional<GroundSpec> groundSpec() const override;
-  std::shared_ptr<const LFCmsPlanet> planet() const override;
-  bool writeCuts(const std::filesystem::path& file, std::string& error) const override;
-  std::optional<double> sea() const override { return sea_; }
+  std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
+  std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
+  bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
+  std::optional<double> sea(WorldId on = 0) const override { return places_.at(on).sea; }
   const std::optional<Sky>& sky() const override { return sky_; }
   double skyTime(double between = 1) const override;
-  WaterLook waterLook() override;
-  void lookFrom(DVec3 eye) override;
-  WaterReport water() const override;
-  Hit cast(DVec3 origin, Vec3 ray) const override;
-  std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction) const override;
+  WaterLook waterLook(WorldId on = 0) override;
+  void lookFrom(DVec3 eye, WorldId on = 0) override;
+  WaterReport water(WorldId on = 0) const override;
+  Hit cast(DVec3 origin, Vec3 ray, WorldId on = 0) const override;
+  std::optional<DVec3> groundAlong(DVec3 origin, Vec3 direction, WorldId on = 0) const override;
 
  private:
   /// What was heard of something that moves, oldest first.
@@ -103,7 +105,7 @@ class Remote : public Shown {
   };
   struct Body;
   struct Me;
-  struct Copy;  // of the ground, and what is solid
+  struct Copy;  // of a world: its ground, and what is solid
 
   void fail(std::string why);
   void sure(const Bytes& message);
@@ -118,8 +120,11 @@ class Remote : public Shown {
   void place(EntityId id, const LooseState& state);
   void embody(EntityId id);
   void show();
-  void flow();
-  Vec3 up(DVec3 at) const;
+  void flow(Copy& in);
+  void seat();
+  Copy& in(WorldId on) const { return *copies_[on]; }
+  /// Null while it is not there yet.
+  Copy* there(WorldId on) const;
 
   std::unique_ptr<Link> link_;
   std::vector<std::filesystem::path> content_;
@@ -127,29 +132,23 @@ class Remote : public Shown {
   Stage stage_ = Stage::Greeting;
   std::string failure_;
 
-  WorldSettings settings_;
-  std::optional<double> sea_;
   std::optional<Sky> sky_;
-  Welcome welcome_;
+  /// One nobody knows anything of, until they said which there are.
+  std::vector<Place> places_{1};
   /// What was dug, and the levels of the lakes, as far as they came.
   Bytes parts_;
-  /// Of the rivers, not shown yet.
-  std::optional<Bytes> rivers_;
-  std::vector<Bytes> levels_;
+  uint64_t said_ = 0;
   std::filesystem::path scratch_;
-  std::unique_ptr<Copy> copy_;
+  std::vector<std::unique_ptr<Copy>> copies_;
   std::future<std::string> loading_;
   bool whole_ = false;
-  /// Dug, and to be done as soon as nothing reads the ground.
-  std::vector<Cut> digs_;
-  /// The lakes do not know yet of what was dug.
-  bool unfollowed_ = false;
-  /// The water is to be looked at again on the new ground.
-  bool look_ = false;
-  /// Of when each tile of the water is that was heard of.
-  std::map<uint64_t, Tick> tiles_;
 
-  std::map<EntityId, Thing> things_;
+  struct Known {
+    Thing thing;
+    /// Where it came to be. What moves says where it is itself.
+    WorldId on;
+  };
+  std::map<EntityId, Known> things_;
   std::map<EntityId, Track<LooseState>> loose_;
   /// A track leaves after its last pose is shown, unless carried locally.
   std::set<EntityId> moving_;

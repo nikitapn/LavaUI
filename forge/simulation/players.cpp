@@ -22,7 +22,7 @@ void Simulation::World::letGo(entt::entity player, bool throwing) {
   const Walking& walk = registry.get<Player>(player).walk;
   float to[3];
   put(to, throwing ? thrown(walk, loose.mass) : walk.velocity());
-  lf_loose_set_velocity(physics, loose.body, to);
+  lf_loose_set_velocity(on(player).physics, loose.body, to);
   registry.remove<Hold>(player);
   registry.remove<HeldBy>(thing);
   next.holds.push_back({id(thing), {}});
@@ -33,8 +33,9 @@ Outcome Simulation::World::act(entt::entity player, const Lift& lift) {
   const entt::entity thing = directory.find(lift.thing);
   const Loose* loose = thing == entt::null ? nullptr : registry.try_get<Loose>(thing);
   if (!loose) return Outcome::NoSuchThing;
+  if (registry.get<On>(thing).on != registry.get<On>(player).on) return Outcome::TooFar;
   if (registry.all_of<HeldBy>(thing)) return Outcome::Taken;
-  if (loose->mass * settings.gravity > kStrength) return Outcome::TooHeavy;
+  if (loose->mass * on(player).settings.gravity > kStrength) return Outcome::TooHeavy;
   const Walking& walk = registry.get<Player>(player).walk;
   if (length(loose->middle - walk.head()) > kArmsReach + loose->reach) return Outcome::TooFar;
   take(player, thing);
@@ -50,11 +51,13 @@ Outcome Simulation::World::act(entt::entity player, const LetGo& how) {
 Outcome Simulation::World::act(entt::entity player, const Switch& how) {
   Machine* machine = find<Machine>(how.machine);
   if (!machine || !registry.any_of<Turbine, Lamp>(directory.find(how.machine))) return Outcome::NoSuchThing;
+  Land& in = on(directory.find(how.machine));
+  if (in.id != registry.get<On>(player).on) return Outcome::TooFar;
   // It is a machine's middle that is known, and it is some metres large.
   if (length(machine->at - registry.get<Player>(player).walk.head()) > kArmsReach + 2) return Outcome::TooFar;
   if (machine->state.on != how.on) {
     machine->state.on = how.on;
-    pipesChanged = true;
+    in.pipesChanged = true;
   }
   return Outcome::Done;
 }
@@ -80,9 +83,10 @@ void Simulation::World::answer(const Request& request) {
 
 void Simulation::World::walk(entt::entity e) {
   Player& p = registry.get<Player>(e);
-  const auto found = water ? water->at(p.walk.at()) : std::nullopt;
+  const Land& in = on(e);
+  const auto found = in.water ? in.water->at(p.walk.at()) : std::nullopt;
   p.wet = found ? std::optional(Wet{float(found->over), found->flow}) : std::nullopt;
-  stepWalker(physics, p.walk, up(p.walk.at()), p.input, std::exchange(p.jump, false), settings.gravity, p.wet, false);
+  stepWalker(in.physics, p.walk, in.up(p.walk.at()), p.input, std::exchange(p.jump, false), in.settings.gravity, p.wet, false);
 }
 
 /// What is caught on something slips out of the hands.
@@ -102,9 +106,10 @@ PlayerState Simulation::World::playerState(entt::entity e) const {
   s.up = p.walk.up, s.heading = p.walk.heading, s.pitch = p.walk.pitch;
   s.onGround = p.walk.body.on_ground != 0;
   s.swimming = p.walk.body.swimming != 0;
-  if (const uint64_t tag = lf_loose_tag(physics, p.walk.body.standing)) s.standing = id(untag(tag));
+  if (const uint64_t tag = lf_loose_tag(on(e).physics, p.walk.body.standing)) s.standing = id(untag(tag));
   if (const Hold* hold = registry.try_get<Hold>(e)) s.holding = id(hold->thing);
   s.input = p.input.sequence;
+  s.on = registry.get<On>(e).on;
   return s;
 }
 

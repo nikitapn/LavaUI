@@ -27,6 +27,7 @@ class Host {
     /// Where they come in, and looking which way.
     DVec3 spawn;
     Vec3 heading{0, 0, 1};
+    WorldId on = 0;
     size_t most = 16;
     /// How far off they are told of water that runs, m.
     float waterReach = 160;
@@ -39,6 +40,7 @@ class Host {
     DVec3 at;
     Vec3 heading{0, 0, 1};
     float pitch = 0;
+    WorldId on = 0;
   };
   /// Reads the files the world is made of once, to say which they are.
   /// `known`: from `people` of an earlier one with this world.
@@ -73,7 +75,14 @@ class Host {
   std::vector<Guest> guests() const;
 
  private:
-  using Key = std::pair<Kind, EntityId>;
+  struct Key {
+    Kind kind;
+    EntityId id;
+    /// Of water, whose names are only its world's.
+    WorldId on = 0;
+    friend auto operator<=>(const Key&, const Key&) = default;
+  };
+  using TileName = std::pair<WorldId, uint64_t>;
   struct Owed {
     /// Of the newest state there is of it, and of the one last sent.
     Tick changed = 0, sent = 0;
@@ -106,7 +115,7 @@ class Host {
     std::map<Key, Owed> owed;
     /// Last version queued for each tile. Empty while waiting for them to
     /// acknowledge its removal. Tiles just out of reach can miss changes.
-    std::map<uint64_t, std::optional<uint64_t>> water;
+    std::map<TileName, std::optional<uint64_t>> water;
     std::deque<Packet> packets;
     uint32_t sequence = 0;
     Seen heard;
@@ -123,7 +132,7 @@ class Host {
   std::optional<Person> person(const Observer& o) const;
   void leave(Observer& o);
   /// Whether somebody can stand there now.
-  bool room(DVec3 at) const;
+  bool room(DVec3 at, WorldId on) const;
   void enter(Observer& o);
   void greet(Observer& o, const Hello& hello);
   void heed(Observer& o, const Steps& steps);
@@ -131,7 +140,8 @@ class Host {
   void say(Observer& o, const Bytes& message);
   void owe(Observer& o, Key key, Tick changed);
   void tell(Observer& o);
-  void takeWater();
+  /// Whether there is any.
+  bool takeWater();
   void tellWater(Observer& o);
   double farOff(const Observer& o, const Key& key) const;
   Added::One described(EntityId id) const;
@@ -139,7 +149,11 @@ class Host {
 
   Simulation& world_;
   Options options_;
-  std::optional<Content> recipe_, planet_;
+  /// What each of the worlds is made of.
+  struct Files {
+    std::optional<Content> recipe, planet;
+  };
+  std::vector<Files> files_;
   std::vector<std::unique_ptr<Observer>> observers_;
   /// The world counts all inputs in one line; theirs are only theirs.
   uint32_t inputs_ = 0;
@@ -150,9 +164,8 @@ class Host {
     Bytes bytes;
   };
   /// The water round them, as of its last step.
-  std::map<uint64_t, Tile> water_;
-  uint64_t waterAt_ = 0;
-  uint64_t riversAt_ = 0;
+  std::map<TileName, Tile> water_;
+  std::vector<uint64_t> waterAt_, riversAt_;
   std::map<Bytes, Person> people_;
   /// Players as others see them: which input that is counts for nobody else.
   std::map<EntityId, PlayerState> seen_;

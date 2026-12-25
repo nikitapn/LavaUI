@@ -12,7 +12,7 @@ namespace forge {
 
 class WaterView {
  public:
-  explicit WaterView(LFRenderer* renderer) : renderer_(renderer) {}
+  WaterView(LFRenderer* renderer, WorldId on) : renderer_(renderer), on_(on) {}
   ~WaterView();
   WaterView(const WaterView&) = delete;
   WaterView& operator=(const WaterView&) = delete;
@@ -40,6 +40,7 @@ class WaterView {
   void showRivers(const WaterLook& look, DVec3 eye);
 
   LFRenderer* renderer_;
+  WorldId on_;
   bool any_ = false;
   uint32_t flood_ = 0;
   int32_t grid_ = -1;

@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -40,22 +40,25 @@ struct Content {
   std::string name;
   uint64_t bytes = 0, hash = 0;
 };
-struct Welcome {
-  Tick tick = 0;
-  float gravity = 9.81f;
-  double planetRadius = 0;
+struct Place {
+  WorldSettings settings;
   bool ground = false;
   std::optional<Content> recipe, planet;
   float extent = 0;
   int depth = 0;
   std::optional<uint32_t> seed;
   std::optional<double> sea;
-  std::optional<Sky> sky;
   /// The columns of the flood, m, when there is one.
   std::optional<double> spacing;
   /// How many bytes come next, in Parts: of what was dug, and then of how high
   /// the lakes stand.
   uint64_t cuts = 0, levels = 0;
+};
+struct Welcome {
+  Tick tick = 0;
+  std::optional<Sky> sky;
+  /// Their Parts come one world after the other.
+  std::vector<Place> worlds;
 };
 struct Part {
   Bytes bytes;
@@ -64,6 +67,7 @@ struct Added {
   Tick tick = 0;
   struct One {
     EntityId id;
+    WorldId on = 0;
     Thing thing;
     std::optional<LooseState> loose;
     std::optional<PlayerState> player;
@@ -82,10 +86,12 @@ struct Cuts {
 };
 /// How the lakes stand now, by how they stood before.
 struct Levels {
+  WorldId on = 0;
   Bytes change;
 };
 /// How the rivers differ from when they rest, all of it.
 struct Rivers {
+  WorldId on = 0;
   Bytes changes;
 };
 /// Another one from now on, or none. While it goes on nothing is said of it.
@@ -126,14 +132,20 @@ void io(A& a, Refused& m) { io(a, m.why); }
 template <class A>
 void io(A& a, Content& m) { io(a, m.name), io(a, m.bytes), io(a, m.hash); }
 template <class A>
-void io(A& a, Welcome& m) {
-  io(a, m.tick), io(a, m.gravity), io(a, m.planetRadius), io(a, m.ground), io(a, m.recipe), io(a, m.planet), io(a, m.extent);
-  io(a, m.depth), io(a, m.seed), io(a, m.sea), io(a, m.sky), io(a, m.spacing), io(a, m.cuts), io(a, m.levels);
+void io(A& a, WorldSettings& w) {
+  io(a, w.gravity), io(a, w.planetRadius), io(a, w.name), io(a, w.node), io(a, w.airless);  // its body follows from the sky
 }
+template <class A>
+void io(A& a, Place& m) {
+  io(a, m.settings), io(a, m.ground), io(a, m.recipe), io(a, m.planet), io(a, m.extent), io(a, m.depth), io(a, m.seed);
+  io(a, m.sea), io(a, m.spacing), io(a, m.cuts), io(a, m.levels);
+}
+template <class A>
+void io(A& a, Welcome& m) { io(a, m.tick), io(a, m.sky), io(a, m.worlds); }
 template <class A>
 void io(A& a, Part& m) { io(a, m.bytes); }
 template <class A>
-void io(A& a, Added::One& m) { io(a, m.id), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine); }
+void io(A& a, Added::One& m) { io(a, m.id), io(a, m.on), io(a, m.thing), io(a, m.loose), io(a, m.player), io(a, m.machine); }
 template <class A>
 void io(A& a, Added& m) { io(a, m.tick), io(a, m.things); }
 template <class A>
@@ -143,9 +155,9 @@ void io(A& a, Removed& m) { io(a, m.tick), io(a, m.ids); }
 template <class A>
 void io(A& a, Cuts& m) { io(a, m.cuts); }
 template <class A>
-void io(A& a, Levels& m) { io(a, m.change); }
+void io(A& a, Levels& m) { io(a, m.on), io(a, m.change); }
 template <class A>
-void io(A& a, Rivers& m) { io(a, m.changes); }
+void io(A& a, Rivers& m) { io(a, m.on), io(a, m.changes); }
 template <class A>
 void io(A& a, Heavens& m) { io(a, m.sky); }
 template <class A>
@@ -224,7 +236,7 @@ struct Fresh {
 template <class A>
 void io(A& a, Fresh& m) { io(a, m.sequence), io(a, m.tick), io(a, m.input), io(a, m.waiting), io(a, m.gait); }
 
-/// Water: a tile's name for an id, and its bytes. None: it is dry, or too far
+/// Water: a tile's name for an id, which world it is in, and its bytes. None: it is dry, or too far
 /// off to be told of any more, and not to be shown.
 enum class Kind : uint8_t { Loose, Player, Machine, Water };
 

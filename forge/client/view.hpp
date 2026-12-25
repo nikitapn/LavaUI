@@ -2,6 +2,7 @@
 // A world as somebody sees it. It is told what changes and keeps what it needs
 // to draw all of it: the simulation is asked only what something new is, so
 // that a world which is somewhere else can be shown the same way.
+#include <array>
 #include <map>
 #include <memory>
 #include <span>
@@ -30,7 +31,7 @@ class View {
 
   /// Another world, as it is now, or none. False with a reason when its
   /// ground cannot be drawn; the rest of it is.
-  bool show(Shown* world, DVec3 eye, std::string& error);
+  bool show(Shown* world, const Camera& from, std::string& error);
   /// After each of its ticks.
   void apply(const Changes& changes);
 
@@ -50,11 +51,44 @@ class View {
   Pose poseOf(EntityId loose, float between) const;
   DVec3 feetOf(EntityId player, float between) const;
   /// Nothing newer is on its way to what is drawn.
-  bool settled() const { return (!ground_ || ground_->settled()) && water_->settled(); }
-  uint32_t groundChunks() const { return ground_ ? ground_->chunks() : 0; }
+  bool settled() const;
+  /// Of the world it was last drawn from.
+  uint32_t groundChunks() const;
+  /// How many other worlds were in the last picture by a picture of their own.
+  uint32_t worldPictures() const { return pictured_; }
 
  private:
   explicit View(LFRenderer* renderer) : renderer_(renderer) {}
+  /// One of the worlds. What stands still there the renderer keeps.
+  struct Side {
+    std::unique_ptr<GroundView> ground;
+    std::unique_ptr<WaterView> water;
+    std::map<EntityId, uint32_t> standing;
+    /// Seen, so that there is a view of its ground if it has any.
+    bool met = false, drawn = false;
+    /// Where its detail is chosen for, while it is only in the sky.
+    DVec3 detailFrom;
+  };
+  /// Another world as the eye sees it in the sky: from where in that one's own
+  /// space, and which way it looks to have it ahead.
+  struct Far {
+    WorldId on = 0;
+    int body = 0;
+    DVec3 place;
+    Camera camera;
+    /// The picture's right where the eye is, the way to it, and the tangent of
+    /// half its field of view.
+    DVec3 right, ahead;
+    double half = 0, away = 0;
+  };
+  /// What shines on a world, and what of a sky is over it.
+  struct Look {
+    LFSky sky;
+    std::vector<LFLight> lights;
+    /// How much of the sun shows at its ground, which is not what does at the eye.
+    float sunShown = 1;
+    std::vector<int> bodies;
+  };
   struct LooseLook {
     Vec3 middle, size;
     LooseState before, now;
@@ -66,36 +100,42 @@ class View {
   };
   struct LampLook {
     DVec3 at;
+    WorldId on = 0;
     float level = 0;
-    bool on = true;
+    bool lit = true;
     bool glows = true;  ///< or it is a device, which only draws
   };
   struct Wire {
     DVec3 from, to;
+    WorldId on = 0;
   };
   void clear();
   void meet(EntityId id);
   void forget(EntityId id);
   void box(const Pose& pose, Vec3 size, Vec3 color, float emissive, DVec3 eye, std::vector<LFInstance>& into) const;
   void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
-  std::optional<LFSky> sky(DVec3 eye, float between, std::vector<LFLight>& lights) const;
-  Vec3 up(DVec3 at) const;
+  std::optional<Look> look(WorldId on, DVec3 eye, double time) const;
+  std::vector<Far> others(const Shot& shot, double time) const;
+  void picture(uint32_t index, const Far& far, double time, double now, float pixel, Look& into);
+  Side& side(WorldId on, DVec3 eye, std::string& error);
+  void origin(WorldId on, DVec3 eye) const;
+  Vec3 up(DVec3 at, WorldId on) const;
 
   LFRenderer* renderer_;
   std::shared_ptr<Compute> compute_;
   uint32_t cube_ = 0;
 
   Shown* world_ = nullptr;
-  std::unique_ptr<GroundView> ground_;
-  std::unique_ptr<WaterView> water_;
+  std::vector<Side> sides_;
+  WorldId from_ = 0;
+  std::array<uint32_t, LF_MAX_PICTURES> pictureSizes_{};
+  uint32_t pictured_ = 0, frame_ = 0;
   Tick tick_ = 0;
   Vec3 sun_{0, 1, 0};
   std::map<EntityId, LooseLook> loose_;
   std::map<EntityId, PersonLook> people_;
   std::map<EntityId, LampLook> lamps_;
   std::map<EntityId, Wire> wires_;
-  /// What stands still, which the renderer keeps.
-  std::map<EntityId, uint32_t> standing_;
 };
 
 }  // namespace forge

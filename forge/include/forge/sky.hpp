@@ -9,6 +9,7 @@
 // stay, and the sky is turned about whoever looks (docs/forge-sky.md).
 #include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,9 @@ struct Sky {
 
   /// A star, a planet of this size with two moons, and two planets more.
   static Sky round(double radius, double gravity);
+  /// Makes a planet of the scene one of the moons that are only seen: the first
+  /// of home whose planet is none of `planets`. False when there is none left.
+  bool settle(int32_t node, double radius, double gravity, std::span<const int32_t> planets);
   /// Why it cannot be used, or nothing.
   std::string problem() const;
 

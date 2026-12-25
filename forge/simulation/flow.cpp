@@ -16,30 +16,30 @@ constexpr float kLap = 0.04f, kShove = 0.2f;
 uint32_t edgeOf(EntityId turbine, int lane) { return turbine.index * 2 + 1 + uint32_t(lane); }
 }  // namespace
 
-std::pair<float, Vec3> Simulation::World::sea(const Loose& loose) const {
-  if (!water) return {-loose.reach, {}};
+std::pair<float, Vec3> Simulation::World::sea(const Land& in, const Loose& loose) const {
+  if (!in.water) return {-loose.reach, {}};
   // Asked at its lowest: what floats has its middle over the water.
   const double down = std::min(double(loose.reach), 1.2);
-  const auto wet = water->at(loose.middle - DVec3(up(loose.middle)) * down);
+  const auto wet = in.water->at(loose.middle - DVec3(in.up(loose.middle)) * down);
   if (!wet) return {-loose.reach, {}};
   return {std::max(float(wet->over - down), -loose.reach), wet->flow};
 }
 
-void Simulation::World::gatherSleepers(std::span<const Ground::Box> boxes) {
-  lapped.clear();
+void Simulation::World::gatherSleepers(Land& in, std::span<const Ground::Box> boxes) {
+  in.lapped.clear();
   for (const Ground::Box& box : boxes)
-    for (const entt::entity e : touching(box))
-      if (!registry.all_of<Awake>(e)) lapped.push_back(e);
-  std::ranges::sort(lapped);
-  lapped.erase(std::ranges::unique(lapped).begin(), lapped.end());
-  work.sleepersAsked += uint32_t(lapped.size());
+    for (const entt::entity e : touching(in, box))
+      if (!registry.all_of<Awake>(e)) in.lapped.push_back(e);
+  std::ranges::sort(in.lapped);
+  in.lapped.erase(std::ranges::unique(in.lapped).begin(), in.lapped.end());
+  work.sleepersAsked += uint32_t(in.lapped.size());
 }
 
-void Simulation::World::rouseLapped(bool flooded) {
-  std::erase_if(lapped, [&](entt::entity e) {
+void Simulation::World::rouseLapped(Land& in, bool flooded) {
+  std::erase_if(in.lapped, [&](entt::entity e) {
     const Loose& loose = registry.get<Loose>(e);
-    if (water->knows(loose.middle) != flooded) return false;
-    const auto [over, flow] = sea(loose);
+    if (in.water->knows(loose.middle) != flooded) return false;
+    const auto [over, flow] = sea(in, loose);
     const float was = std::max(loose.sea, -loose.reach);
     if (std::abs(over - was) <= kLap && (over <= -loose.reach || length(flow - loose.flow) <= kShove)) return false;
     rouse(e);
@@ -48,73 +48,77 @@ void Simulation::World::rouseLapped(bool flooded) {
 }
 
 /// Where a step of the water is due, takes in the one that is out.
-void Simulation::World::takeWater() {
-  if (!water || waterStopped || tick % kWaterEvery) return;
-  switch (water->collect(next.waterFailure)) {
-    case Water::Turn::Failed: waterStopped = true; return;
+void Simulation::World::takeWater(Land& in) {
+  if (!in.water || in.waterStopped || tick % kWaterEvery) return;
+  std::string failure;
+  switch (in.water->collect(failure)) {
+    case Water::Turn::Failed:
+      in.waterStopped = true;
+      if (lands.size() > 1) failure = in.settings.name + ": " + failure;
+      next.waterFailure += (next.waterFailure.empty() ? "" : "; ") + failure;
+      return;
     case Water::Turn::Nothing:
     case Water::Turn::Late: return;
     case Water::Turn::Taken: break;
   }
   // Whoever sleeps where it moves is asked whether that changed anything.
-  std::vector<Ground::Box> boxes(water->awake().begin(), water->awake().end());
+  std::vector<Ground::Box> boxes(in.water->awake().begin(), in.water->awake().end());
   const DVec3 slack{0.25, 0.25, 0.25};
   for (Ground::Box& box : boxes) box.lo = box.lo - slack, box.hi = box.hi + slack;
-  gatherSleepers(boxes);
-  rouseLapped(true);
+  gatherSleepers(in, boxes);
+  rouseLapped(in, true);
 }
 
 /// Changes the ground while nothing reads it, and sends out the next step.
-void Simulation::World::giveWater() {
-  if (water && (tick % kWaterEvery || water->out())) return;
-  if (water && !waterStopped && unfollowed) {
+void Simulation::World::giveWater(Land& in) {
+  if (in.water && (tick % kWaterEvery || in.water->out())) return;
+  if (in.water && !in.waterStopped && in.unfollowed) {
     // A step cannot start before, nor can anything be dug.
-    if (!water->follow()) return;
-    unfollowed = false;
+    if (!in.water->follow()) return;
+    in.unfollowed = false;
   }
-  for (const Cut& cut : cuts) {
-    const Ground::Box box = ground->cut(cut.at, cut.radius, cut.add);
+  for (const Cut& cut : in.cuts) {
+    const Ground::Box box = in.ground->cut(cut.at, cut.radius, cut.add);
     next.cuts.push_back(cut);
-    rouseIn(box);
-    if (water) water->disturbed(), water->opened(box);
-    unfollowed = true;
+    rouseIn(in, box);
+    if (in.water) in.water->disturbed(), in.water->opened(box);
+    in.unfollowed = true;
   }
-  cuts.clear();
-  if (!water || waterStopped) return;
-  if (std::exchange(boxesChanged, false)) water->setSolids(solids()), unfollowed = true;
-  if (unfollowed) {
-    if (!water->follow()) return;
-    unfollowed = false;
+  in.cuts.clear();
+  if (!in.water || in.waterStopped) return;
+  if (std::exchange(in.boxesChanged, false)) in.water->setSolids(solids(in)), in.unfollowed = true;
+  if (in.unfollowed) {
+    if (!in.water->follow()) return;
+    in.unfollowed = false;
   }
-  if (std::exchange(springsChanged, false)) {
+  if (std::exchange(in.springsChanged, false)) {
     std::vector<LFCmsSpring> springs;
-    for (const auto [e, s] : registry.view<Spring>().each())
-      springs.push_back({float(s.at.x), float(s.at.y), float(s.at.z), s.flow});
-    water->setSprings(springs);
+    for (const auto [e, s, on] : registry.view<Spring, On>().each())
+      if (on.on == in.id) springs.push_back({float(s.at.x), float(s.at.y), float(s.at.z), s.flow});
+    in.water->setSprings(springs);
   }
-  if (std::exchange(pipesChanged, false)) water->setPipes(pipes());
-  for (const auto& [at, radius] : pours) water->pour(at, radius);
-  pours.clear();
+  if (std::exchange(in.pipesChanged, false)) in.water->setPipes(pipes(in));
+  for (const auto& [at, radius] : in.pours) in.water->pour(at, radius);
+  in.pours.clear();
 
-  std::vector<DVec3> eyes;
-  for (const entt::entity e : players) eyes.push_back(registry.get<Player>(e).walk.at());
-  for (const auto [e, loose] : registry.view<Loose, Awake>().each()) eyes.push_back(loose.middle);
-  for (const entt::entity e : lapped)
+  std::vector<DVec3>& eyes = in.eyes;
+  for (const entt::entity e : in.lapped)
     if (registry.valid(e) && !registry.all_of<Awake>(e)) eyes.push_back(registry.get<Loose>(e).middle);
-  water->watch(eyes);
-  water->share(sharedRound, sharedReach);
-  water->launch();
-  if (auto levels = water->levelsChanged()) next.levels.push_back(std::move(*levels));
+  in.water->watch(eyes);
+  in.water->share(in.sharedRound, sharedReach);
+  in.water->launch();
+  if (auto levels = in.water->levelsChanged()) next.levels.push_back({in.id, std::move(*levels)});
   // Lakes and rivers are slow, and a wave down a dry river takes minutes.
   if (tick % (10 * kWaterEvery) == 0) {
-    const auto boxes = water->moved();
-    if (!boxes.empty()) gatherSleepers(boxes), rouseLapped(false), lapped.clear();
+    const auto boxes = in.water->moved();
+    if (!boxes.empty()) gatherSleepers(in, boxes), rouseLapped(in, false), in.lapped.clear();
   }
 }
 
-std::vector<LFCmsSolid> Simulation::World::solids() const {
+std::vector<LFCmsSolid> Simulation::World::solids(const Land& in) const {
   std::vector<LFCmsSolid> out;
-  for (const auto [e, box] : registry.view<SolidBox>().each()) {
+  for (const auto [e, box, on] : registry.view<SolidBox, On>().each()) {
+    if (on.on != in.id) continue;
     LFCmsSolid& s = out.emplace_back();
     put(s.centre, box.pose.at);
     put(s.axes[0], box.pose.turn.turn({1, 0, 0}));
@@ -122,9 +126,9 @@ std::vector<LFCmsSolid> Simulation::World::solids() const {
     put(s.axes[2], box.pose.turn.turn({0, 0, 1}));
     put(s.half, Vec3(box.half));
   }
-  for (const auto [e, built] : registry.view<Structure>().each())
+  for (const auto [e, built, on] : registry.view<Structure, On>().each())
     for (const Structure::Block& b : built.blocks) {
-      if (!b.stopsWater) continue;
+      if (on.on != in.id || !b.stopsWater) continue;
       LFCmsSolid& s = out.emplace_back();
       put(s.centre, built.pose.at + DVec3(built.pose.turn.turn(b.middle)));
       put(s.axes[0], built.pose.turn.turn({1, 0, 0}));
@@ -135,14 +139,14 @@ std::vector<LFCmsSolid> Simulation::World::solids() const {
   return out;
 }
 
-Pipes Simulation::World::pipes() const {
+Pipes Simulation::World::pipes(const Land& in) const {
   Pipes out;
   for (const entt::entity e : machines) {
     const Turbine* turbine = registry.try_get<Turbine>(e);
-    if (!turbine) continue;
+    if (!turbine || registry.get<On>(e).on != in.id) continue;
     const TurbineSpec& t = turbine->spec;
     const EntityId id = this->id(e);
-    // From two columns of water, half the bore each, and far enough out that
+    // From two columns of in.water, half the bore each, and far enough out that
     // both are clear of the wall's.
     const float far = t.size.z / 2 + 0.75f;
     for (int lane = 0; lane < 2; ++lane) {
@@ -184,13 +188,13 @@ void Simulation::World::electrify() {
     if (const Turbine* turbine = registry.try_get<Turbine>(e)) {
       const TurbineSpec& t = turbine->spec;
       double flow = 0, falls = 0;
-      for (int lane = 0; water && lane < 2; ++lane) {
-        const Water::Through through = water->turbine(edgeOf(id(e), lane));
+      for (int lane = 0; on(e).water && lane < 2; ++lane) {
+        const Water::Through through = on(e).water->turbine(edgeOf(id(e), lane));
         flow += through.flow, falls += double(through.flow) * through.head;
       }
       s.flow = float(flow);
       s.head = float(flow > 0 ? falls / flow : 0);
-      const double watts = std::min<double>(t.maxWatts, 1000 * settings.gravity * falls * t.efficiency);
+      const double watts = std::min<double>(t.maxWatts, 1000 * on(e).settings.gravity * falls * t.efficiency);
       source[e] = grid.addSource(n, t.volts, PowerGrid::kSourceOhms, watts > 1 ? watts : 0);
     } else if (const Transformer* transformer = registry.try_get<Transformer>(e)) {
       const TransformerSpec& t = transformer->spec;

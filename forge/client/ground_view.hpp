@@ -18,7 +18,7 @@ class GroundView {
  public:
   /// Of the world as it is now. Null with a reason, or without one when it
   /// has no ground.
-  static std::unique_ptr<GroundView> make(LFRenderer* renderer, const Shown& world, DVec3 eye, float focal, std::string& error);
+  static std::unique_ptr<GroundView> make(LFRenderer* renderer, const Shown& world, WorldId on, DVec3 eye, float focal, std::string& error);
   ~GroundView();
   GroundView(const GroundView&) = delete;
   GroundView& operator=(const GroundView&) = delete;
@@ -55,6 +55,7 @@ class GroundView {
   std::shared_ptr<const LFCmsPlanet> planet_;
   std::filesystem::path edits_;
   float extent_ = 0;
+  bool airless_ = false;
   uint32_t material_ = 0;
   std::map<uint32_t, Chunk> chunks_;
   Staging staging_;

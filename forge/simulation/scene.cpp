@@ -87,6 +87,9 @@ struct Scene {
 
 namespace {
 
+/// What the terrain library makes of its own (VoxelConfig, Scene.swift).
+constexpr uint32_t kPlanetSeed = 9, kMoonSeed = 10;
+
 /// Counted by what they are, so that a town of pipes is one line.
 struct Left {
   std::map<std::string, int> what;
@@ -141,11 +144,12 @@ struct Grid {
 
 }  // namespace
 
-std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compute> compute, std::vector<std::string>& skipped) {
-  std::ifstream in(spec.scene, std::ios::binary);
+std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compute> compute, std::vector<std::string>& skipped,
+                                    std::vector<Pose>* placed) {
+  std::ifstream file(spec.scene, std::ios::binary);
   std::ostringstream text;
-  text << in.rdbuf();
-  if (!in) return "could not read " + spec.scene.string();
+  text << file.rdbuf();
+  if (!file) return "could not read " + spec.scene.string();
   const std::string json = std::move(text).str();
   scenefile::Scene scene;
   constexpr glz::opts kLoose{.error_on_unknown_keys = false};
@@ -157,33 +161,76 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
   std::string error;
   Left left;
 
+  // MARK: Worlds
+  struct Placed {
+    const scenefile::Node* node;
+    const scenefile::Voxel* voxel;
+    Pose pose;
+    Land* land = nullptr;
+  };
+  std::vector<Placed> worlds;
   std::map<int32_t, const scenefile::Node*> nodes;
-  const scenefile::Node* world = nullptr;
+  for (const auto& n : scene.nodes) nodes[n.id] = &n;
   for (const auto& n : scene.nodes) {
-    nodes[n.id] = &n;
     if (!n.voxel && !n.terrain) continue;
-    if (world) return "the scene has several worlds, and only one can be run yet";
-    world = &n;
+    const Place at = placeOf(n, nodes);
+    if (length(at.scale - Vec3{1, 1, 1}) > 1e-6f) return "the world \"" + n.name + "\" is scaled, which cannot be run";
+    worlds.push_back({&n, n.voxel ? &*n.voxel : &*n.terrain, at.pose});
   }
+  if (worlds.size() > kMostWorlds) return "the scene has more worlds than can be run";
+  const auto moon = [](const Placed& w) { return w.voxel->seed == kMoonSeed; };
+  // The one the sky is of comes first: a planet, and no moon if there is another.
+  std::ranges::stable_sort(worlds, {}, [&](const Placed& w) { return moon(w) ? 1 : w.voxel->seed == kPlanetSeed ? 0 : 2; });
+  for (Placed& w : worlds) {
+    const auto& v = *w.voxel;
+    const WorldSettings how{v.gravity.value_or(moon(w) ? 1.62f : 9.81f), 0, w.node->name, w.node->id, moon(w), {}};
+    if (&w == &worlds[0]) lands[0]->settings = how;
+    else lands.push_back(std::make_unique<Land>(WorldId(lands.size()), how));
+    w.land = lands.back().get();
+    GroundSpec made{beside(v.procedural), beside(v.planet), v.extent, v.brickDepth};
+    if (made.recipe.empty() && made.planet.empty()) made.seed = v.seed;
+    w.land->ground = Ground::make(made, beside(v.file).string(), w.land->physics, error);
+    if (!w.land->ground) return worlds.size() > 1 ? w.node->name + ": " + error : error;
+    w.land->settings.planetRadius = w.land->ground->radius();
+    for (const auto& p : v.springs) spring(*w.land, {{p.x, p.y, p.z}, p.flow});
+  }
+  if (scene.sky && lands[0]->settings.planetRadius > 0) {
+    if (const std::string wrong = scene.sky->problem(); !wrong.empty()) return "the sky of the scene: " + wrong;
+    sky = std::move(scene.sky);
+    settle(*sky);
+  }
+  seat();
+  if (placed)
+    for (const Placed& w : worlds) placed->push_back(w.pose);
+  if (lands.size() > 1 && std::ranges::any_of(lands, [](const auto& in) { return !in->settings.body; }))
+    left("the way between the worlds, as they are in no sky together");
 
-  // MARK: Ground
-  const scenefile::Voxel* voxel = !world ? nullptr : world->voxel ? &*world->voxel : &*world->terrain;
-  if (voxel) {
-    const Place at = placeOf(*world, nodes);
-    if (length(at.pose.at) > 0 || length(at.pose.turn.turn({1, 2, 3}) - Vec3{1, 2, 3}) > 1e-6f || length(at.scale - Vec3{1, 1, 1}) > 1e-6f)
-      return "the world \"" + world->name + "\" is moved, turned or scaled, which cannot be run yet";
-    settings.gravity = voxel->gravity.value_or(9.81f);
-    GroundSpec made{beside(voxel->procedural), beside(voxel->planet), voxel->extent, voxel->brickDepth};
-    if (made.recipe.empty() && made.planet.empty()) made.seed = voxel->seed;
-    ground = Ground::make(made, beside(voxel->file).string(), physics, error);
-    if (!ground) return error;
-    settings.planetRadius = ground->radius();
-    if (scene.sky && settings.planetRadius > 0) {
-      if (const std::string wrong = scene.sky->problem(); !wrong.empty()) return "the sky of the scene: " + wrong;
-      sky = std::move(scene.sky);
+  // Where a thing of the scene is in its world: the one it hangs on, or else
+  // the nearest, by their radii. How far apart a scene has them means nothing.
+  const auto landOf = [&](const scenefile::Node* n, DVec3 at) -> const Placed* {
+    for (int depth = 0; n && depth < 64; ++depth) {
+      for (const Placed& w : worlds)
+        if (w.node == n) return &w;
+      const auto over = nodes.find(n->parent);
+      n = over == nodes.end() ? nullptr : over->second;
     }
-    for (const auto& s : voxel->springs) spring({{s.x, s.y, s.z}, s.flow});
-  }
+    const Placed* nearest = nullptr;
+    double least = std::numeric_limits<double>::max();
+    for (const Placed& w : worlds) {
+      const double radius = w.land->settings.planetRadius, far = length(at - w.pose.at) / (radius > 0 ? radius : double(w.voxel->extent));
+      if (far < least) least = far, nearest = &w;
+    }
+    return nearest;
+  };
+  const auto within = [](const Placed* w, const Pose& pose) -> Pose {
+    if (!w) return pose;
+    const Quat back = w->pose.turn.inverse();
+    if (w->pose.at == DVec3{} && w->pose.turn == Quat{}) return pose;
+    const DVec3 p = pose.at - w->pose.at;
+    const auto along = [&](Vec3 axis) { return dot(DVec3(w->pose.turn.turn(axis)), p); };
+    return {{along({1, 0, 0}), along({0, 1, 0}), along({0, 0, 1})}, back * pose.turn};
+  };
+  const auto in = [&](const Placed* w) -> Land& { return w ? *w->land : *lands[0]; };
 
   // MARK: Nodes
   for (const auto& n : scene.nodes) {
@@ -194,7 +241,9 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       continue;
     }
     const std::string kind = n.mesh->primitive ? n.mesh->primitive->_0 : "";
-    const Place at = placeOf(n, nodes);
+    Place at = placeOf(n, nodes);
+    const Placed* host = landOf(&n, at.pose.at);
+    at.pose = within(host, at.pose);
     const float side = kind == "cube" ? 1 : kind == "crate" ? 0.6f : 0;
     if (side == 0 || (!n.rotation.empty() && n.rotation.size() != 4)) {
       left(n.loose ? "loose things that are no boxes" : "meshes that are no boxes");
@@ -203,10 +252,10 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
     if (n.loose) {
       LooseSpec box = LooseSpec::box(at.scale * side, n.loose->density, at.pose.at);
       box.pose.turn = at.pose.turn;
-      if (!loose(box)) left("loose things of no size");
+      if (!loose(in(host), box)) left("loose things of no size");
     } else {
       Structure one{at.pose, {{{}, at.scale * (side / 2), false}}, 0};
-      if (!structure(std::move(one))) left("boxes of no size");
+      if (!structure(in(host), std::move(one))) left("boxes of no size");
     }
   }
 
@@ -222,12 +271,18 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
   };
   std::map<PartRef, Tie> ties;
   for (const auto& c : scene.constructs) {
-    if (c.hostNodeId >= 0 && (!world || c.hostNodeId != world->id)) {
+    Pose pose{{c.origin[0], c.origin[1], c.origin[2]},
+              normalized(Quat{c.orientation[0], c.orientation[1], c.orientation[2], c.orientation[3]})};
+    // Its place is in its host's space, or without one in the scene's.
+    const auto known = std::ranges::find(worlds, c.hostNodeId, [](const Placed& w) { return w.node->id; });
+    const Placed* host = known == worlds.end() ? nullptr : &*known;
+    if (c.hostNodeId >= 0 && !host) {
       left("constructs on something that is no world");
       continue;
     }
-    const Grid grid{{{c.origin[0], c.origin[1], c.origin[2]},
-                     normalized(Quat{c.orientation[0], c.orientation[1], c.orientation[2], c.orientation[3]})}, c.cellSize};
+    if (!host) host = landOf(nullptr, pose.at), pose = within(host, pose);
+    Land& land = in(host);
+    const Grid grid{pose, c.cellSize};
     if (!(c.cellSize > 0)) return "the construct \"" + c.name + "\" has cells of no size";
     Structure walls{grid.pose, {}, c.id};
     for (const auto& p : c.parts) {
@@ -254,15 +309,15 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
         t.size = Vec3{float(wall.hi[0] - wall.lo[0] + 1), float(wall.hi[1] - wall.lo[1] + 1), float(wall.hi[2] - wall.lo[2] + 1)} * grid.cell;
         t.bore = def.turbine->bore, t.height = def.turbine->height, t.volts = def.turbine->volts;
         t.maxWatts = def.turbine->maxWatts, t.efficiency = def.turbine->efficiency;
-        machine = turbine(t, on);
+        machine = turbine(land, t, on);
         first = 1;  // that one is its own
       } else if (def.load) {
-        machine = lamp({grid.point(p, def, {}), def.load->volts, def.load->watts}, on);
+        machine = lamp(land, {grid.point(p, def, {}), def.load->volts, def.load->watts}, on);
       } else if (def.transformer) {
         const auto& t = *def.transformer;
-        machine = transformer({grid.point(p, def, {}), t.low, t.high, t.ohms, t.ironWatts});
+        machine = transformer(land, {grid.point(p, def, {}), t.low, t.high, t.ohms, t.ironWatts});
       } else if (def.pole) {
-        machine = pole({grid.point(p, def, {})});
+        machine = pole(land, {grid.point(p, def, {})});
       }
       if (machine) {
         find<Machine>(machine)->part = ref;
@@ -277,7 +332,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
         left("gates: they stay as they are");
       }
     }
-    if (!walls.blocks.empty() && !structure(std::move(walls))) return "the construct \"" + c.name + "\" could not be made solid";
+    if (!walls.blocks.empty() && !structure(land, std::move(walls))) return "the construct \"" + c.name + "\" could not be made solid";
   }
   for (const auto& c : scene.cables) {
     const auto a = ties.find(c.a), b = ties.find(c.b);
@@ -287,16 +342,18 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       continue;
     }
     const std::pair ends{a->second.sides[size_t(c.aSide)], b->second.sides[size_t(c.bSide)]};
-    cable(a->second.machine, b->second.machine, float(std::max(length(ends.first - ends.second), 0.01)), c.aSide, c.bSide, &ends);
+    if (!cable(a->second.machine, b->second.machine, float(std::max(length(ends.first - ends.second), 0.01)), c.aSide, c.bSide, &ends))
+      left("cables that end nowhere");
   }
 
   // MARK: Water
-  if (ground) {
-    WaterSettings s = spec.water;
-    s.sea = voxel->seaLevel;
+  for (const Placed& w : worlds) {
+    const auto& v = *w.voxel;
+    WaterSettings how = spec.water;
+    how.sea = v.seaLevel;
     std::optional<Water::Restored> saved;
-    if (!voxel->waterFile.empty()) saved = {.end = voxel->waterEnd, .steps = 0, .heldCells = {}, .heldVolumes = {}, .rivers = {}};
-    error = flood(std::move(compute), s, saved ? &*saved : nullptr, beside(voxel->waterFile).string(), beside(voxel->file).string());
+    if (!v.waterFile.empty()) saved = {.end = v.waterEnd, .steps = 0, .heldCells = {}, .heldVolumes = {}, .rivers = {}};
+    error = flood(*w.land, compute, how, saved ? &*saved : nullptr, beside(v.waterFile).string(), beside(v.file).string());
     if (!error.empty()) return error;
   }
   if (!machines.empty()) electrify();

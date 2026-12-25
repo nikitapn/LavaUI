@@ -547,6 +547,85 @@ TEST_F(Net, TheLakesSinkForAll) {
   EXPECT_EQ(level(*c.world), level(*late.world));
 }
 
+/// One of them is on the moon: each walks on their own world, sees what is
+/// there, and is told of what happens on the other.
+TEST_F(Net, OnTwoWorlds) {
+  std::string error;
+  ASSERT_TRUE(sim.setGround({{}, LakePlanet::file(), 2048, 10}, error)) << error;
+  const WorldId moon = sim.addWorld({.gravity = 1.62f, .name = "Moon", .node = 5, .airless = true}).value();
+  ASSERT_TRUE(sim.setGround({{}, {}, 640, 8, 10}, error, moon)) << error;
+  ASSERT_TRUE(sim.setSky(Sky::round(1000, 9.81), error)) << error;
+  const auto on = [&](WorldId w, double up) {
+    const DVec3 at{sim.settings(w).planetRadius + 40, 0.4, 0.3};
+    return at + normalized(at) * (*sim.ground(at, w) + up);
+  };
+  const EntityId here = sim.addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, on(0, 3) + DVec3{0, 0, 2}));
+  const EntityId there = sim.addLoose(LooseSpec::box({0.6f, 0.6f, 0.6f}, 250, on(moon, 3) + DVec3{0, 0, 2}), moon);
+  const EntityId wall = sim.addSolidBox({1, 1, 1}, {on(moon, 0) + DVec3{0, 8, 0}, {}}, moon);
+  sim.step();
+  sim.dig(on(moon, 0) + DVec3{0, 0, 30}, 4, moon);
+  for (int i = 0; i < 6; ++i) sim.step();
+
+  Host::Options options;
+  options.spawn = on(0, 0.3);
+  open(options);
+  const Bytes mine(32, 7);
+  Client& home = come(kRough, 91);
+  ASSERT_TRUE(all()) << home.world->failure();
+  // The other one was on the moon when they left.
+  host = std::make_unique<Host>(sim, options, std::vector<Host::Person>{{mine, "x", on(moon, 0.1), {0, 0, 1}, 0, moon}});
+  clients.clear();
+  Client& a = come(kRough, 92);
+  Client& b = come(kRough, 93, mine);
+  ASSERT_TRUE(all()) << a.world->failure() << b.world->failure();
+  ASSERT_EQ(sim.player(b.me())->on, moon);
+  ASSERT_EQ(b.world->worlds(), 2u);
+  EXPECT_EQ(b.world->settings(moon).name, "Moon");
+  EXPECT_EQ(b.world->settings(moon).body, 2);
+  EXPECT_TRUE(b.world->settings(moon).airless);
+  a.input.keys = b.input.keys = kForward;
+  run(240);
+  a.input.keys = b.input.keys = 0;
+  for (int i = 0; i < 30 && !sim.loose(there)->asleep; ++i) run(60);
+  ASSERT_TRUE(sim.loose(there)->asleep);
+  run(60);
+  for (Client* c : {&a, &b}) {
+    const PlayerState is = *sim.player(c->me()), seen = *c->world->player(c->me());
+    EXPECT_EQ(seen.on, is.on);
+    EXPECT_LT(length(seen.at - is.at), 0.02);
+    EXPECT_GT(length(is.at - on(is.on, 0)), 4) << "they walked";
+    EXPECT_LT(c->world->report().worst, 0.5);
+    EXPECT_EQ(c->world->on(there), moon);
+    EXPECT_EQ(c->world->on(wall), moon);
+    EXPECT_EQ(c->world->on(here), 0);
+    EXPECT_LT(length(c->world->loose(there)->pose.at - sim.loose(there)->pose.at), 0.01);
+    // They have both grounds, with the pit in the one it is in.
+    const DVec3 pit = on(moon, 0) + DVec3{0, 0, 30}, up = normalized(pit);
+    for (const WorldId w : {WorldId(0), moon}) {
+      const auto theirs = c->world->groundAlong(pit + up * 20, Vec3(up * -1.0), w), ours = sim.groundAlong(pit + up * 20, Vec3(up * -1.0), w);
+      ASSERT_EQ(theirs.has_value(), ours.has_value());
+      if (ours) {
+        EXPECT_LT(length(*theirs - *ours), 0.02);
+      }
+    }
+  }
+  // Seen from the other world, and dug there.
+  EXPECT_EQ(a.world->player(b.me())->on, moon);
+  EXPECT_LT(length(a.world->player(b.me())->at - sim.player(b.me())->at), 0.05);
+  sim.dig(on(moon, 0) + DVec3{0, 0, -30}, 4, moon);
+  run(90);
+  EXPECT_EQ(a.cuts.size(), 1u);
+  EXPECT_EQ(a.cuts.at(0).on, moon);
+  const DVec3 dug = on(moon, 0) + DVec3{0, 0, -30}, over = normalized(dug);
+  const auto theirs = a.world->groundAlong(dug + over * 20, Vec3(over * -1.0), moon), ours = sim.groundAlong(dug + over * 20, Vec3(over * -1.0), moon);
+  ASSERT_TRUE(theirs && ours);
+  EXPECT_LT(length(*theirs - *ours), 0.02) << "dug in the world it was dug in";
+  // And they come back to where they were.
+  const auto people = host->people();
+  ASSERT_EQ(people.size(), 1u);
+  EXPECT_EQ(people[0].on, moon);
+}
+
 /// Everybody has the same sun over them, also after it was set.
 TEST_F(Net, TheSkyIsTheSame) {
   std::string error;
@@ -874,11 +953,23 @@ TEST_F(Net, NonsenseHurtsNobody) {
   const std::vector<Bytes> ups = {written(ToServer(Hello{kVersion, "me", {}})), written(ToServer(Ready{})), written(ToServer(Ask{1, Lift{{1, 1}}})),
                                   written(steps), written(far)};
   Welcome w;
-  w.ground = true, w.recipe = Content{"../../etc/passwd", 10, 1}, w.cuts = 100;
-  Added many{1, {{{5, 1}, MeshSpec{{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}, {0, 1, 2}, {}}, {}, {}, {}}, {{6, 1}, LooseSpec::box({1, 1, 1}, 1, {}), LooseState{}, {}, {}}}};
-  const std::vector<Bytes> downs = {written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
-                                    written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{}}})), written(ToClient(Removed{1, {{5, 1}}})),
-                                    written(Fresh{1, 5, 0, 0, Gait{}}), written(ToClient(Levels{Bytes(9)})), written(ToClient(Rivers{Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)}))};
+  w.worlds.push_back({{}, true, Content{"../../etc/passwd", 10, 1}, {}, 0, 0, {}, {}, {}, 100, 0});
+  Welcome two;
+  two.worlds.resize(2), two.worlds[1].settings.planetRadius = 100;
+  Added many{1, {{{5, 1}, 0, MeshSpec{{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}, {0, 1, 2}, {}}, {}, {}, {}}, {{6, 1}, 1, LooseSpec::box({1, 1, 1}, 1, {}), LooseState{{}, {}, {}, false, 1}, {}, {}}}};
+  Gait elsewhere;
+  elsewhere.on = 1;
+  const std::vector<Bytes> downs = {written(ToClient(two)), written(ToClient(Welcome{})), written(ToClient(w)), written(ToClient(many)), written(ToClient(Whole{})), written(ToClient(You{{5, 1}})),
+                                    written(ToClient(Part{Bytes(50)})), written(ToClient(Cuts{{Cut{{}, 1, false, 1}}})), written(ToClient(Removed{1, {{5, 1}}})),
+                                    written(Fresh{1, 5, 0, 0, Gait{}}), written(Fresh{2, 6, 0, 0, elsewhere}), written(ToClient(Levels{1, Bytes(9)})), written(ToClient(Rivers{1, Bytes(9)})), written(ToClient(Heavens{Sky::round(1000, 9)}))};
+  // Numbers that no world has are none, before anything is made of them.
+  for (LooseSpec bad : {LooseSpec::box({1e38f, 1, 1}, 1, {}), LooseSpec::box({1, 1, 1}, -1, {}), LooseSpec::box({1, 1, 1}, 1, {1e300, 0, 0})})
+    EXPECT_FALSE(net::read<LooseSpec>(written(bad)));
+  LooseSpec turned = LooseSpec::box({1, 1, 1}, 1, {});
+  EXPECT_TRUE(net::read<LooseSpec>(written(turned)));
+  turned.pose.turn = {0, 0, 0, 0};
+  EXPECT_FALSE(net::read<LooseSpec>(written(turned)));
+  EXPECT_FALSE(net::read<Cut>(written(Cut{{}, 1e20f})));
   const auto spoil = [&](Bytes b) {
     for (int k = int(dice() % 4); k > 0 && !b.empty(); --k) b[dice() % b.size()] = uint8_t(dice());
     if (dice() % 5 == 0) b.resize(dice() % (b.size() + 1));

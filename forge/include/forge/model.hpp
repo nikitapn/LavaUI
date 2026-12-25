@@ -16,6 +16,12 @@ using Tick = uint64_t;
 constexpr int kTickRate = 60;
 constexpr float kTickSeconds = 1.0f / kTickRate;
 
+/// One of the worlds there are, counted from 0. Every place is in the space of
+/// one of them, which turns and flies with it: what lies there does not move
+/// when its world does.
+using WorldId = uint8_t;
+constexpr size_t kMostWorlds = 16;
+
 /// Something in the world, given out by whoever has the say over it. A slot is
 /// used again under another generation, so an id is never taken for what came
 /// after. Generation 0 is nothing at all.
@@ -105,6 +111,7 @@ struct LooseState {
   Vec3 velocity;
   Vec3 spin;
   bool asleep = false;
+  WorldId on = 0;
   friend constexpr bool operator==(const LooseState&, const LooseState&) = default;
 };
 
@@ -121,6 +128,7 @@ struct PlayerState {
   EntityId standing;
   EntityId holding;
   uint32_t input = 0;
+  WorldId on = 0;
   friend constexpr bool operator==(const PlayerState&, const PlayerState&) = default;
 };
 
@@ -141,6 +149,7 @@ struct Cut {
   DVec3 at;
   float radius = 0;
   bool add = false;
+  WorldId on = 0;
   friend constexpr bool operator==(const Cut&, const Cut&) = default;
 };
 
@@ -170,7 +179,12 @@ struct Changes {
   /// In the order they were made in: another one makes another ground.
   std::vector<Cut> cuts;
   /// How high the lakes stand now, packed for who was told before.
-  std::vector<std::vector<uint8_t>> levels;
+  struct Levels {
+    WorldId on = 0;
+    std::vector<uint8_t> change;
+    friend bool operator==(const Levels&, const Levels&) = default;
+  };
+  std::vector<Levels> levels;
   /// There is another sky, or none any more.
   bool sky = false;
   /// Saves that were asked for: empty when it went well, else the reason.

@@ -59,6 +59,15 @@ Sky Sky::round(double radius, double gravity) {
   return sky;
 }
 
+bool Sky::settle(int32_t node, double radius, double gravity, std::span<const int32_t> planets) {
+  for (CelestialBody& b : bodies) {
+    if (b.parent != home || (b.node && std::ranges::find(planets, *b.node) != planets.end())) continue;
+    b.node = node, b.radius = radius, b.mu = gravity * radius * radius;
+    return true;
+  }
+  return false;
+}
+
 std::string Sky::problem() const {
   if (bodies.empty() || bodies[0].parent || bodies[0].orbit) return "the first body must be the star";
   if (bodies.size() > 256) return "there are too many bodies";

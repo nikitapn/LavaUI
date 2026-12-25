@@ -17,6 +17,10 @@ namespace forge {
 struct Id {
   EntityId id;
 };
+/// Which world it is in. All its places are in that one's space.
+struct On {
+  WorldId on;
+};
 
 struct Solid {
   uint64_t body;
@@ -95,24 +99,28 @@ struct Cable {
   DVec3 from, to;
 };
 
-struct Simulation::World {
-  WorldSettings settings;
-  std::optional<Sky> sky;
-  LFPhysics* physics = lf_physics_create();
-  entt::registry registry;
-  Directory directory;
-  /// In the order they are stepped in, that of their ids.
-  std::vector<entt::entity> players, machines, cables;
-  Tick tick = 0;
-  Work work;
-  /// The last tick's, and what has gathered for the next.
-  Changes changes, next;
+/// One of the worlds: its ground, its water and the solver for what moves
+/// there. Nothing in it says where among the stars it is.
+struct Land {
+  Land(WorldId id, WorldSettings settings) : id(id), settings(std::move(settings)) {}
+  /// Its meshes are its entities', and go after it.
+  ~Land() {
+    water.reset();   // it reads the ground
+    ground.reset();  // and that has bodies
+    lf_physics_destroy(physics);
+  }
+  Land(const Land&) = delete;
+  Land& operator=(const Land&) = delete;
 
+  Vec3 up(DVec3 at) const { return settings.planetRadius > 0 ? Vec3(normalized(at)) : Vec3{0, 1, 0}; }
+
+  WorldId id;
+  WorldSettings settings;
+  LFPhysics* physics = lf_physics_create();
   std::unique_ptr<Ground> ground;
   std::unique_ptr<Water> water;
   bool waterStopped = false;
   std::vector<DVec3> sharedRound;
-  float sharedReach = 0;
   std::vector<Cut> cuts;
   std::vector<std::pair<DVec3, float>> pours;
   /// Dug or built, and the lakes have not looked at it yet.
@@ -121,17 +129,43 @@ struct Simulation::World {
   /// Asleep where water moves.
   std::vector<entt::entity> lapped;
 
+  // Of this tick.
+  std::vector<LFPull> pulls;
+  std::vector<Ground::Anchor> anchors;
+  std::vector<DVec3> eyes;
+};
+
+struct Simulation::World {
+  /// One at least.
+  std::vector<std::unique_ptr<Land>> lands;
+  std::optional<Sky> sky;
+  entt::registry registry;
+  Directory directory;
+  /// In the order they are stepped in, that of their ids.
+  std::vector<entt::entity> players, machines, cables;
+  Tick tick = 0;
+  Work work;
+  /// The last tick's, and what has gathered for the next.
+  Changes changes, next;
+  float sharedReach = 0;
+
   std::vector<std::filesystem::path> saves;
   /// Of the last save, which the next one's files are not called.
   uint64_t serial = 0;
 
-  std::vector<LFPull> pulls;
   std::vector<LFMoved> moved;
-  std::vector<Ground::Anchor> anchors;
 
+  explicit World(const WorldSettings& first) { lands.push_back(std::make_unique<Land>(0, first)); }
   ~World();
 
-  Vec3 up(DVec3 at) const { return settings.planetRadius > 0 ? Vec3(normalized(at)) : Vec3{0, 1, 0}; }
+  Land& on(entt::entity e) { return *lands[registry.get<On>(e).on]; }
+  const Land& on(entt::entity e) const { return *lands[registry.get<On>(e).on]; }
+  /// Null when there is none.
+  Land* land(WorldId id) const { return id < lands.size() ? lands[id].get() : nullptr; }
+  void seat();
+  /// Gives those of the worlds that it does not know a moon of it each.
+  void settle(Sky& sky) const;
+
   EntityId id(entt::entity e) const;
   EntityId enrol(entt::entity e, EntityId as = {});
   void line(std::vector<entt::entity>& in, entt::entity e);
@@ -147,19 +181,20 @@ struct Simulation::World {
   }
 
   // Making things. `as`: the id one had in a save.
-  EntityId solid(SolidMesh mesh, EntityId as = {});
-  EntityId box(const SolidBox& box, EntityId as = {});
+  entt::entity create(const Land& in);
+  EntityId solid(Land& in, SolidMesh mesh, EntityId as = {});
+  EntityId box(Land& in, const SolidBox& box, EntityId as = {});
   bool wall(entt::entity e, const SolidBox& box);
   template <class T>
-  EntityId machine(const T& of, DVec3 at, bool on, EntityId as);
-  EntityId loose(const LooseSpec& spec, EntityId as = {}, const LooseState* state = nullptr);
-  EntityId player(DVec3 at, Vec3 heading, EntityId as = {});
-  EntityId spring(const Spring& spring, EntityId as = {});
-  EntityId turbine(const TurbineSpec& spec, bool on, EntityId as = {});
-  EntityId lamp(const LampSpec& spec, bool on, EntityId as = {});
-  EntityId pole(const PoleSpec& spec, EntityId as = {});
-  EntityId transformer(const TransformerSpec& spec, EntityId as = {});
-  EntityId structure(Structure structure, EntityId as = {});
+  EntityId machine(Land& in, const T& of, DVec3 at, bool on, EntityId as);
+  EntityId loose(Land& in, const LooseSpec& spec, EntityId as = {}, const LooseState* state = nullptr);
+  EntityId player(Land& in, DVec3 at, Vec3 heading, EntityId as = {});
+  EntityId spring(Land& in, const Spring& spring, EntityId as = {});
+  EntityId turbine(Land& in, const TurbineSpec& spec, bool on, EntityId as = {});
+  EntityId lamp(Land& in, const LampSpec& spec, bool on, EntityId as = {});
+  EntityId pole(Land& in, const PoleSpec& spec, EntityId as = {});
+  EntityId transformer(Land& in, const TransformerSpec& spec, EntityId as = {});
+  EntityId structure(Land& in, Structure structure, EntityId as = {});
   EntityId cable(EntityId a, EntityId b, float metres, int aSide = 0, int bSide = 0,
                  const std::pair<DVec3, DVec3>* ends = nullptr, EntityId as = {});
   bool remove(EntityId id);
@@ -178,40 +213,40 @@ struct Simulation::World {
   // loose.cpp
   void rouse(entt::entity thing);
   void rest(entt::entity thing);
-  void rouseIn(const Ground::Box& box);
-  std::vector<entt::entity> touching(const Ground::Box& box);
+  void rouseIn(const Land& in, const Ground::Box& box);
+  std::vector<entt::entity> touching(const Land& in, const Ground::Box& box);
   void surround();
   void pull();
-  void settle();
+  void settle(Land& in);
 
   // flow.cpp
-  void takeWater();
-  void giveWater();
-  Pipes pipes() const;
-  std::vector<LFCmsSolid> solids() const;
+  void takeWater(Land& in);
+  void giveWater(Land& in);
+  Pipes pipes(const Land& in) const;
+  std::vector<LFCmsSolid> solids(const Land& in) const;
   void electrify();
   /// Over the middle of a loose thing, no less than its reach under it.
-  std::pair<float, Vec3> sea(const Loose& loose) const;
+  std::pair<float, Vec3> sea(const Land& in, const Loose& loose) const;
   /// Wakes those of `lapped` whose water is not what they fell asleep with,
   /// and leaves the others in it.
-  void rouseLapped(bool flooded);
-  void gatherSleepers(std::span<const Ground::Box> boxes);
+  void rouseLapped(Land& in, bool flooded);
+  void gatherSleepers(Land& in, std::span<const Ground::Box> boxes);
 
   // checkpoint.cpp
   std::string write(const std::filesystem::path& folder);
   std::string read(const std::filesystem::path& folder, std::shared_ptr<Compute> compute);
   /// Starts the water among what is built and who is there already, with what
   /// was saved of it.
-  std::string flood(std::shared_ptr<Compute> compute, const WaterSettings& settings, const Water::Restored* saved,
+  std::string flood(Land& in, std::shared_ptr<Compute> compute, const WaterSettings& settings, const Water::Restored* saved,
                     const std::string& file, const std::string& edits);
 
   // scene.cpp
-  std::string open(const SceneSpec& spec, std::shared_ptr<Compute> compute, std::vector<std::string>& skipped);
+  std::string open(const SceneSpec& spec, std::shared_ptr<Compute> compute, std::vector<std::string>& skipped, std::vector<Pose>* placed);
 
   const Changes& step(std::span<const Request> requests);
 };
 
-LooseState looseState(const LFLoose& s);
+LooseState looseState(const LFLoose& s, WorldId on);
 /// What a body carries of its entity. One more, as 0 is none.
 inline uint64_t tagOf(entt::entity e) { return uint64_t(entt::to_integral(e)) + 1; }
 inline entt::entity untag(uint64_t tag) { return entt::entity(uint32_t(tag - 1)); }

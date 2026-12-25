@@ -25,6 +25,7 @@ constexpr double kInTime = 2.5;
 constexpr size_t kMostGuessed = 240;
 /// So long without a word, ticks, and there is no server any more.
 constexpr uint32_t kSilence = 10 * uint32_t(kTickRate);
+constexpr const char* kNowhere = "The server speaks of a world that is not there.";
 
 void put(float (&to)[3], Vec3 v) { to[0] = v.x, to[1] = v.y, to[2] = v.z; }
 void put(double (&to)[3], DVec3 v) { to[0] = v.x, to[1] = v.y, to[2] = v.z; }
@@ -38,10 +39,12 @@ Quat mix(Quat a, Quat b, float t) {
 }
 LooseState mix(const LooseState& a, const LooseState& b, float t) {
   if (t >= 1) return b;
-  return {{mix(a.pose.at, b.pose.at, t), mix(a.pose.turn, b.pose.turn, t)}, mix(a.velocity, b.velocity, t), mix(a.spin, b.spin, t), a.asleep};
+  if (a.on != b.on) return a;  // there is nothing between two worlds
+  return {{mix(a.pose.at, b.pose.at, t), mix(a.pose.turn, b.pose.turn, t)}, mix(a.velocity, b.velocity, t), mix(a.spin, b.spin, t), a.asleep, a.on};
 }
 PlayerState mix(const PlayerState& a, const PlayerState& b, float t) {
   if (t >= 1) return b;
+  if (a.on != b.on) return a;
   PlayerState s = a;
   s.at = mix(a.at, b.at, t), s.velocity = mix(a.velocity, b.velocity, t), s.pitch = a.pitch + (b.pitch - a.pitch) * t;
   s.up = b.up, s.heading = across(mix(a.heading, b.heading, t), b.up);
@@ -50,6 +53,10 @@ PlayerState mix(const PlayerState& a, const PlayerState& b, float t) {
 }  // namespace
 
 struct Remote::Copy {
+  WorldId id = 0;
+  WorldSettings* settings = nullptr;
+  Vec3 up(DVec3 at) const { return settings->planetRadius > 0 ? Vec3(normalized(at)) : Vec3{0, 1, 0}; }
+
   LFPhysics* physics = lf_physics_create();
   std::unique_ptr<Ground> ground;
   std::unique_ptr<Water> water;
@@ -66,6 +73,20 @@ struct Remote::Copy {
   };
   std::map<EntityId, Loose> loose;
 
+  /// Dug, and to be done as soon as nothing reads the ground.
+  std::vector<Cut> digs;
+  /// The lakes do not know yet of what was dug.
+  bool unfollowed = false;
+  /// The water is to be looked at again on the new ground.
+  bool look = false;
+  /// Of the rivers, not shown yet.
+  std::optional<Bytes> rivers;
+  std::vector<Bytes> levels;
+  /// Of when each tile of the water is that was heard of.
+  std::map<uint64_t, Tick> tiles;
+
+  Copy() = default;
+  Copy(const Copy&) = delete;
   ~Copy() {
     water.reset();
     ground.reset();
@@ -76,6 +97,7 @@ struct Remote::Copy {
 
 struct Remote::Me {
   Walking walk;
+  WorldId on = 0;
   struct Step {
     uint32_t number;
     Input input;
@@ -126,7 +148,7 @@ bool Remote::Track<S>::show(double tick, S& out) {
 
 Remote::Remote(std::unique_ptr<Link> link, std::string name, std::vector<std::filesystem::path> content, std::shared_ptr<Compute> compute,
                Bytes key)
-    : link_(std::move(link)), content_(std::move(content)), compute_(std::move(compute)), copy_(std::make_unique<Copy>()) {
+    : link_(std::move(link)), content_(std::move(content)), compute_(std::move(compute)) {
   static std::atomic<int> count = 0;
   scratch_ = std::filesystem::temp_directory_path() / ("forge-joined-" + std::to_string(getpid()) + "-" + std::to_string(++count) + ".cms");
   link_->sure(written(ToServer(Hello{kVersion, std::move(name), std::move(key)})));
@@ -134,7 +156,7 @@ Remote::Remote(std::unique_ptr<Link> link, std::string name, std::vector<std::fi
 
 Remote::~Remote() {
   if (loading_.valid()) loading_.wait();
-  copy_.reset();
+  copies_.clear();
   std::error_code ignored;
   std::filesystem::remove(scratch_, ignored);
 }
@@ -147,24 +169,37 @@ void Remote::fail(std::string why) {
 
 void Remote::begin(const Welcome& w) {
   if (stage_ != Stage::Greeting) return fail("The server said hello twice.");
-  welcome_ = w;
-  settings_ = {w.gravity, w.planetRadius};
-  sea_ = w.sea;
+  if (w.worlds.empty() || w.worlds.size() > kMostWorlds) return fail("The server has no world, or too many.");
   if (w.sky && !w.sky->problem().empty()) return fail("The sky there makes no sense.");
+  // What it counts in must not come to less than any of it.
+  constexpr uint64_t kMost = uint64_t(1) << 40;
+  for (const Place& p : w.worlds) {
+    if (p.cuts > kMost || p.levels > kMost) return fail("The server's world is too large.");
+    said_ += p.cuts + p.levels;
+  }
+  places_ = w.worlds;
+  for (Place& p : places_) {
+    Copy& copy = *copies_.emplace_back(std::make_unique<Copy>());
+    copy.id = WorldId(copies_.size() - 1), copy.settings = &p.settings;
+  }
   sky_ = w.sky;
+  seat();
   now_ = double(w.tick);
   stage_ = Stage::Loading;
-  if (!w.cuts && !w.levels) load();
+  if (!said_) load();
 }
 
+void Remote::seat() {
+  std::vector<WorldSettings*> all;
+  for (Place& p : places_) all.push_back(&p.settings);
+  forge::seat(sky_, all);
+}
+
+Remote::Copy* Remote::there(WorldId on) const { return stage_ == Stage::Playing && on < copies_.size() ? copies_[on].get() : nullptr; }
+
 void Remote::load() {
-  if (!welcome_.ground) {
-    loading_ = std::async(std::launch::deferred, [] { return std::string(); });
-    return;
-  }
-  loading_ = std::async(std::launch::async, [this, w = welcome_, cuts = std::move(parts_)]() mutable -> std::string {
-    const Bytes levels(cuts.begin() + ptrdiff_t(w.cuts), cuts.end());
-    cuts.resize(w.cuts);
+  const bool any = std::ranges::any_of(places_, &Place::ground);
+  loading_ = std::async(any ? std::launch::async : std::launch::deferred, [this, places = places_, parts = std::move(parts_)]() -> std::string {
     // Whatever path it is called by over there, only its name counts here.
     const auto find = [&](const Content& c) -> std::filesystem::path {
       const auto name = std::filesystem::path(c.name).filename();
@@ -176,20 +211,33 @@ void Remote::load() {
       }
       return {};
     };
-    GroundSpec spec{.recipe = {}, .planet = {}, .extent = w.extent, .depth = w.depth, .seed = w.seed};
-    if (w.recipe && (spec.recipe = find(*w.recipe)).empty()) return "The world is made of " + w.recipe->name + ", which is not here.";
-    if (w.planet && (spec.planet = find(*w.planet)).empty()) return "The world is made of " + w.planet->name + ", which is not here.";
-    if (!cuts.empty()) {
-      std::ofstream out(scratch_, std::ios::binary);
-      out.write(reinterpret_cast<const char*>(cuts.data()), std::streamsize(cuts.size()));
-      if (!out.flush()) return "What was dug there could not be written to " + scratch_.string();
+    std::span<const uint8_t> left = parts;
+    const auto cut = [&left](uint64_t n) {
+      const auto first = left.first(size_t(n));
+      left = left.subspan(size_t(n));
+      return first;
+    };
+    for (size_t i = 0; i < places.size(); ++i) {
+      const Place& w = places[i];
+      const auto cuts = cut(w.cuts), levels = cut(w.levels);
+      if (!w.ground) continue;
+      GroundSpec spec{.recipe = {}, .planet = {}, .extent = w.extent, .depth = w.depth, .seed = w.seed};
+      if (w.recipe && (spec.recipe = find(*w.recipe)).empty()) return "The world is made of " + w.recipe->name + ", which is not here.";
+      if (w.planet && (spec.planet = find(*w.planet)).empty()) return "The world is made of " + w.planet->name + ", which is not here.";
+      if (!cuts.empty()) {
+        std::ofstream out(scratch_, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(cuts.data()), std::streamsize(cuts.size()));
+        if (!out.flush()) return "What was dug there could not be written to " + scratch_.string();
+      }
+      std::string error;
+      Copy& copy = *copies_[i];
+      copy.ground = Ground::make(spec, cuts.empty() ? std::string() : scratch_.string(), copy.physics, error);
+      WaterSettings water;
+      water.spacing = w.spacing.value_or(1), water.sea = w.sea, water.late = lateWater, water.giveUpSeconds = 30;
+      if (copy.ground && w.spacing) copy.water = Water::copy(*copy.ground, compute_, water, levels, error);
+      if (!error.empty()) return error;
     }
-    std::string error;
-    copy_->ground = Ground::make(spec, cuts.empty() ? std::string() : scratch_.string(), copy_->physics, error);
-    WaterSettings water;
-    water.spacing = w.spacing.value_or(1), water.sea = w.sea, water.late = lateWater, water.giveUpSeconds = 30;
-    if (copy_->ground && w.spacing) copy_->water = Water::copy(*copy_->ground, compute_, water, levels, error);
-    return error;
+    return {};
   });
 }
 
@@ -201,8 +249,6 @@ void Remote::loaded() {
   link_->sure(written(ToServer(Ready{})));
 }
 
-Vec3 Remote::up(DVec3 at) const { return settings_.planetRadius > 0 ? Vec3(normalized(at)) : Vec3{0, 1, 0}; }
-
 // MARK: What is there
 
 /// Makes solid what one can walk into.
@@ -210,25 +256,27 @@ void Remote::embody(EntityId id) {
   if (stage_ != Stage::Playing) return;
   const auto found = things_.find(id);
   if (found == things_.end()) return;
+  Copy& copy = in(found->second.on);
+  const Thing& thing = found->second.thing;
   const auto fix = [&](LFPhysicsMesh* mesh, const Pose& pose) {
     if (!mesh) return;
     double at[3];
     float turn[4];
     put(at, pose.at), put(turn, pose.turn);
-    copy_->solids[id] = {mesh, lf_physics_add(copy_->physics, mesh, at, turn)};
+    copy.solids[id] = {mesh, lf_physics_add(copy.physics, mesh, at, turn)};
   };
-  if (const auto* mesh = std::get_if<MeshSpec>(&found->second)) {
+  if (const auto* mesh = std::get_if<MeshSpec>(&thing)) {
     const bool good = !mesh->vertices.empty() && std::ranges::all_of(mesh->indices, [&](uint32_t i) { return i < mesh->vertices.size(); });
     if (good) fix(lf_physics_mesh_create(&mesh->vertices[0].x, sizeof(Vec3), uint32_t(mesh->vertices.size()), mesh->indices.data(),
                                          uint32_t(mesh->indices.size())), mesh->pose);
-  } else if (const auto* built = std::get_if<BlocksSpec>(&found->second)) {
-    copy_->wallsChanged = true;
+  } else if (const auto* built = std::get_if<BlocksSpec>(&thing)) {
+    copy.wallsChanged = true;
     fix(meshOf(built->blocks), built->pose);
-  } else if (const auto* t = std::get_if<TurbineSpec>(&found->second)) {
-    copy_->wallsChanged = true;
+  } else if (const auto* t = std::get_if<TurbineSpec>(&thing)) {
+    copy.wallsChanged = true;
     const BlocksSpec::Block wall{{0, t->size.y / 2 - 1, 0}, t->size * 0.5f, true};
     fix(meshOf({&wall, 1}), t->pose);
-  } else if (std::holds_alternative<LooseSpec>(found->second)) {
+  } else if (std::holds_alternative<LooseSpec>(thing)) {
     if (const auto now = heard(id)) place(id, *now);
   }
 }
@@ -237,9 +285,15 @@ void Remote::embody(EntityId id) {
 void Remote::place(EntityId id, const LooseState& state) {
   const auto found = things_.find(id);
   if (stage_ != Stage::Playing || found == things_.end()) return;
-  const auto* spec = std::get_if<LooseSpec>(&found->second);
+  const auto* spec = std::get_if<LooseSpec>(&found->second.thing);
   if (!spec || spec->hull.empty()) return;
-  auto& l = copy_->loose[id];
+  Copy& copy = in(state.on);
+  for (auto& other : copies_)
+    if (const auto it = other->loose.find(id); other.get() != &copy && it != other->loose.end()) {
+      if (it->second.body) lf_physics_remove(other->physics, it->second.body);
+      other->loose.erase(it);
+    }
+  auto& l = copy.loose[id];
   l.at = state.pose.at;
   // What is carried is in nobody's way.
   const bool held = std::ranges::any_of(players_, [&](const auto& p) { return !p.second.heard.empty() && p.second.heard.back().state.holding == id; });
@@ -247,26 +301,28 @@ void Remote::place(EntityId id, const LooseState& state) {
   float turn[4], v[3];
   put(at, state.pose.at), put(turn, state.pose.turn);
   if (held) {
-    if (l.body) lf_physics_remove(copy_->physics, std::exchange(l.body, 0));
+    if (l.body) lf_physics_remove(copy.physics, std::exchange(l.body, 0));
     return;
   }
   if (!l.body) {
     const uint32_t count = uint32_t(spec->hull.size());
-    l.body = lf_loose_add(copy_->physics, &spec->hull[0].x, &count, 1, spec->density, spec->friction, at, turn, 1);
+    l.body = lf_loose_add(copy.physics, &spec->hull[0].x, &count, 1, spec->density, spec->friction, at, turn, 1);
     LFLoose made;
-    if (l.body && lf_loose_get(copy_->physics, l.body, &made)) l.reach = made.reach;
-    if (l.body) lf_loose_set_tag(copy_->physics, l.body, uint64_t(id.index) << 32 | id.generation);
+    if (l.body && lf_loose_get(copy.physics, l.body, &made)) l.reach = made.reach;
+    if (l.body) lf_loose_set_tag(copy.physics, l.body, uint64_t(id.index) << 32 | id.generation);
   } else {
-    lf_loose_place(copy_->physics, l.body, at, turn);
+    lf_loose_place(copy.physics, l.body, at, turn);
   }
   if (!l.body) return;
-  put(v, state.velocity), lf_loose_set_velocity(copy_->physics, l.body, v);
-  put(v, state.spin), lf_loose_set_spin(copy_->physics, l.body, v);
+  put(v, state.velocity), lf_loose_set_velocity(copy.physics, l.body, v);
+  put(v, state.spin), lf_loose_set_spin(copy.physics, l.body, v);
 }
 
 void Remote::add(const Added& added) {
   for (const auto& one : added.things) {
-    if (!things_.emplace(one.id, one.thing).second) continue;
+    if (one.on >= copies_.size() || (one.loose && one.loose->on >= copies_.size()) || (one.player && one.player->on >= copies_.size()))
+      return fail(kNowhere);
+    if (!things_.emplace(one.id, Known{one.thing, one.on}).second) continue;
     next_.added.push_back(one.id);
     if (one.loose) {
       loose_[one.id].hear(added.tick, *one.loose);
@@ -281,15 +337,17 @@ void Remote::add(const Added& added) {
 void Remote::take(EntityId id) {
   if (!things_.erase(id)) return;
   moving_.erase(id), loose_.erase(id), players_.erase(id), machines_.erase(id);
-  if (const auto it = copy_->solids.find(id); it != copy_->solids.end()) {
-    lf_physics_remove(copy_->physics, it->second.body);
-    lf_physics_mesh_destroy(it->second.mesh);
-    copy_->solids.erase(it);
-    copy_->wallsChanged = true;
-  }
-  if (const auto it = copy_->loose.find(id); it != copy_->loose.end()) {
-    if (it->second.body) lf_physics_remove(copy_->physics, it->second.body);
-    copy_->loose.erase(it);
+  for (auto& copy : copies_) {
+    if (const auto it = copy->solids.find(id); it != copy->solids.end()) {
+      lf_physics_remove(copy->physics, it->second.body);
+      lf_physics_mesh_destroy(it->second.mesh);
+      copy->solids.erase(it);
+      copy->wallsChanged = true;
+    }
+    if (const auto it = copy->loose.find(id); it != copy->loose.end()) {
+      if (it->second.body) lf_physics_remove(copy->physics, it->second.body);
+      copy->loose.erase(it);
+    }
   }
   if (id == you_) return fail("You were taken out of the world.");
   std::erase(next_.added, id);
@@ -308,9 +366,8 @@ void Remote::sure(const Bytes& bytes) {
   if (const auto* m = std::get_if<Part>(&*message)) {
     if (loading_.valid() || stage_ != Stage::Loading) return fail("The server sent more than it said.");
     parts_.insert(parts_.end(), m->bytes.begin(), m->bytes.end());
-    const uint64_t said = welcome_.cuts + welcome_.levels;
-    if (said < welcome_.cuts || parts_.size() > said) return fail("The server sent more than it said.");
-    if (parts_.size() == said) load();
+    if (parts_.size() > said_) return fail("The server sent more than it said.");
+    if (parts_.size() == said_) load();
   } else if (const auto* m = std::get_if<Added>(&*message)) {
     add(*m);
   } else if (std::get_if<Whole>(&*message)) {
@@ -318,14 +375,20 @@ void Remote::sure(const Bytes& bytes) {
   } else if (const auto* m = std::get_if<Removed>(&*message)) {
     for (const EntityId id : m->ids) take(id);
   } else if (const auto* m = std::get_if<Cuts>(&*message)) {
-    digs_.insert(digs_.end(), m->cuts.begin(), m->cuts.end());
+    for (const Cut& c : m->cuts) {
+      if (c.on >= copies_.size()) return fail(kNowhere);
+      in(c.on).digs.push_back(c);
+    }
   } else if (auto* change = std::get_if<Levels>(&*message)) {
-    levels_.push_back(std::move(change->change));
+    if (change->on >= copies_.size()) return fail(kNowhere);
+    in(change->on).levels.push_back(std::move(change->change));
   } else if (auto* heavens = std::get_if<Heavens>(&*message)) {
     if (heavens->sky && !heavens->sky->problem().empty()) return fail("The sky there makes no sense.");
     sky_ = std::move(heavens->sky), next_.sky = true;
+    seat();
   } else if (auto* rivers = std::get_if<Rivers>(&*message)) {
-    rivers_ = std::move(rivers->changes);
+    if (rivers->on >= copies_.size()) return fail(kNowhere);
+    in(rivers->on).rivers = std::move(rivers->changes);
   } else if (const auto* m = std::get_if<You>(&*message)) {
     you_ = m->player;
     me_ = std::make_unique<Me>();
@@ -355,7 +418,7 @@ void Remote::fresh(const Bytes& bytes) {
       LooseState s;
       io(r, s);
       const auto it = loose_.find(id);
-      if (!r.good || it == loose_.end()) continue;
+      if (!r.good || s.on >= copies_.size() || it == loose_.end()) continue;
       const double before = it->second.heard.empty() ? 0 : it->second.heard.back().tick;
       it->second.hear(head.tick, s);
       if (double(head.tick) > before) {
@@ -366,7 +429,7 @@ void Remote::fresh(const Bytes& bytes) {
       PlayerState s;
       io(r, s);
       const auto it = players_.find(id);
-      if (!r.good || it == players_.end()) continue;
+      if (!r.good || s.on >= copies_.size() || it == players_.end()) continue;
       const EntityId held = it->second.heard.empty() ? EntityId{} : it->second.heard.back().state.holding;
       it->second.hear(head.tick, s, id == you_);
       // Taken up it is no longer in the way, and put down it is again.
@@ -381,17 +444,19 @@ void Remote::fresh(const Bytes& bytes) {
       it->second = {head.tick, s};
       next_.machines.push_back({id, s});
     } else if (kind == Kind::Water) {
+      WorldId on = 0;
       Bytes water;
-      io(r, water);
-      if (!r.good || !copy_->water) continue;
+      io(r, on), io(r, water);
+      Copy* copy = there(on);
+      if (!r.good || !copy || !copy->water) continue;
       const uint64_t name = uint64_t(id.index) << 32 | id.generation;
-      Tick& of = tiles_[name];
-      if (of < head.tick && copy_->water->put(name, water)) of = head.tick;
+      Tick& of = copy->tiles[name];
+      if (of < head.tick && copy->water->put(name, water)) of = head.tick;
     } else {
       return;
     }
   }
-  if (head.gait && head.tick > corrected_ && me_) correct(head);
+  if (head.gait && head.gait->on < copies_.size() && head.tick > corrected_ && me_) correct(head);
 }
 
 // MARK: Oneself
@@ -402,7 +467,9 @@ void Remote::walk(const Input& input) {
   me.keys = input.keys;
   me.steps.push_back({++me.number, input, jump});
   if (me.steps.size() > kMostGuessed) me.steps.pop_front();
-  if (corrected_) stepWalker(copy_->physics, me.walk, up(me.walk.at()), input, jump, settings_.gravity, me.wet, true);
+  if (!corrected_) return;
+  const Copy& copy = in(me.on);
+  stepWalker(copy.physics, me.walk, copy.up(me.walk.at()), input, jump, copy.settings->gravity, me.wet, true);
 }
 
 /// Goes back to where the world has one, and from there through everything it
@@ -411,24 +478,30 @@ void Remote::correct(const Fresh& head) {
   Me& me = *me_;
   const Gait& g = *head.gait;
   const DVec3 guessed = me.walk.at();
-  const bool first = corrected_ == 0;
+  // What was guessed in another world was guessed of something else.
+  const bool first = corrected_ == 0 || me.on != g.on;
+  me.on = g.on;
+  Copy& copy = in(g.on);
   corrected_ = head.tick;
   LFWalker& b = me.walk.body;
   put(b.position, g.at), put(b.velocity, g.velocity), put(b.carried, g.carried);
   b.spring = g.spring, b.climb = g.climb, b.on_ground = g.onGround, b.swimming = g.swimming;
   b.standing = 0;
-  if (const auto it = copy_->loose.find(g.standing); g.standing && it != copy_->loose.end()) b.standing = it->second.body;
+  if (const auto it = copy.loose.find(g.standing); g.standing && it != copy.loose.end()) b.standing = it->second.body;
   me.wet = g.wet ? std::optional(Wet{g.over, g.flow}) : std::nullopt;
   std::erase_if(me.steps, [&](const Me::Step& s) { return int32_t(s.number - head.input) <= 0; });
-  if (copy_->ground) {
-    const Ground::Anchor here{g.at + DVec3(up(g.at) * 0.9f), 3, 8};
-    copy_->ground->surround({&here, 1}, ticks_);
+  if (copy.ground) {
+    const Ground::Anchor here{g.at + DVec3(copy.up(g.at) * 0.9f), 3, 8};
+    copy.ground->surround({&here, 1}, ticks_);
   }
-  for (const Me::Step& s : me.steps) stepWalker(copy_->physics, me.walk, up(me.walk.at()), s.input, s.jump, settings_.gravity, me.wet, true);
+  for (const Me::Step& s : me.steps) stepWalker(copy.physics, me.walk, copy.up(me.walk.at()), s.input, s.jump, copy.settings->gravity, me.wet, true);
 
   waiting_ += 0.1 * (double(head.waiting) - waiting_);
   report_.waiting = head.waiting;
-  if (first) return;
+  if (first) {
+    me.offset = {};
+    return;
+  }
   const Vec3 off(guessed - me.walk.at());
   report_.off = length(off), report_.worst = std::max(report_.worst, double(length(off)));
   report_.corrections += length(off) > 0.01f;
@@ -456,7 +529,7 @@ const Changes& Remote::step(const Input& input) {
     if (!packet) break;
     fresh(*packet);
   }
-  flow();
+  for (size_t i = 0; i < copies_.size() && stage_ == Stage::Playing; ++i) flow(*copies_[i]);
   if (stage_ != Stage::Over && (link_->closed() || ++quiet_ > kSilence)) fail("The server is gone.");
   if (stage_ == Stage::Over) {
     changes_.clear();
@@ -466,9 +539,9 @@ const Changes& Remote::step(const Input& input) {
 
   now_ += 1;
   if (me_) {
-    if (copy_->ground) {
-      const Ground::Anchor here{me_->walk.at() + DVec3(up(me_->walk.at()) * 0.9f), 2 + length(me_->walk.velocity()) * 0.05, 8};
-      if (corrected_) copy_->ground->surround({&here, 1}, ticks_);
+    if (Copy& copy = in(me_->on); copy.ground) {
+      const Ground::Anchor here{me_->walk.at() + DVec3(copy.up(me_->walk.at()) * 0.9f), 2 + length(me_->walk.velocity()) * 0.05, 8};
+      if (corrected_) copy.ground->surround({&here, 1}, ticks_);
     }
     // As the other side gets it, or the guess would be of something else.
     Writer w;
@@ -492,30 +565,30 @@ const Changes& Remote::step(const Input& input) {
 }
 
 /// Digs while nothing reads the ground, and then has the water drawn again.
-void Remote::flow() {
-  if (stage_ != Stage::Playing || !copy_->ground) return;
-  if (copy_->water && rivers_) {
-    if (!copy_->water->showRivers(*std::exchange(rivers_, {}))) return fail("What the server said of the rivers makes no sense.");
+void Remote::flow(Copy& in) {
+  if (!in.ground) return;
+  if (in.water && in.rivers) {
+    if (!in.water->showRivers(*std::exchange(in.rivers, {}))) return fail("What the server said of the rivers makes no sense.");
   }
-  if (copy_->water) {
+  if (in.water) {
     std::string failure;
-    const Water::Turn turn = copy_->water->collect(failure);
+    const Water::Turn turn = in.water->collect(failure);
     if (turn == Water::Turn::Late) return;
-    if (turn == Water::Turn::Failed) copy_->water.reset();  // the rest goes on
+    if (turn == Water::Turn::Failed) in.water.reset();  // the rest goes on
   }
   // As in the world itself: not dug again before the lakes know of the last.
-  if (copy_->water && unfollowed_) {
-    if (!copy_->water->follow()) return;
-    unfollowed_ = false;
+  if (in.water && in.unfollowed) {
+    if (!in.water->follow()) return;
+    in.unfollowed = false;
   }
-  for (const Cut& c : digs_) {
-    copy_->ground->cut(c.at, c.radius, c.add);
+  for (const Cut& c : in.digs) {
+    in.ground->cut(c.at, c.radius, c.add);
     next_.cuts.push_back(c);
   }
-  const bool dug = !std::exchange(digs_, {}).empty();
-  if (!copy_->water) return;
-  const bool walls = std::exchange(copy_->wallsChanged, false);
-  unfollowed_ |= dug || walls, look_ |= dug || walls;
+  const bool dug = !std::exchange(in.digs, {}).empty();
+  if (!in.water) return;
+  const bool walls = std::exchange(in.wallsChanged, false);
+  in.unfollowed |= dug || walls, in.look |= dug || walls;
   if (walls) {
     std::vector<LFCmsSolid> solids;
     const auto add = [&](const Pose& pose, const BlocksSpec::Block& b) {
@@ -525,7 +598,9 @@ void Remote::flow() {
       put(s.centre, at), put(s.half, b.half);
       for (int i = 0; i < 3; ++i) put(s.axes[i], axes[i]);
     };
-    for (const auto& [id, thing] : things_) {
+    for (const auto& [id, known] : things_) {
+      if (known.on != in.id) continue;
+      const Thing& thing = known.thing;
       if (const auto* built = std::get_if<BlocksSpec>(&thing)) {
         for (const auto& b : built->blocks)
           if (b.stopsWater) add(built->pose, b);
@@ -533,15 +608,15 @@ void Remote::flow() {
         add(t->pose, {{0, t->size.y / 2 - 1, 0}, t->size * 0.5f, true});
       }
     }
-    copy_->water->setSolids(solids);
+    in.water->setSolids(solids);
   }
-  if (unfollowed_) {
-    if (!copy_->water->follow()) return;
-    unfollowed_ = false;
+  if (in.unfollowed) {
+    if (!in.water->follow()) return;
+    in.unfollowed = false;
   }
-  for (Bytes& change : std::exchange(levels_, {})) copy_->water->tellLevels(std::move(change));
-  if (std::string failure; !copy_->water->refresh(failure)) return fail(failure);
-  if ((ticks_ % kWaterEvery == 0 && copy_->water->stale()) || std::exchange(look_, false)) copy_->water->launch(true);
+  for (Bytes& change : std::exchange(in.levels, {})) in.water->tellLevels(std::move(change));
+  if (std::string failure; !in.water->refresh(failure)) return fail(failure);
+  if ((ticks_ % kWaterEvery == 0 && in.water->stale()) || std::exchange(in.look, false)) in.water->launch(true);
 }
 
 void Remote::show() {
@@ -556,7 +631,7 @@ void Remote::show() {
     const Walking& w = me_->walk;
     me_->offset = me_->offset * std::exp(-10 * kTickSeconds);
     if (!track.heard.empty()) s = track.heard.back().state;  // what they hold is not guessed
-    s.at = w.at() + DVec3(me_->offset), s.velocity = w.velocity(), s.up = w.up, s.heading = w.heading, s.pitch = w.pitch;
+    s.on = me_->on, s.at = w.at() + DVec3(me_->offset), s.velocity = w.velocity(), s.up = w.up, s.heading = w.heading, s.pitch = w.pitch;
     s.onGround = w.body.on_ground != 0, s.swimming = w.body.swimming != 0;
     if (s != track.shown) next_.players.push_back({id, track.shown = s});
     if (s.holding != me_->holding) {
@@ -572,13 +647,13 @@ void Remote::show() {
     auto& track = loose_.at(id);
     LooseState s;
     const bool changed = track.show(then, s);
-    if (me_ && me_->holding == id && copy_->loose.contains(id)) {
+    if (me_ && me_->holding == id && in(me_->on).loose.contains(id)) {
       // In one's own hands it goes where they go, now.
       s = track.shown;
       Walking seen = me_->walk;
       put(seen.body.position, seen.at() + DVec3(me_->offset));
-      s.pose = {hands(seen, copy_->loose.at(id).reach), normalized(seen.bearing() * me_->turn)};
-      s.velocity = seen.velocity(), s.asleep = false;
+      s.pose = {hands(seen, in(me_->on).loose.at(id).reach), normalized(seen.bearing() * me_->turn)};
+      s.velocity = seen.velocity(), s.asleep = false, s.on = me_->on;
       if (s != track.shown) next_.loose.push_back({id, track.shown = s});
       return false;
     }
@@ -611,7 +686,13 @@ std::vector<EntityId> Remote::machines() const {
 }
 std::optional<Thing> Remote::thing(EntityId id) const {
   const auto it = things_.find(id);
-  return it == things_.end() ? std::nullopt : std::optional(it->second);
+  return it == things_.end() ? std::nullopt : std::optional(it->second.thing);
+}
+WorldId Remote::on(EntityId id) const {
+  if (const auto it = loose_.find(id); it != loose_.end()) return loose(id).value_or(LooseState{}).on;
+  if (const auto it = players_.find(id); it != players_.end()) return player(id).value_or(PlayerState{}).on;
+  const auto it = things_.find(id);
+  return it == things_.end() ? WorldId(0) : it->second.on;
 }
 std::optional<LooseState> Remote::loose(EntityId id) const {
   const auto it = loose_.find(id);
@@ -626,42 +707,53 @@ std::optional<MachineState> Remote::machine(EntityId id) const {
   const auto it = machines_.find(id);
   return it == machines_.end() ? std::nullopt : std::optional(it->second.second);
 }
-std::optional<GroundSpec> Remote::groundSpec() const {
-  return stage_ == Stage::Playing && copy_->ground ? std::optional(copy_->ground->spec()) : std::nullopt;
+std::optional<GroundSpec> Remote::groundSpec(WorldId on) const {
+  const Copy* copy = there(on);
+  return copy && copy->ground ? std::optional(copy->ground->spec()) : std::nullopt;
 }
-std::shared_ptr<const LFCmsPlanet> Remote::planet() const {
-  return stage_ == Stage::Playing && copy_->ground ? copy_->ground->sharedPlanet() : nullptr;
+std::shared_ptr<const LFCmsPlanet> Remote::planet(WorldId on) const {
+  const Copy* copy = there(on);
+  return copy && copy->ground ? copy->ground->sharedPlanet() : nullptr;
 }
-bool Remote::writeCuts(const std::filesystem::path& file, std::string& error) const {
+bool Remote::writeCuts(const std::filesystem::path& file, std::string& error, WorldId on) const {
   error.clear();
-  if (stage_ != Stage::Playing || !copy_->ground || !lf_cms_has_edits(copy_->ground->volume())) return false;
+  const Copy* copy = there(on);
+  if (!copy || !copy->ground || !lf_cms_has_edits(copy->ground->volume())) return false;
   char why[256]{};
-  if (lf_cms_save(copy_->ground->volume(), file.c_str(), why, sizeof why) == 0) return true;
+  if (lf_cms_save(copy->ground->volume(), file.c_str(), why, sizeof why) == 0) return true;
   error = why;
   return false;
 }
-WaterLook Remote::waterLook() { return stage_ == Stage::Playing && copy_->water ? copy_->water->look() : WaterLook{}; }
-void Remote::lookFrom(DVec3 eye) {
-  if (stage_ == Stage::Playing && copy_->water) copy_->water->lookFrom(eye);
+WaterLook Remote::waterLook(WorldId on) {
+  Copy* copy = there(on);
+  return copy && copy->water ? copy->water->look() : WaterLook{};
+}
+void Remote::lookFrom(DVec3 eye, WorldId on) {
+  if (Copy* copy = there(on); copy && copy->water) copy->water->lookFrom(eye);
 }
 /// As late as everything else that is seen.
 double Remote::skyTime(double between) const { return sky_ ? sky_->at(now_ - kBehind - 1 + between) : 0; }
 
-WaterReport Remote::water() const { return stage_ == Stage::Playing && copy_->water ? copy_->water->report() : WaterReport{}; }
+WaterReport Remote::water(WorldId on) const {
+  const Copy* copy = there(on);
+  return copy && copy->water ? copy->water->report() : WaterReport{};
+}
 
-Shown::Hit Remote::cast(DVec3 origin, Vec3 ray) const {
+Shown::Hit Remote::cast(DVec3 origin, Vec3 ray, WorldId on) const {
+  const Copy* copy = there(on);
+  if (!copy) return {1, {}};
   double from[3];
   float along[3];
   put(from, origin), put(along, ray);
-  if (stage_ != Stage::Playing) return {1, {}};
   uint64_t body = 0;
-  const float far = lf_physics_ray_loose(copy_->physics, from, along, &body);
-  const uint64_t tag = body ? lf_loose_tag(copy_->physics, body) : 0;
+  const float far = lf_physics_ray_loose(copy->physics, from, along, &body);
+  const uint64_t tag = body ? lf_loose_tag(copy->physics, body) : 0;
   return {far, tag ? EntityId{uint32_t(tag >> 32), uint32_t(tag)} : EntityId{}};
 }
 
-std::optional<DVec3> Remote::groundAlong(DVec3 origin, Vec3 direction) const {
-  return stage_ == Stage::Playing && copy_->ground ? copy_->ground->along(origin, direction) : std::nullopt;
+std::optional<DVec3> Remote::groundAlong(DVec3 origin, Vec3 direction, WorldId on) const {
+  const Copy* copy = there(on);
+  return copy && copy->ground ? copy->ground->along(origin, direction) : std::nullopt;
 }
 
 }  // namespace forge::net

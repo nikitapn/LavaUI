@@ -34,7 +34,7 @@ uint32_t WaterView::upload(const LFCmsVertex* vertices, uint32_t count, const ui
 }
 
 void WaterView::advance(Shown& world, DVec3 eye, double now) {
-  const WaterLook look = world.waterLook();
+  const WaterLook look = world.waterLook(on_);
   any_ = look.flood != nullptr;
   if (!any_) return;
   if (const auto flood = std::move(*look.flood)) showFlood(*flood);
@@ -117,15 +117,15 @@ void WaterView::showRivers(const WaterLook& look, DVec3 eye) {
 std::optional<LFOcean> WaterView::draw(const Shown& world, DVec3 eye, double now) const {
   if (!any_) return std::nullopt;
   LFOcean o{};
-  const double radius = world.settings().planetRadius;
-  const auto sea = radius > 0 ? world.sea() : std::nullopt;
+  const double radius = world.settings(on_).planetRadius;
+  const auto sea = radius > 0 ? world.sea(on_) : std::nullopt;
   const Vec3 centre(eye * -1.0);
   o.center[0] = centre.x, o.center[1] = centre.y, o.center[2] = centre.z;
   o.radius = float(radius + sea.value_or(0));
   o.no_sea = !sea, o.flat = !(radius > 0);
   o.color[0] = 0.02f, o.color[1] = 0.085f, o.color[2] = 0.11f;
   o.clarity = 1, o.scale = 1, o.sea_level = float(sea.value_or(0));
-  o.gravity = world.settings().gravity;
+  o.gravity = world.settings(on_).gravity;
   o.to_local[0] = o.to_local[4] = o.to_local[8] = 1;
   o.flood = flood_;
   if (grid_ >= 0) {
