@@ -17,4 +17,11 @@ struct Surface {
   friend bool operator==(const Surface&, const Surface&) = default;
 };
 
+/// A ship nobody has painted.
+inline Surface shipPaint() {
+  Surface s;
+  s.color = {0.86f, 0.87f, 0.88f}, s.metallic = 0.2f, s.roughness = 0.35f;
+  return s;
+}
+
 }  // namespace forge

@@ -1060,8 +1060,19 @@ class Arranging(unittest.TestCase):
                 engine("arrange", thing=engine("things", kind="ship")["things"][0]["id"], action="duplicate")
                 self.assertGreater(light(), before * 0.9)
 
+                # Painted, and so it is in the scene.
+                ship = engine("arrange")
+                engine("arrange", at=[ship["target"][0], ship["target"][1], ship["target"][2] - 25])
+                engine("set_orbit_camera", look_from=[ship["target"][0], 6, ship["target"][2] - 12], target=[ship["target"][0], 1, ship["target"][2] - 25])
+                red = lambda: count(engine.picture(), lambda rgb: rgb[0] > 60 and rgb[0] > 2 * max(rgb[1], rgb[2]))
+                usual = red()
+                engine("arrange", color=[1, 0, 0])
+                painted = red()
+                self.assertGreater(painted, usual + 2000)
                 engine("save_scene", path=str(scene))
                 engine("load_scene", path=str(scene))
+                engine("set_orbit_camera", look_from=[ship["target"][0], 6, ship["target"][2] - 12], target=[ship["target"][0], 1, ship["target"][2] - 25])
+                self.assertGreater(red(), painted * 0.8)
                 names = {n["name"] for n in json.loads(scene.read_text())["nodes"]}
                 self.assertEqual(names, {"Ground", "Cube", "Cube 2", "Ship", "Ship 2", "Sphere"})
             finally:

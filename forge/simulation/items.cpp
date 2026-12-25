@@ -87,7 +87,8 @@ constexpr std::optional<Guise::Form> formOf(Item::Is is) {
     case Item::Is::Ball: return Guise::Form::Ball;
     case Item::Is::Sheet: return Guise::Form::Sheet;
     case Item::Is::Model: return Guise::Form::Model;
-    case Item::Is::Ship:
+    /// For its paint: its shape is always the same.
+    case Item::Is::Ship: return Guise::Form::Box;
     case Item::Is::Light:
     case Item::Is::Camera:
     case Item::Is::Wax:
@@ -112,7 +113,10 @@ std::optional<Item> Simulation::World::item(EntityId id) const {
     return out.is = Item::Is::Wax, out.pose = wax->pose, out.sides = wax->sides, out.surface = wax->surface, out.wax = wax->wax, out;
   const Loose* loose = registry.try_get<Loose>(e);
   if (loose) out.pose = loose->state.pose, out.density = loose->spec.density;
-  if (loose && loose->isShip) return out.is = Item::Is::Ship, out;
+  if (loose && loose->isShip) {
+    const auto paint = guises.find(id);
+    return out.is = Item::Is::Ship, out.surface = paint == guises.end() ? shipPaint() : paint->second.surface, out;
+  }
   if (const auto guise = guises.find(id); guise != guises.end()) {
     out.is = isOf(guise->second.form), out.sides = guise->second.sides, out.surface = guise->second.surface;
     out.model = guise->second.model, out.mesh = guise->second.mesh;
@@ -195,7 +199,7 @@ EntityId Simulation::World::arrange(const Item& item, EntityId instead) {
     const entt::entity e = directory.find(instead);
     Item same = *old;
     same.pose = as.pose, same.name = as.name, same.under = as.under, same.script = as.script;
-    if (as.is == Item::Is::Ship) same.sides = as.sides, same.surface = as.surface;
+    if (as.is == Item::Is::Ship) same.sides = as.sides;
     if (as.is != Item::Is::Light) same.light = as.light;
     if (as.is != Item::Is::Camera) same.lens = as.lens;
     if (as.is != Item::Is::Wax) same.wax = as.wax;

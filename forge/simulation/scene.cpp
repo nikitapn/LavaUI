@@ -308,7 +308,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       left("ships that are not loose, or of another size");
       continue;
     }
-    if (item.is == Item::Is::Ship) item.sides = {1, 1, 1};
+    if (item.is == Item::Is::Ship) item.sides = {1, 1, 1}, item.surface = shipPaint();
     if (n.color.size() == 4) item.surface.color = {n.color[0], n.color[1], n.color[2]}, item.surface.opacity = n.color[3];
     item.surface.emissive = n.emissive, item.surface.metallic = n.metallic, item.surface.roughness = n.roughness, item.surface.checker = n.checker;
     if (n.glass) item.surface.bends = n.glass->ior, item.surface.thickness = n.glass->thickness;

@@ -139,7 +139,7 @@ void wear(Json& n, const Item& is) {
     to["width"] = int64_t(l.width), to["height"] = int64_t(l.height), to["transparent"] = l.clear;
     return;
   }
-  if (is.is == Item::Is::Ship || is.is == Item::Is::Group) return;
+  if (is.is == Item::Is::Group) return;
   if (is.is == Item::Is::Wax) {
     const Wax& w = is.wax;
     const Wax::Drive& d = w.drive;

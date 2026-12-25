@@ -200,7 +200,7 @@ class View {
   void drop(WaxLook& wax);
   void wax(DVec3 eye, WorldId on, double now, bool aside, std::vector<LFVolume>& volumes, std::vector<LFLight>& lights);
   void person(const PersonLook& who, float between, DVec3 eye, std::vector<LFInstance>& into) const;
-  void ship(const Pose& pose, const ShipState& state, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const;
+  void ship(const Pose& pose, const ShipState& state, const Surface& paint, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const;
   std::optional<Look> look(WorldId on, DVec3 eye, double time) const;
   std::vector<Far> others(const Shot& shot, double time) const;
   void picture(uint32_t index, const Far& far, double time, double now, float pixel, Look& into);

@@ -452,7 +452,6 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   void SetMaterial(int32_t node, idl::flat::ForgeMaterial_Direct m) override {
     auto is = engine.arranger().item(node);
     if (!is) return unable("Colouring a world");
-    if (is->is == Item::Is::Ship) return unable("Painting a ship");
     Surface& s = is->surface;
     s.color = {m.r(), m.g(), m.b()}, s.opacity = std::clamp(m.a(), 0.0f, 1.0f), s.emissive = std::clamp(m.emissive(), 0.0f, 1.0f);
     s.metallic = std::clamp(m.metallic(), 0.0f, 1.0f), s.roughness = std::clamp(m.roughness(), 0.04f, 1.0f);

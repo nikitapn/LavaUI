@@ -309,7 +309,7 @@ int Arranger::add(Item::Is what, int on) {
     case Item::Is::Ball: s.color = {0.85f, 0.55f, 0.35f}; break;
     case Item::Is::Sheet: s.color = {0.65f, 0.68f, 0.72f}, is.sides = {4, 1, 4}; break;
     case Item::Is::Crate: s.color = {0.64f, 0.47f, 0.3f}, s.roughness = 0.8f, is.sides = {0.6f, 0.6f, 0.6f}, is.density = 250; break;
-    case Item::Is::Ship: is.density = 250; break;
+    case Item::Is::Ship: s = shipPaint(), is.density = 250; break;
     case Item::Is::Light:
     case Item::Is::Camera:
     case Item::Is::Group: break;

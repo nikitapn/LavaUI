@@ -469,7 +469,7 @@ void View::meet(EntityId id) {
     }
   } else if (std::get_if<ShipSpec>(&*thing)) {
     const LooseState now = world_->loose(id).value_or(LooseState{});
-    loose_[id] = {{}, {}, now, now, 0, true, {}, 0};
+    loose_[id] = {{}, {}, now, now, 0, true, world_->guise(id), 0};
   } else if (const auto* light = std::get_if<LightSpec>(&*thing)) {
     shining_[id] = {*light, on};
   } else if (const auto* lava = std::get_if<WaxSpec>(&*thing)) {
@@ -768,7 +768,7 @@ void View::person(const PersonLook& who, float t, DVec3 eye, std::vector<LFInsta
 }
 
 /// Its hull, what is on it, its flames, and the lamp in its cabin.
-void View::ship(const Pose& pose, const ShipState& state, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const {
+void View::ship(const Pose& pose, const ShipState& state, const Surface& paint, double now, DVec3 eye, std::vector<LFInstance>& into, std::vector<LFLight>& lights) const {
   const auto add = [&](ShipPiece piece, const Pose& at, Vec3 scale, Vec3 color) -> LFInstance& {
     LFInstance& i = into.emplace_back();
     std::ranges::copy(placed(at, scale, eye), i.model);
@@ -777,8 +777,8 @@ void View::ship(const Pose& pose, const ShipState& state, double now, DVec3 eye,
     return i;
   };
   constexpr Vec3 kOne{1, 1, 1};
-  LFInstance& hull = add(ShipPiece::Paint, pose, kOne, {0.86f, 0.87f, 0.88f});
-  hull.metallic = 0.2f, hull.roughness = 0.35f;
+  LFInstance& hull = add(ShipPiece::Paint, pose, kOne, paint.color);
+  hull.metallic = paint.metallic, hull.roughness = std::max(paint.roughness, 0.04f), hull.emissive = paint.emissive;
   LFInstance& dark = add(ShipPiece::Dark, pose, kOne, {0.16f, 0.17f, 0.19f});
   dark.metallic = 0.35f, dark.roughness = 0.6f;
   LFInstance& glow = add(ShipPiece::Glow, pose, kOne, {1, 0.86f, 0.62f});
@@ -1019,7 +1019,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     if (l.now.on != on) continue;
     const Pose p = poseOf(id, shot.between);
     if (l.ship) {
-      ship(p, world_->ship(id).value_or(ShipState{}), now, eye, instances, lights);
+      ship(p, world_->ship(id).value_or(ShipState{}), l.guise ? l.guise->surface : shipPaint(), now, eye, instances, lights);
       continue;
     }
     if (l.guise) {
