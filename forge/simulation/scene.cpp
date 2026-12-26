@@ -3,9 +3,9 @@
 // said, never passed over.
 #include <algorithm>
 #include <fstream>
-#include <glaze/glaze.hpp>
 #include <sstream>
 
+#include "math_json.hpp"
 #include "world.hpp"
 
 namespace forge {

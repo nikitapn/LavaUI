@@ -5,8 +5,9 @@
 namespace forge {
 namespace {
 
-static_assert(sizeof(Vec3) == 3 * sizeof(float));
-static_assert(sizeof(DVec3) == 3 * sizeof(double));
+static_assert(sizeof(Vec3) == 4 * sizeof(float) && alignof(Vec3) == alignof(hlslpp::float3));
+static_assert(sizeof(DVec3) == 4 * sizeof(double) && alignof(DVec3) == alignof(hlslpp::double3));
+static_assert(sizeof(PackedVec3) == 3 * sizeof(float) && alignof(PackedVec3) == alignof(float));
 static_assert(sizeof(Quat) == 4 * sizeof(float));
 static_assert(std::is_aggregate_v<Vec3> && std::is_aggregate_v<DVec3> && std::is_aggregate_v<Quat>);
 
@@ -22,6 +23,24 @@ consteval bool vectorConstants() {
 static_assert(vectorConstants<float>() && vectorConstants<double>());
 static_assert(Ray{{1e10, 0, 0}, {-1, 0, 0}}.at(0.25).x == 1e10 - 0.25);
 static_assert(normalized(Quat{0, 0, 0, 0}) == Quat{});
+static_assert(Vec3(packed({2, -3, 4, 99})) == Vec3{2, -3, 4});
+
+template <class T>
+void checkSpareLane() {
+  using V = Vec<T>;
+  const V a{3, 4, 0, 17}, b{0, 0, 2, -9};
+  EXPECT_EQ(a, (V{3, 4, 0}));
+  EXPECT_EQ(length(a), 5);
+  EXPECT_EQ(dot(a, b), 0);
+  EXPECT_EQ(cross(a, b), (V{8, -6, 0}));
+  EXPECT_EQ(((a + b) * 2 - b) / 2, (V{3, 4, 1}));
+}
+
+TEST(Math, SpareLaneDoesNotAffectXYZ) {
+  checkSpareLane<float>();
+  checkSpareLane<double>();
+  EXPECT_EQ(Quat{}.turn({1, 2, 3, 4}), (Vec3{1, 2, 3}));
+}
 
 TEST(Math, ConstantAndSimdRotationsAgree) {
   constexpr Vec3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};

@@ -6,9 +6,9 @@
 
 #include <algorithm>
 #include <fstream>
-#include <glaze/glaze.hpp>
 #include <sstream>
 
+#include "math_json.hpp"
 #include "world.hpp"
 
 namespace forge {
@@ -41,7 +41,7 @@ struct Saved {
     std::vector<uint32_t> rivers;
   };
   struct LooseThing {
-    std::vector<Vec3> hull;
+    std::vector<PackedVec3> hull;
     float density = 0, friction = 0;
     LooseState state;
     float sea = 0;
@@ -347,7 +347,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   for (const auto [e, id, box] : registry.view<Id, SolidBox>(entt::exclude<Turbine, Gate>).each()) out.boxes.push_back({id.id, at(e), box});
   for (const auto [e, id, built] : registry.view<Id, Structure>(entt::exclude<Pieces>).each()) out.structures.push_back({id.id, at(e), built});
   for (const auto [e, id, l] : registry.view<Id, Loose>().each()) {
-    Saved::LooseThing is{l.isShip ? std::vector<Vec3>{} : l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow};
+    Saved::LooseThing is{l.isShip ? std::vector<PackedVec3>{} : l.spec.hull, l.spec.density, l.spec.friction, l.state, std::max(l.sea, -l.reach), l.flow};
     const Ship* ship = registry.try_get<Ship>(e);
     if (!ship) {
       out.loose.push_back({id.id, at(e), std::move(is)});

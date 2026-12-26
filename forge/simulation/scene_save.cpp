@@ -4,13 +4,13 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <glaze/glaze.hpp>
 #include <fstream>
 #include <functional>
 #include <random>
 #include <set>
 #include <sstream>
 
+#include "math_json.hpp"
 #include "world.hpp"
 
 namespace forge {

@@ -622,7 +622,7 @@ std::string replaceFile(const std::filesystem::path& path, const std::string& te
 bool flushedFolder(const std::filesystem::path& folder);
 
 /// The sides of a box round its own middle; nothing for another shape.
-std::optional<Vec3> sidesOf(const std::vector<Vec3>& hull);
+std::optional<Vec3> sidesOf(const std::vector<PackedVec3>& hull);
 
 LooseState looseState(const LFLoose& s, WorldId on);
 /// What a body carries of its entity. One more, as 0 is none.

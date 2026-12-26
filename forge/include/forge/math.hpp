@@ -2,6 +2,7 @@
 // Metres, seconds, radians. Places are doubles, as a planet's surface is ten
 // kilometres from the origin; everything near its own middle is float.
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -38,19 +39,42 @@ consteval T sqrtLengthSquared(T n) {
     x = next;
   }
 }
+
+template <class T>
+using Simd3 = std::conditional_t<std::is_same_v<T, float>, hlslpp::float3, hlslpp::double3>;
+
+// Without AVX, hlsl++ holds a double3 in two consecutive registers.
+template <class Simd>
+struct RegisterPair {
+  decltype(Simd::vec0) lo, hi;
+};
 }  // namespace detail
 
-// Meshes pass packed xyz triples to physics and checkpoints reflect the named
-// fields. Keep hlsl++'s spare SIMD lane out of both representations.
 template <class T>
-struct Vec {
-  T x{}, y{}, z{};
-
+struct alignas(detail::Simd3<T>) Vec {
   static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
-  using Simd = std::conditional_t<std::is_same_v<T, float>, hlslpp::float3, hlslpp::double3>;
+  // A real fourth lane makes the entire register safe to read. Its value
+  // after arithmetic is unspecified and never part of the vector's identity.
+  T x{}, y{}, z{}, spare{};
+
+  using Simd = detail::Simd3<T>;
   using Scalar = std::conditional_t<std::is_same_v<T, float>, hlslpp::float1, hlslpp::double1>;
-  Simd simd() const { return {x, y, z}; }
-  static Vec fromSimd(const Simd& v) { return {T(v.x), T(v.y), T(v.z)}; }
+  // Only the registers are trivially copyable, not the hlsl++ wrappers.
+  Simd simd() const {
+    if constexpr (requires { Simd::vec; }) {
+      return Simd(std::bit_cast<decltype(Simd::vec)>(*this));
+    } else {
+      const auto pair = std::bit_cast<detail::RegisterPair<Simd>>(*this);
+      return Simd(pair.lo, pair.hi);
+    }
+  }
+  static Vec fromSimd(const Simd& v) {
+    if constexpr (requires { Simd::vec; }) {
+      return std::bit_cast<Vec>(v.vec);
+    } else {
+      return std::bit_cast<Vec>(detail::RegisterPair<Simd>{v.vec0, v.vec1});
+    }
+  }
 
   friend constexpr Vec operator+(Vec a, Vec b) {
     if consteval { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -66,7 +90,7 @@ struct Vec {
   }
   friend constexpr Vec operator*(Vec a, T s) {
     if consteval { return {a.x * s, a.y * s, a.z * s}; }
-    return fromSimd(a.simd() * s);
+    return fromSimd(a.simd() * Scalar(s));
   }
   friend constexpr Vec operator*(T s, Vec a) { return a * s; }
   friend constexpr Vec operator/(Vec a, T s) {
@@ -76,13 +100,22 @@ struct Vec {
   }
   constexpr Vec& operator+=(Vec b) { return *this = *this + b; }
   constexpr Vec& operator-=(Vec b) { return *this = *this - b; }
-  friend constexpr bool operator==(Vec, Vec) = default;
+  friend constexpr bool operator==(Vec a, Vec b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
   template <class U>
   explicit constexpr operator Vec<U>() const { return {U(x), U(y), U(z)}; }
 };
 using Vec3 = Vec<float>;
 using DVec3 = Vec<double>;
+
+// Mesh buffers, convex hulls and CMS stamps share a tightly packed xyz stride.
+struct PackedVec3 {
+  float x{}, y{}, z{};
+  constexpr operator Vec3() const { return {x, y, z}; }
+  friend constexpr bool operator==(PackedVec3, PackedVec3) = default;
+};
+static_assert(sizeof(PackedVec3) == 3 * sizeof(float));
+constexpr PackedVec3 packed(Vec3 v) { return {v.x, v.y, v.z}; }
 
 template <class T>
 constexpr T dot(Vec<T> a, Vec<T> b) {

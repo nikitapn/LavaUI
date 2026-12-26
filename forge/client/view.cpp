@@ -429,7 +429,8 @@ uint32_t View::shapeOf(const MeshSpec& from) {
   for (size_t i = 0; i + 2 < from.indices.size(); i += 3) {
     const uint32_t a = from.indices[i], b = from.indices[i + 1], c = from.indices[i + 2];
     if (std::max({a, b, c}) >= from.vertices.size()) return 0;
-    const Vec3 n = cross(from.vertices[b] - from.vertices[a], from.vertices[c] - from.vertices[a]);
+    const Vec3 origin = from.vertices[a];
+    const Vec3 n = cross(from.vertices[b] - origin, from.vertices[c] - origin);
     for (const uint32_t k : {a, b, c}) facing[k] = facing[k] + n;
   }
   std::vector<LFVertex> vertices;

@@ -119,7 +119,7 @@ struct WaterSettings {
 struct LooseSpec {
   Pose pose;
   /// The corners of a convex shape, in its own space.
-  std::vector<Vec3> hull;
+  std::vector<PackedVec3> hull;
   float density = 250;  ///< kg/m3
   float friction = 0.6f;
   bool awake = true;
@@ -184,7 +184,7 @@ struct CableSpec {
 
 /// What stays where it is: triangles, or boxes along the axes of one frame.
 struct MeshSpec {
-  std::vector<Vec3> vertices;
+  std::vector<PackedVec3> vertices;
   std::vector<uint32_t> indices;
   Pose pose;
 };
@@ -573,7 +573,7 @@ class Simulation : public Shown {
 
   /// Something that stays where it is: triangles, counter-clockwise from
   /// their front.
-  EntityId addSolid(std::span<const Vec3> vertices, std::span<const uint32_t> indices, const Pose& at = {}, WorldId on = 0);
+  EntityId addSolid(std::span<const PackedVec3> vertices, std::span<const uint32_t> indices, const Pose& at = {}, WorldId on = 0);
   /// A box round its own middle, `half` to each side. It holds water.
   EntityId addSolidBox(DVec3 half, const Pose& at, WorldId on = 0);
   /// Nothing when the shape has no room in it.

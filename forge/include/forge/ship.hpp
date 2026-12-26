@@ -26,11 +26,11 @@ constexpr std::array<Vec3, 4> kLifters{{{-2.25f, -0.62f, -0.2f}, {2.25f, -0.62f,
 constexpr float kFriction = 1.6f;
 
 /// What it is to touch: convex, eight points each.
-using Hull = std::array<Vec3, 8>;
+using Hull = std::array<PackedVec3, 8>;
 std::span<const Hull> hulls();
 /// Between two upright rectangles, by two corners of each.
 constexpr Hull corners(Vec3 a, Vec3 b, Vec3 c, Vec3 d) {
-  return {a, {b.x, a.y, a.z}, b, {a.x, b.y, a.z}, c, {d.x, c.y, c.z}, d, {c.x, d.y, c.z}};
+  return {packed(a), {b.x, a.y, a.z}, packed(b), {a.x, b.y, a.z}, packed(c), {d.x, c.y, c.z}, packed(d), {c.x, d.y, c.z}};
 }
 constexpr Hull box(Vec3 lo, Vec3 hi) { return corners(lo, {hi.x, hi.y, lo.z}, {lo.x, lo.y, hi.z}, hi); }
 constexpr Hull kNose = corners({-1.65f, -1.2f, -3.4f}, {1.65f, -0.1f, -3.4f}, {-0.75f, -1.0f, -4.9f}, {0.75f, -0.55f, -4.9f});

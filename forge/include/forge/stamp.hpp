@@ -16,7 +16,7 @@ class Stamp {
  public:
   /// `resolution`: samples along its longest side. Takes seconds for a fine
   /// one, on any thread. Null with a reason.
-  static std::shared_ptr<const Stamp> make(std::span<const Vec3> vertices, std::span<const uint32_t> triangles, int resolution, std::string& error);
+  static std::shared_ptr<const Stamp> make(std::span<const PackedVec3> vertices, std::span<const uint32_t> triangles, int resolution, std::string& error);
   ~Stamp();
   Stamp(const Stamp&) = delete;
   Stamp& operator=(const Stamp&) = delete;

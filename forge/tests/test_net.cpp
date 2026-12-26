@@ -577,11 +577,14 @@ TEST_F(Net, WhatIsNotKnownYetIsNotLost) {
   Client& c = come({.delay = 0.03, .jitter = 0.01, .lost = 0, .sureRate = 20 << 10}, 2);
   ASSERT_TRUE(all());
   // Something large holds up the sure way for two seconds.
-  std::vector<Vec3> corners;
+  std::vector<PackedVec3> corners;
   std::vector<uint32_t> indices;
   for (uint32_t i = 0; i < 2000; ++i) {
     const float x = float(i % 50), z = 60 + float(i / 50);
-    for (const Vec3 v : {Vec3{x, 0, z}, Vec3{x, 0, z + 1}, Vec3{x + 1, 0, z}}) indices.push_back(uint32_t(corners.size())), corners.push_back(v);
+    for (const PackedVec3 v : {PackedVec3{x, 0, z}, PackedVec3{x, 0, z + 1}, PackedVec3{x + 1, 0, z}}) {
+      indices.push_back(uint32_t(corners.size()));
+      corners.push_back(v);
+    }
   }
   ASSERT_TRUE(sim.addSolid(corners, indices));
   const EntityId thing = crate({0, 0.6, 5});
@@ -1256,6 +1259,16 @@ TEST_F(Net, AnotherWorldIsNotTakenForIt) {
   Remote r(wire.end(1), "x", {std::filesystem::temp_directory_path()});
   for (int i = 0; i < 300 && r.stage() != Remote::Stage::Over; ++i) tick(), r.step({}), std::this_thread::sleep_for(std::chrono::milliseconds(1));
   EXPECT_EQ(r.failure(), "The world is made of Flat.procedural, which is not here.");
+}
+
+TEST(WireFormat, VectorsHaveThreeCoordinates) {
+  const Vec3 v{1, -2, 3, 42};
+  const auto bytes = written(v);
+  EXPECT_EQ(bytes.size(), 3 * sizeof(float));
+  EXPECT_EQ(bytes, written(packed(v)));
+  EXPECT_EQ(net::read<PackedVec3>(bytes), packed(v));
+  EXPECT_EQ(written(DVec3{1, -2, 3, 42}).size(), 3 * sizeof(double));
+  EXPECT_FALSE(net::read<PackedVec3>(written(Vec3{1e8f, 0, 0})));
 }
 
 /// Whatever is sent, nobody falls over, and the others play on.

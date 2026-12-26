@@ -122,8 +122,9 @@ void needs(A& a, bool good) {
   if constexpr (A::kReads) a.good &= good;
 }
 constexpr double kFarthest = 1e9, kLongest = 1e6;
-template <class A>
-void io(A& a, Vec3& v) {
+template <class A, class V>
+  requires(std::is_same_v<V, Vec3> || std::is_same_v<V, PackedVec3>)
+void io(A& a, V& v) {
   io(a, v.x), io(a, v.y), io(a, v.z);
   needs(a, std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)}) <= kLongest);
 }

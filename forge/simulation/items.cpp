@@ -9,10 +9,10 @@
 
 namespace forge {
 
-std::optional<Vec3> sidesOf(const std::vector<Vec3>& hull) {
+std::optional<Vec3> sidesOf(const std::vector<PackedVec3>& hull) {
   if (hull.size() != 8) return std::nullopt;
   const Vec3 half{std::abs(hull[0].x), std::abs(hull[0].y), std::abs(hull[0].z)};
-  for (const Vec3& p : hull)
+  for (const PackedVec3& p : hull)
     if (length(Vec3{std::abs(p.x), std::abs(p.y), std::abs(p.z)} - half) > 1e-5f) return std::nullopt;
   return half * 2;
 }
@@ -21,8 +21,8 @@ namespace {
 constexpr Surface kWood{.color = {0.64f, 0.47f, 0.3f}, .roughness = 0.8f}, kConcrete{.color = {0.6f, 0.6f, 0.58f}, .roughness = 0.75f};
 
 /// Round enough to roll.
-std::vector<Vec3> ballHull(Vec3 sides) {
-  std::vector<Vec3> out;
+std::vector<PackedVec3> ballHull(Vec3 sides) {
+  std::vector<PackedVec3> out;
   constexpr int kPoints = 60;
   for (int i = 0; i < kPoints; ++i) {
     const float y = 1 - 2 * (float(i) + 0.5f) / kPoints, r = std::sqrt(1 - y * y), t = float(i) * 2.3999632f;
@@ -59,14 +59,14 @@ SolidMesh modelMesh(const Pose& pose, Vec3 sides, const Glb::Mesh& from) {
   return out;
 }
 /// Of something loose: what sticks out farthest each way, and nothing hollow.
-std::vector<Vec3> modelHull(Vec3 sides, const Glb::Mesh& from) {
-  std::vector<Vec3> out;
+std::vector<PackedVec3> modelHull(Vec3 sides, const Glb::Mesh& from) {
+  std::vector<PackedVec3> out;
   for (const Vec3 way : ballHull({2, 2, 2})) {
     Vec3 best{};
     float far = -std::numeric_limits<float>::max();
     for (const Vec3 v : from.at)
       if (const Vec3 p{v.x * sides.x, v.y * sides.y, v.z * sides.z}; dot(p, way) > far) far = dot(p, way), best = p;
-    if (std::ranges::none_of(out, [&](Vec3 p) { return length(p - best) < 1e-4f; })) out.push_back(best);
+    if (std::ranges::none_of(out, [&](Vec3 p) { return length(p - best) < 1e-4f; })) out.push_back(packed(best));
   }
   return out;
 }

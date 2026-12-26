@@ -190,15 +190,18 @@ struct Reader {
 };
 
 /// For a file that brought none: of the faces round each corner, by size.
-std::vector<Vec3> smooth(const Glb::Mesh& m) {
+std::vector<PackedVec3> smooth(const Glb::Mesh& m) {
   std::vector<Vec3> sum(m.at.size());
   for (size_t i = 0; i + 2 < m.indices.size(); i += 3) {
     const uint32_t a = m.indices[i], b = m.indices[i + 1], c = m.indices[i + 2];
-    const Vec3 n = cross(m.at[b] - m.at[a], m.at[c] - m.at[a]);
+    const Vec3 origin = m.at[a];
+    const Vec3 n = cross(m.at[b] - origin, m.at[c] - origin);
     for (const uint32_t k : {a, b, c}) sum[k] = sum[k] + n;
   }
-  for (Vec3& n : sum) n = length(n) > 0 ? normalized(n) : Vec3{0, 1, 0};
-  return sum;
+  std::vector<PackedVec3> normals;
+  normals.reserve(sum.size());
+  for (Vec3 n : sum) normals.push_back(packed(length(n) > 0 ? normalized(n) : Vec3{0, 1, 0}));
+  return normals;
 }
 
 Glb::Node placed(const gltf::Node& n, size_t number) {

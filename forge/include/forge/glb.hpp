@@ -17,7 +17,7 @@ struct Glb {
   /// numbered as nodes first use them, the topmost first: scenes know them so.
   struct Mesh {
     std::string name;
-    std::vector<Vec3> at, facing;
+    std::vector<PackedVec3> at, facing;
     std::vector<std::array<float, 2>> uv;
     std::vector<uint32_t> indices;
     Vec3 lo{}, hi{};

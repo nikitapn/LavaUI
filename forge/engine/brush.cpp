@@ -108,11 +108,11 @@ void Brush::load(const std::filesystem::path& model, int resolution, Loaded then
     Baked out;
     std::vector<ModelNode> nodes;
     if (!readModel(model, nodes, out.error)) return out;
-    std::vector<Vec3> vertices;
+    std::vector<PackedVec3> vertices;
     std::vector<uint32_t> triangles;
     for (const ModelNode& n : nodes) {
       for (const uint32_t i : n.mesh.indices) triangles.push_back(uint32_t(vertices.size()) + i);
-      for (const LFVertex& v : n.mesh.vertices) vertices.push_back(n.at + Vec3{v.position[0], v.position[1], v.position[2]});
+      for (const LFVertex& v : n.mesh.vertices) vertices.push_back(packed(n.at + Vec3{v.position[0], v.position[1], v.position[2]}));
     }
     out.stamp = Stamp::make(vertices, triangles, resolution, out.error);
     if (!out.stamp) out.error = model.filename().string() + ": " + out.error;

@@ -331,7 +331,7 @@ TEST_P(Flat, IsSculpted) {
   };
   const Quat turned = normalized(Quat{0, std::sin(std::numbers::pi_v<float> / 8), 0, std::cos(std::numbers::pi_v<float> / 8)});
   // A roof, half as high as it is long, on its middle.
-  const std::vector<Vec3> roof{{-2, 0, -1}, {2, 0, -1}, {2, 0, 1}, {-2, 0, 1}, {-2, 2, 0}, {2, 2, 0}};
+  const std::vector<PackedVec3> roof{{-2, 0, -1}, {2, 0, -1}, {2, 0, 1}, {-2, 0, 1}, {-2, 2, 0}, {2, 2, 0}};
   const std::vector<uint32_t> sides{0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1, 2, 5, 4, 2, 4, 3, 0, 3, 4, 1, 5, 2};
   const auto stamp = Stamp::make(roof, sides, 64, error);
   ASSERT_TRUE(stamp) << error;
@@ -416,6 +416,7 @@ TEST_P(Dam, ASaveThatNamesTwoThingsAlikeIsRefused) {
   ASSERT_EQ(answerOf(*sim), "");
   const auto manifest = folder.path / "world.json";
   const std::string good = slurp(manifest);
+  EXPECT_EQ(good.find("\"spare\""), std::string::npos);
   const auto refused = [&](const std::string& text) {
     spit(manifest, text);
     error.clear();

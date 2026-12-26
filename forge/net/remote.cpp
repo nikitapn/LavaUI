@@ -285,7 +285,7 @@ void Remote::embody(EntityId id) {
   };
   if (const auto* mesh = std::get_if<MeshSpec>(&thing)) {
     const bool good = !mesh->vertices.empty() && std::ranges::all_of(mesh->indices, [&](uint32_t i) { return i < mesh->vertices.size(); });
-    if (good) fix(lf_physics_mesh_create(&mesh->vertices[0].x, sizeof(Vec3), uint32_t(mesh->vertices.size()), mesh->indices.data(),
+    if (good) fix(lf_physics_mesh_create(&mesh->vertices[0].x, sizeof(PackedVec3), uint32_t(mesh->vertices.size()), mesh->indices.data(),
                                          uint32_t(mesh->indices.size())), mesh->pose);
   } else if (const auto* built = std::get_if<BlocksSpec>(&thing)) {
     copy.wallsChanged = true;

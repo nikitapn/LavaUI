@@ -180,14 +180,14 @@ std::optional<Ground::Box> Ground::cut(const Cut& c) {
   return box;
 }
 
-std::shared_ptr<const Stamp> Stamp::make(std::span<const Vec3> vertices, std::span<const uint32_t> triangles, int resolution, std::string& error) {
+std::shared_ptr<const Stamp> Stamp::make(std::span<const PackedVec3> vertices, std::span<const uint32_t> triangles, int resolution, std::string& error) {
   if (vertices.empty() || triangles.empty()) {
     error = "the model has no triangles";
     return nullptr;
   }
   std::shared_ptr<Stamp> out(new Stamp());
   out->lo = out->hi = vertices[0];
-  for (const Vec3& v : vertices)
+  for (const PackedVec3& v : vertices)
     out->lo = {std::min(out->lo.x, v.x), std::min(out->lo.y, v.y), std::min(out->lo.z, v.z)}, out->hi = {std::max(out->hi.x, v.x), std::max(out->hi.y, v.y), std::max(out->hi.z, v.z)};
   if (!(out->half() > 0) || !std::isfinite(out->half())) {
     error = "the model has no size";
@@ -221,17 +221,17 @@ std::optional<DVec3> Ground::along(DVec3 origin, Vec3 direction) const {
 
 /// Boxes as triangles, seen from outside.
 LFPhysicsMesh* meshOf(std::span<const BlocksSpec::Block> blocks) {
-  std::vector<Vec3> v;
+  std::vector<PackedVec3> v;
   std::vector<uint32_t> indices;
   static constexpr uint32_t sides[] = {0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4,
                                        2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6};
   for (const auto& b : blocks) {
     for (const uint32_t k : sides) indices.push_back(uint32_t(v.size()) + k);
     for (int i = 0; i < 8; ++i)
-      v.push_back(b.middle + Vec3{i & 1 ? b.half.x : -b.half.x, i & 2 ? b.half.y : -b.half.y, i & 4 ? b.half.z : -b.half.z});
+      v.push_back(packed(b.middle + Vec3{i & 1 ? b.half.x : -b.half.x, i & 2 ? b.half.y : -b.half.y, i & 4 ? b.half.z : -b.half.z}));
   }
   return v.empty() ? nullptr
-                   : lf_physics_mesh_create(&v[0].x, sizeof(Vec3), uint32_t(v.size()), indices.data(), uint32_t(indices.size()));
+                   : lf_physics_mesh_create(&v[0].x, sizeof(PackedVec3), uint32_t(v.size()), indices.data(), uint32_t(indices.size()));
 }
 
 }  // namespace forge

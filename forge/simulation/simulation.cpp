@@ -85,9 +85,8 @@ entt::entity Simulation::World::create(const Land& in) {
 }
 
 EntityId Simulation::World::solid(Land& in, SolidMesh mesh, EntityId as) {
-  static_assert(sizeof(Vec3) == 3 * sizeof(float));
   if (mesh.vertices.empty() || mesh.indices.empty()) return {};
-  LFPhysicsMesh* made = lf_physics_mesh_create(&mesh.vertices.data()->x, sizeof(Vec3), uint32_t(mesh.vertices.size()),
+  LFPhysicsMesh* made = lf_physics_mesh_create(&mesh.vertices.data()->x, sizeof(PackedVec3), uint32_t(mesh.vertices.size()),
                                                mesh.indices.data(), uint32_t(mesh.indices.size()));
   if (!made) return {};
   double at[3];
@@ -166,7 +165,7 @@ EntityId Simulation::World::loose(Land& in, const LooseSpec& spec, EntityId as, 
   if (in.ground && !awake) {
     // What it sleeps on comes first, or it would find itself in the air.
     float reach = 0;
-    for (const Vec3& p : spec.hull) reach = std::max(reach, length(p));
+    for (const Vec3 p : spec.hull) reach = std::max(reach, length(p));
     const Ground::Anchor under{pose.at, reach + 0.1, 0};
     in.ground->surround({&under, 1}, tick);
   }
@@ -396,7 +395,7 @@ bool Simulation::startWater(std::shared_ptr<Compute> compute, const WaterSetting
 #define IN_LAND(...)                                                 \
   Land* const in = world_->land(on);                                 \
   return in ? world_->__VA_ARGS__ : EntityId{}
-EntityId Simulation::addSolid(std::span<const Vec3> vertices, std::span<const uint32_t> indices, const Pose& pose, WorldId on) {
+EntityId Simulation::addSolid(std::span<const PackedVec3> vertices, std::span<const uint32_t> indices, const Pose& pose, WorldId on) {
   IN_LAND(solid(*in, {{vertices.begin(), vertices.end()}, {indices.begin(), indices.end()}, pose}));
 }
 EntityId Simulation::addSolidBox(DVec3 half, const Pose& at, WorldId on) { IN_LAND(box(*in, {half, at})); }

@@ -67,13 +67,13 @@ struct Shape {
 void paint(Shape& m) {
   for (const float s : {-1.0f, 1.0f}) {
     // The walls lean in to the roof outside, and are upright inside.
-    m.solid({Vec3{1.5f * s, -1.2f, -3.4f}, {1.72f * s, -1.05f, -3.4f}, {1.72f * s, 1, -3.4f}, {1.5f * s, 1.3f, -3.4f},
+    m.solid({PackedVec3{1.5f * s, -1.2f, -3.4f}, {1.72f * s, -1.05f, -3.4f}, {1.72f * s, 1, -3.4f}, {1.5f * s, 1.3f, -3.4f},
              {1.5f * s, -1.2f, 3}, {1.72f * s, -1.05f, 3}, {1.72f * s, 1, 3}, {1.5f * s, 1.3f, 3}});
-    m.solid({Vec3{1.5f * s, 1.3f, -3.4f}, {1.5f * s, 1.31f, -3.4f}, {1.35f * s, 1.52f, -3.4f}, {1.35f * s, 1.3f, -3.4f},
+    m.solid({PackedVec3{1.5f * s, 1.3f, -3.4f}, {1.5f * s, 1.31f, -3.4f}, {1.35f * s, 1.52f, -3.4f}, {1.35f * s, 1.3f, -3.4f},
              {1.5f * s, 1.3f, 3}, {1.5f * s, 1.31f, 3}, {1.35f * s, 1.52f, 3}, {1.35f * s, 1.3f, 3}});
     // An arm to each engine, and the fin on it.
     m.box({std::min(1.7f * s, 2 * s), -0.35f, 0.2f}, {std::max(1.7f * s, 2 * s), 0, 2.2f});
-    m.solid({Vec3{2.2f * s, 0.25f, 1.6f}, {2.3f * s, 0.25f, 1.6f}, {2.62f * s, 1.35f, 2.75f}, {2.54f * s, 1.35f, 2.75f},
+    m.solid({PackedVec3{2.2f * s, 0.25f, 1.6f}, {2.3f * s, 0.25f, 1.6f}, {2.62f * s, 1.35f, 2.75f}, {2.54f * s, 1.35f, 2.75f},
              {2.2f * s, 0.25f, 3}, {2.3f * s, 0.25f, 3}, {2.62f * s, 1.35f, 3.25f}, {2.54f * s, 1.35f, 3.25f}});
     const float x = 2.25f * s, y = -0.16f;
     m.tube({x, y, -1.35f}, 0.24f, {x, y, -0.7f}, 0.47f);
@@ -83,7 +83,7 @@ void paint(Shape& m) {
   m.box({-1.35f, 1.3f, -3.4f}, {1.35f, 1.52f, 3});
   m.solid(ship::kNose);
   // Over the window, and what holds it.
-  m.solid({Vec3{-1.5f, 1.12f, -3.4f}, {1.5f, 1.12f, -3.4f}, {1.35f, 1.52f, -3.4f}, {-1.35f, 1.52f, -3.4f},
+  m.solid({PackedVec3{-1.5f, 1.12f, -3.4f}, {1.5f, 1.12f, -3.4f}, {1.35f, 1.52f, -3.4f}, {-1.35f, 1.52f, -3.4f},
            {-1.45f, 1.12f, -3.75f}, {1.45f, 1.12f, -3.75f}, {1.25f, 1.36f, -3.75f}, {-1.25f, 1.36f, -3.75f}});
   m.box({-1.5f, ship::kFloor, -3.4f}, {1.5f, -0.1f, -3.25f});
 }
@@ -98,7 +98,7 @@ void dark(Shape& m) {
   }
   // The helm: a stand, its desk leaning to the pilot, a yoke.
   m.box({-0.35f, kFloor, -2.66f}, {0.35f, -0.2f, -2.45f});
-  m.solid({Vec3{-0.55f, -0.2f, -2.72f}, {0.55f, -0.2f, -2.72f}, {0.55f, 0.02f, -2.72f}, {-0.55f, 0.02f, -2.72f},
+  m.solid({PackedVec3{-0.55f, -0.2f, -2.72f}, {0.55f, -0.2f, -2.72f}, {0.55f, 0.02f, -2.72f}, {-0.55f, 0.02f, -2.72f},
            {-0.55f, -0.24f, -2.36f}, {0.55f, -0.24f, -2.36f}, {0.55f, -0.14f, -2.36f}, {-0.55f, -0.14f, -2.36f}});
   m.tube({0, -0.08f, -2.5f}, 0.03f, {0, 0.1f, -2.3f}, 0.03f);
   m.tube({-0.22f, 0.1f, -2.3f}, 0.025f, {0.22f, 0.1f, -2.3f}, 0.025f);
@@ -117,7 +117,7 @@ void dark(Shape& m) {
 
 void glow(Shape& m) {
   m.box({-0.12f, 1.27f, -2.2f}, {0.12f, 1.3f, 2.4f});
-  m.solid({Vec3{-0.45f, -0.005f, -2.69f}, {0.45f, -0.005f, -2.69f}, {0.45f, 0.025f, -2.69f}, {-0.45f, 0.025f, -2.69f},
+  m.solid({PackedVec3{-0.45f, -0.005f, -2.69f}, {0.45f, -0.005f, -2.69f}, {0.45f, 0.025f, -2.69f}, {-0.45f, 0.025f, -2.69f},
            {-0.45f, -0.115f, -2.45f}, {0.45f, -0.115f, -2.45f}, {0.45f, -0.10f, -2.45f}, {-0.45f, -0.10f, -2.45f}});
   for (const float s : {-1.0f, 1.0f}) m.box({0.6f * s - 0.09f, -0.86f, -4.93f}, {0.6f * s + 0.09f, -0.74f, -4.88f});
 }
