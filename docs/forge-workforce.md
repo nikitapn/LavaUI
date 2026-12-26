@@ -27,7 +27,8 @@ electrical engineering.
     (`100%`).
   - The player can still hand-weld small emergency fixes (e.g. repairing a blown
     cable or closing a BOP), while heavy builds (turbines, pylons, rigs,
-    concrete walls) are meant for the crew.
+    concrete walls) are meant for the crew. Routinely hand-welding blueprints
+    yourself ("taking the crew's hours") hurts your standing with the workers.
 
 ---
 
@@ -85,6 +86,7 @@ observable physical world state:
 | **Flooded pit / Oil spill** | `−` fast | Standing in water or oil-soiled terrain (`Well::soiled`) |
 | **Safety incident** | `−` sharp | Nearby cable arc fault, cable meltdown, or oil gusher |
 | **Forced overtime** | `−` steady | Chief orders crew to keep welding past shift end |
+| **Chief doing crew work** | `−` per build | Player hand-welds too many blocks/machines themselves instead of letting the crew work (emergency repairs exempt) |
 
 **Effects of Morale:**
 - High morale (`> 70`): faster welding (`1.15×`), willingly accepts occasional
@@ -135,6 +137,7 @@ the outcome** based on your `hrRelation` vs. `workerMorale`:
   - *"Chief — the 14:12 power trip wiped Brenda's entire Q3 timesheet. Please put your pumps on a VFD before we freeze overtime."*
   - *"Work order #14 paused: crew reports ankle-deep crude oil around Wellhead #1."*
   - *"Regarding Dave's complaint about night shift: we've noted his feedback. Carry on, Chief."*
+  - *"Chief — the welders noticed you finished 6 concrete walls by hand today. Please put down the torch before they file a jurisdictional grievance."*
 
 ---
 
