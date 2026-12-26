@@ -49,8 +49,16 @@ struct Gpu {
   VkCommandPool pool = VK_NULL_HANDLE;
   /// The device's name, for the log.
   std::string name;
-  /// The scene pass's samples: the most the device has up to 8.
+  /// The scene pass's samples (`lf_renderer_set_samples`), and what there is
+  /// to choose from.
   VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+  VkSampleCountFlags sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+  /// The most of those up to `wanted`, and never over 8.
+  VkSampleCountFlagBits samplesUpTo(uint32_t wanted) const {
+    for (const VkSampleCountFlagBits n : {VK_SAMPLE_COUNT_8_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT})
+      if (uint32_t(n) <= wanted && (sampleCounts & n)) return n;
+    return VK_SAMPLE_COUNT_1_BIT;
+  }
 
   // Exporting buffers and fences to the compositor.
   PFN_vkGetMemoryFdKHR getMemoryFd = nullptr;

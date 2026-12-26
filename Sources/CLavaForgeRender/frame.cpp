@@ -443,14 +443,14 @@ void LFRenderer::drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &f
   }
 }
 
-void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
+bool LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
                         bool stepVolumes, uint32_t overlayLineVertices, uint32_t depthLineVertices,
                         uint32_t overlayTriVertices) {
   VkCommandBufferBeginInfo begin{
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
     .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
-  vkBeginCommandBuffer(b.cmd, &begin);
+  if (vkBeginCommandBuffer(b.cmd, &begin) != VK_SUCCESS) return false;
   gpu.trace.collect(b.cmd);
 
   // Volumes first, outside the render pass. Secondary targets (camera preview)
@@ -901,8 +901,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   transitionImage(b.cmd, t.hdrResolved, ImageUsage::FragmentSample);
 
   if (t.picture) {
-    vkEndCommandBuffer(b.cmd);
-    return;
+    return vkEndCommandBuffer(b.cmd) == VK_SUCCESS;
   }
 
   // ── Passes 3 & 4: HDR bloom + AgX tonemap composite + crisp sRGB 3D overlays ──
@@ -949,7 +948,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     release.releaseToExternal(b.exported, gpu.queueFamily);
     release.flush(b.cmd);
   }
-  vkEndCommandBuffer(b.cmd);
+  return vkEndCommandBuffer(b.cmd) == VK_SUCCESS;
 }
 
 bool LFRenderer::reserve(Buffer &b, uint32_t instanceCount, uint32_t commandCount) {

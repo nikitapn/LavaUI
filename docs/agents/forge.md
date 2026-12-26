@@ -133,7 +133,8 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   (`LAVA_FORGE_AGENT_PORT` overrides it, `=0` disables it). Commands run on
   `EngineLoop`, update an attached editor live, and `screenshot` reads back the
   Vulkan target directly as PNG.
-  `get_settings` and `set_ray_tracing` cover the Engine menu's settings.
+  `get_settings`, `set_ray_tracing` and `set_msaa` cover the Engine menu's
+  settings.
   Every command has a tool of its name with the same arguments, which
   `test_engine.py` checks. `arrange` changes nodes (its action `list` names
   them), `build`, `pipe` and `tie` parts, `program` a controller. Only the
@@ -217,6 +218,12 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   `prepare` leaves its rows in `frameRows` for that.
   Their meshes have simpler versions for far away (`simplify.cpp`); compare
   pictures of a pylon after changing how those are made.
+- `vkDeviceWaitIdle` counts as a use of every queue of the device. Call it only
+  through `Gpu::waitForDevice` or Canvas's `RenderDevice::waitDeviceIdle`, which
+  hold off the threads of the water and the ground: one that raced with them
+  lost the GPU, about once in an hour (Xid 13, "Subchannel 0x0 Mismatch").
+- A headless engine draws only when it is asked for a picture. What needs frames
+  to go wrong has to be tried in the app.
 - A ray tracing switch makes a new Vulkan device. Whatever holds buffers on
   the old one must move over in `Engine::setRayTracing` before it goes, or VMA
   aborts (flood water: `HybridWater::moveTo`). On the new device mark all of

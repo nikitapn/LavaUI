@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <memory>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <shared_mutex>
 #include <vector>
@@ -98,6 +99,10 @@ class RenderDevice
     uint32_t         queueFamily       = 0;
     VkQueue          queue             = VK_NULL_HANDLE;
     std::mutex      *queueMutex        = nullptr;
+    /// Waits for the whole device, holding off everyone who submits to it.
+    /// `queueMutex` alone is not enough: the host may have other queues, which
+    /// `vkDeviceWaitIdle` touches as well.
+    std::function<void()> waitIdle;
     bool             samplerAnisotropy = false;
   };
 
@@ -105,6 +110,7 @@ class RenderDevice
   bool borrowedDevice_ = false;
   bool borrowedAllocator_ = false;
   std::mutex *borrowedQueueMutex_ = nullptr;
+  std::function<void()> borrowedWaitIdle_;
   std::unique_ptr<Shaders> shaders_;
   std::string shaderBaseDir_;
   bool enableValidationLayers_ = false;
@@ -487,6 +493,10 @@ class RenderDevice
   /// target — wants that window's own `waitForAllFrames()` instead, which is
   /// both correct here and a shorter wait.
   void waitForAllFramesInFlight();
+  /// `vkDeviceWaitIdle`, the only way it may be called here. A host's threads
+  /// submit to queues of the same device, and a wait that races with one of
+  /// them garbles the driver's command stream: the GPU is lost.
+  void waitDeviceIdle();
 
   /// Destroys an image once no submission that might reference it is still
   /// running.

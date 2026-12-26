@@ -225,23 +225,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
 
   VkPipeline made[kGraphicsPipelines] = {};
   if (!buildGraphicsPipelines(graphicsSpv, made, error, cap)) return false;
-  pipeline = made[0];
-  blendPipeline = made[1];
-  glassPipeline = made[2];
-  copyPipeline = made[3];
-  linePipeline = made[4];
-  overlayTriPipeline = made[5];
-  shadowPipeline = made[6];
-  waxPipeline = made[7];
-  skyboxPipeline = made[8];
-  voxelPipeline = made[9];
-  depthLinePipeline = made[10];
-  oceanPipeline = made[11];
-  lakePipeline = made[12];
-  floodPipeline = made[13];
-  riverPipeline = made[14];
-  wirePipeline = made[15];
-  lakeWirePipeline = made[16];
+  adoptGraphicsPipelines(made);
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -251,6 +235,50 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     }
   }
   return wax.create(error, cap);
+}
+
+void LFRenderer::adoptGraphicsPipelines(const VkPipeline (&made)[kGraphicsPipelines]) {
+  VkPipeline *const all[] = {
+    &pipeline, &blendPipeline, &glassPipeline, &copyPipeline, &linePipeline, &overlayTriPipeline,
+    &shadowPipeline, &waxPipeline, &skyboxPipeline, &voxelPipeline, &depthLinePipeline, &oceanPipeline,
+    &lakePipeline, &floodPipeline, &riverPipeline, &wirePipeline, &lakeWirePipeline};
+  static_assert(std::size(all) == kGraphicsPipelines, "in the order they are built");
+  for (size_t i = 0; i < kGraphicsPipelines; ++i) {
+    if (*all[i]) vkDestroyPipeline(gpu.device, *all[i], nullptr);
+    *all[i] = made[i];
+  }
+}
+
+bool LFRenderer::setSamples(uint32_t wanted, char *error, size_t cap) {
+  const VkSampleCountFlagBits before = gpu.samples, next = gpu.samplesUpTo(wanted);
+  if (next == before) return true;
+  gpu.samples = next;
+  VkPipeline made[kGraphicsPipelines] = {};
+  if (!buildGraphicsPipelines(graphicsSpv, made, error, cap)) {
+    gpu.samples = before;
+    return false;
+  }
+  gpu.waitForDevice();
+  // Nothing outside the scene pass sees these images, so the frames that were
+  // handed to the compositor stay as they are.
+  const auto remake = [&] {
+    for (RenderTarget &t : targets) {
+      if (!t.width) continue;
+      destroyTrackedImage(gpu, t.msaaColor);
+      destroyTrackedImage(gpu, t.depth);
+      if (!createSampled(t, error, cap)) return false;
+    }
+    return true;
+  };
+  if (!remake()) {
+    // No memory for more: what there was fitted.
+    gpu.samples = before;
+    for (VkPipeline p : made) if (p) vkDestroyPipeline(gpu.device, p, nullptr);
+    if (!remake()) destroyBuffers();
+    return false;
+  }
+  adoptGraphicsPipelines(made);
+  return true;
 }
 
 bool LFRenderer::buildGraphicsPipelines(

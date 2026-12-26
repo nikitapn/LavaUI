@@ -171,6 +171,9 @@ message ForgeScene {
   /// The app owns the setting, but agents switch it in the engine too
   /// (`set_ray_tracing`), so the app adopts what this says.
   rayTracing: boolean;
+  /// Samples for each pixel (MSAA): 1, 2, 4 or 8. The app adopts it as it
+  /// does ray tracing.
+  samples: u32;
   waterAging: boolean;
   /// Somebody is walking about in the scene (`SetWalking`).
   walking: boolean;
@@ -616,6 +619,9 @@ interface ForgeEngine {
 
   /// Rebuilds the Vulkan renderer while keeping the scene and engine alive.
   void SetRayTracing(enabled: in boolean) raises(EngineFailure);
+  /// MSAA: 1 (none), 2, 4 or 8 samples for each pixel, or the most the GPU
+  /// has below that.
+  void SetSamples(count: in u32) raises(EngineFailure);
   /// Switch exposed film cleanup at the next flood batch.
   [unreliable] void SetWaterAging(enabled: in boolean);
 

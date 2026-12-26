@@ -41,6 +41,11 @@ void LFRenderer::destroyBuffers() {
 }
 
 bool LFRenderer::createDepth(RenderTarget &t, char *error, size_t cap) {
+  return createSampled(t, error, cap) && createScene(t, error, cap);
+}
+
+/// What the scene pass draws into, at as many samples as it has.
+bool LFRenderer::createSampled(RenderTarget &t, char *error, size_t cap) {
   VkImageCreateInfo info{
     .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
     .imageType = VK_IMAGE_TYPE_2D,
@@ -75,7 +80,38 @@ bool LFRenderer::createDepth(RenderTarget &t, char *error, size_t cap) {
     say(error, cap, "depth view failed");
     return false;
   }
-  return createScene(t, error, cap);
+  if (hasMsaa()) {
+    VkImageCreateInfo msaaInfo{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = kHdrFormat,
+      .extent = {t.width, t.height, 1},
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = gpu.samples,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    t.msaaColor.resetSync();
+    if (vmaCreateImage(gpu.allocator, &msaaInfo, &allocInfo, &t.msaaColor.image,
+                       &t.msaaColor.alloc, nullptr) != VK_SUCCESS) {
+      say(error, cap, "MSAA color image failed");
+      return false;
+    }
+    VkImageViewCreateInfo msaaViewInfo{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = t.msaaColor.image,
+      .viewType = VK_IMAGE_VIEW_TYPE_2D,
+      .format = kHdrFormat,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    if (vkCreateImageView(gpu.device, &msaaViewInfo, nullptr, &t.msaaColor.view) != VK_SUCCESS) {
+      say(error, cap, "MSAA color view failed");
+      return false;
+    }
+  }
+  return true;
 }
 
 bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
@@ -122,37 +158,6 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
   if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.hdrResolved.view) != VK_SUCCESS) {
     say(error, cap, "HDR resolved view failed");
     return false;
-  }
-  if (hasMsaa()) {
-    VkImageCreateInfo msaaInfo{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-      .imageType = VK_IMAGE_TYPE_2D,
-      .format = kHdrFormat,
-      .extent = {t.width, t.height, 1},
-      .mipLevels = 1,
-      .arrayLayers = 1,
-      .samples = gpu.samples,
-      .tiling = VK_IMAGE_TILING_OPTIMAL,
-      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    t.msaaColor.resetSync();
-    if (vmaCreateImage(gpu.allocator, &msaaInfo, &allocInfo, &t.msaaColor.image,
-                       &t.msaaColor.alloc, nullptr) != VK_SUCCESS) {
-      say(error, cap, "MSAA color image failed");
-      return false;
-    }
-    VkImageViewCreateInfo msaaViewInfo{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = t.msaaColor.image,
-      .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = kHdrFormat,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-    };
-    if (vkCreateImageView(gpu.device, &msaaViewInfo, nullptr, &t.msaaColor.view) != VK_SUCCESS) {
-      say(error, cap, "MSAA color view failed");
-      return false;
-    }
   }
   gpu.writeSampler(t.sceneSet, 0, sampler, t.scene.view);
   if (!t.picture && !post.createTarget(t.post, t.width, t.height, t.hdrResolved.view, error, cap)) {

@@ -165,6 +165,7 @@ static bool ensureCanvasInit(LFRenderer *r, char *error, size_t cap) {
   ext.queueFamily = r->gpu.queueFamily;
   ext.queue = r->gpu.queue;
   ext.queueMutex = &r->gpu.queueMutex;
+  ext.waitIdle = [gpu = &r->gpu] { gpu->waitForDevice(); };
   ext.samplerAnisotropy = r->gpu.maxAnisotropy > 1.0f;
 
   try {

@@ -178,6 +178,10 @@ LFRenderer *lf_renderer_create_with_ray_tracing(
 
 void lf_renderer_destroy(LFRenderer *renderer) { delete renderer; }
 
+uint32_t lf_renderer_set_samples(LFRenderer *r, uint32_t samples, char *error, size_t cap) {
+  return r->setSamples(samples, error, cap) ? uint32_t(r->gpu.samples) : 0;
+}
+
 void lf_renderer_get_vulkan_context(LFRenderer *r, LFRenderVulkanContext *out) {
   if (!out) return;
   std::memset(out, 0, sizeof *out);
@@ -335,6 +339,8 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
     LF_CPU_ZONE("wait_fence");
     vkWaitForFences(r->gpu.device, 1, &b.fence, VK_TRUE, UINT64_MAX);
     vkResetFences(r->gpu.device, 1, &b.fence);
+    // Or a frame that fails below is waited for by the next one, for ever.
+    b.submitted = false;
   }
   vkResetCommandBuffer(b.cmd, 0);
   uint32_t lineCount = 0, triCount = 0;
@@ -384,7 +390,8 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   {
     LF_CPU_ZONE("record");
     const uint32_t depthLines = std::min(depth_line_vertices, lineCount);
-    r->record(t, b, *camera, frame, step_volumes != 0, lineCount, depthLines, triCount);
+    // What could not be recorded, for want of memory, must not reach the GPU.
+    if (!r->record(t, b, *camera, frame, step_volumes != 0, lineCount, depthLines, triCount)) return -2;
   }
 
   VkSubmitInfo submit{
@@ -667,6 +674,7 @@ void lf_renderer_stats(const LFRenderer *r, LFRendererStats *out) {
   out->width = r->targets[0].width;
   out->height = r->targets[0].height;
   out->ray_tracing = r->gpu.hasRayQuery ? 1u : 0u;
+  out->samples = uint32_t(r->gpu.samples);
   if (r->gpu.allocator && r->gpu.physical) {
     VkPhysicalDeviceMemoryProperties memProps{};
     vkGetPhysicalDeviceMemoryProperties(r->gpu.physical, &memProps);

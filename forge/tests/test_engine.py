@@ -349,6 +349,8 @@ class OnFlatGround(unittest.TestCase):
         a = e("build", kind="power.pylon", at=[-20, 0, 0], heading=[1, 0, 0])["part"]
         b = e("build", kind="power.pylon", at=[20, 0, 0], heading=[1, 0, 0], construct=int(a.split(":")[0]), cell=[0, 0, 160])["part"]
         e("set_orbit_camera", target=[1, 13, -1], look_from=[1, 24, 23])
+        # They are thinner than a pixel, and fainter with fewer samples.
+        e("set_msaa", samples=8)
         e("tick", ticks=2)
         e.picture()
         bare = e.picture()
@@ -1214,6 +1216,14 @@ class Arranging(unittest.TestCase):
                 engine("arrange", at=[3, 3, 2])
                 script(moved, "Paint"), on(10)
                 had, green_had, tick = engine("things", limit=200)["things"], green(engine.picture()), engine("get_scene")["tick"]
+                # Smoother edges, or none, with the same things in the picture.
+                usual = engine("set_msaa")["samples"]
+                for samples in (1, 2, 8, 4):
+                    self.assertEqual(engine("set_msaa", samples=samples)["samples"], samples)
+                    self.assertLess(abs(green(engine.picture()) - green_had), 0.1 * green_had)
+                with self.assertRaises(RuntimeError):
+                    engine("set_msaa", samples=3)
+                self.assertEqual(engine("set_msaa", samples=2)["samples"], 2)
                 traced = engine("set_ray_tracing")["ray_tracing"]
                 self.assertFalse(engine("set_ray_tracing", enabled=False)["ray_tracing"])
                 self.assertEqual([(t["id"], t["kind"]) for t in engine("things", limit=200)["things"]], [(t["id"], t["kind"]) for t in had])
@@ -1221,6 +1231,8 @@ class Arranging(unittest.TestCase):
                 on(10)
                 self.assertLess(abs(green(engine.picture()) - green_had), 0.1 * green_had)
                 self.assertEqual(engine("set_ray_tracing", enabled=True)["ray_tracing"], traced)
+                self.assertEqual(engine("set_msaa")["samples"], 2, "another renderer goes on with it")
+                engine("set_msaa", samples=usual)
                 engine("undo")
                 near(engine("arrange")["target"], [3, 3, 2])
                 engine("undo"), engine("undo")

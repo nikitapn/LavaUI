@@ -130,9 +130,7 @@ RenderWindow::~RenderWindow()
   // Device-wide rather than queue-wide because a sibling window may have work
   // queued against the same queue right now. This is rare and slow and both of
   // those are fine: a window closes once.
-  if (dev_.getDevice() != VK_NULL_HANDLE) {
-    vkDeviceWaitIdle(dev_.getDevice());
-  }
+  dev_.waitDeviceIdle();
 
   // Its query pool, before the device's idle is forgotten.
   gpuTrace_.destroy();
@@ -939,6 +937,25 @@ void RenderWindow::submitFrame(
     if (partialFrame_) exportTarget_->recordAcquireForRead(cmd);
     else exportTarget_->recordAcquireForRendering(cmd);
   }
+  // The same for a picture the host samples: the last frame left it readable by
+  // shaders, and a partial redraw goes on from it as every other pass does,
+  // from TRANSFER_SRC.
+  if (sampledTarget_ && partialFrame_) {
+    VkImageMemoryBarrier back{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .srcAccessMask = 0,
+      .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+      .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = resolveImage_,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &back);
+  }
 
   // Main UI — callback owns begin/end of main pass(es) for blur interrupts.
   mainCallback(cmd, imageIndex);
@@ -1585,7 +1602,7 @@ bool RenderWindow::resize()
   // command buffers reference, so this stays a device-wide idle. A resize is
   // rare and already janky; a second window blocking for a moment is not the
   // cost worth optimising here.
-  vkDeviceWaitIdle(dev_.getDevice());
+  dev_.waitDeviceIdle();
 
   // Render passes and pipelines survive — nothing about them is sized.
   destroySizedResources();

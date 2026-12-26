@@ -175,6 +175,7 @@ final class ForgeSession: @unchecked Sendable {
 
     static let gpuSettingKey = "engine.gpu"
     private static let rayTracingSettingKey = "engine.rayTracing"
+    private static let samplesSettingKey = "engine.msaa"
 
     /// Discovered GPU choices (`auto` + each `/dev/dri/renderD*` node).
     let availableGPUs: [GPUOption]
@@ -240,6 +241,7 @@ final class ForgeSession: @unchecked Sendable {
         link = EngineLink(host: host)
         link.preferredRenderNode = (chosen == "auto") ? nil : chosen
         link.rayTracingEnabled = rayTracingEnabled
+        link.samples = AppSettings.int(forKey: Self.samplesSettingKey).flatMap { UInt32(exactly: $0) }
         builder = project.map { ScriptBuilder(project: $0) }
         link.onStatus = { [unowned self] in statusChanged($0) }
         link.onScene = { [unowned self] next in
@@ -1179,6 +1181,20 @@ final class ForgeSession: @unchecked Sendable {
             link.preferredRenderNode = resolved
         }
         restartEngine()
+    }
+
+    /// How many samples a pixel may have (MSAA), and what the menu calls them.
+    static let sampleChoices: [(count: UInt32, label: String)] = [
+        (1, "Off"), (2, "2× MSAA"), (4, "4× MSAA"), (8, "8× MSAA"),
+    ]
+
+    /// Kept only once asked for here: until then the engine's own number is
+    /// the setting, whatever that becomes.
+    func setSamples(_ count: UInt32) {
+        guard isRunning else { return }
+        AppSettings.set(Int(count), forKey: Self.samplesSettingKey)
+        link.samples = count
+        link.send("SetSamples") { try await $0.setSamples(count: count) }
     }
 
     func toggleRayTracing() {

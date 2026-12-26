@@ -60,6 +60,9 @@ class Engine {
   void setRayTracing(bool on);
   /// As it was asked for, which not every GPU can.
   bool rayTracing() const { return rayTracing_; }
+  /// Samples for each pixel (MSAA), up to so many: 1, 2, 4 or 8.
+  void setSamples(uint32_t count);
+  uint32_t samples() const { return samples_; }
   void resize(uint32_t width, uint32_t height);
   void released(uint32_t target, uint32_t generation, uint32_t slot);
   /// Shows what one of the scene's cameras sees in a second picture, for as
@@ -284,6 +287,7 @@ class Engine {
     std::optional<uint32_t> next() const;
   };
   void allocate(uint32_t which, uint32_t width, uint32_t height);
+  void sample(View& view, uint32_t count);
   void draw();
   void drawPreview();
   void answerPictures(uint32_t slot);
@@ -319,6 +323,7 @@ class Engine {
   std::string renderNode_;
   std::vector<uint64_t> modifiers_;
   bool rayTracing_ = false;
+  uint32_t samples_ = LF_DEFAULT_SAMPLES;
   bool studio_ = true;
   bool ages_ = true;
   /// What the app has in its list is out of date, and when it was told last.

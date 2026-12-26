@@ -114,6 +114,7 @@ TOOLS: dict[str, dict] = {
         "What is left out stays as it is.",
         enabled={"type": "boolean"}, day_minutes={"type": "number"}, tilt_degrees={"type": "number"}, speed={"type": "number"}, hour={"type": "number"},
     ),
+    "set_msaa": tool("Samples for each pixel, as Engine > Anti-Aliasing: 1 (off), 2, 4 or 8. Without `samples`, only says how many there are.", samples={"type": "integer"}),
     "set_ray_tracing": tool("Ray tracing on or off, as Engine > Ray Tracing.", ["enabled"], enabled={"type": "boolean"}),
     "radio": tool("The radio beacons, and how each is heard at a place, or at the camera: from which side of it that is, in degrees with 0 for north, and how well, 0 to 1.", near=PLACE, world={"type": "integer"}),
     "prospect": tool("Where oil is, the nearest first: the middle of each trap, m; how wide it is; how deep the oil, m, or 0 for none; how hard it presses, bar; and how much there is, m3. And the veins of ore: the middle of each, which way it goes and which way it is thin, how long, high and thick it is, and whether anybody found it. And the pits that somebody dug: their deepest places, what groundwater comes in, m3/s, how high that stands, m over the datum, and how much lower it is for what it gave. With a seed the rock is another one first, everywhere: only before anybody drills. Nobody who plays is to be told.", near={"type": "array", "items": {"type": "number"}}, seed={"type": "integer"}, world={"type": "integer"}),

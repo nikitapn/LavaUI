@@ -690,6 +690,10 @@ struct LFRenderer {
 
   bool createPipeline(char *error, size_t cap);
 
+  /// Another number of samples, up to `wanted`; as it was when that fails.
+  bool setSamples(uint32_t wanted, char *error, size_t cap);
+  /// Takes the place of those in use, which no frame may still need.
+  void adoptGraphicsPipelines(const VkPipeline (&made)[kGraphicsPipelines]);
   bool buildGraphicsPipelines(
       const std::vector<uint32_t> (&spv)[kGraphicsShaderCount],
       VkPipeline made[kGraphicsPipelines], char *error, size_t cap);
@@ -702,6 +706,7 @@ struct LFRenderer {
 
   // ─── Buffers ───────────────────────────────────────────────────────────
 
+  bool createSampled(RenderTarget &t, char *error, size_t cap);
   bool createDepth(RenderTarget &t, char *error, size_t cap);
 
   /// The scene pass's HDR picture, resolved HDR target, and per-target
@@ -741,7 +746,8 @@ struct LFRenderer {
   void drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &frame,
                   bool volumesDrawn, bool all);
 
-  void record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
+  /// Whether there is anything whole to submit.
+  bool record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
               bool stepVolumes, uint32_t overlayLineVertices, uint32_t depthLineVertices,
               uint32_t overlayTriVertices);
 };

@@ -172,7 +172,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     s.selected = s.selectedSpring = -1, s.previewCamera = engine.previewed();
     s.selectedTransform.rw = s.selectedTransform.sx = s.selectedTransform.sy = s.selectedTransform.sz = 1;
     s.selectedCamera = {50, 0.1f, 1000, 1280, 720, false};
-    s.studioLight = engine.studio(), s.rayTracing = engine.view() ? engine.rayTracing() : rayTracing, s.waterAging = engine.ages(), s.gizmoMode = uint8_t(engine.arranger().handles());
+    s.studioLight = engine.studio(), s.rayTracing = engine.view() ? engine.rayTracing() : rayTracing, s.samples = engine.samples(), s.waterAging = engine.ages(), s.gizmoMode = uint8_t(engine.arranger().handles());
     s.paused = engine.paused(), s.walking = engine.walking();
     if (engine.shown()) {
       for (const Arranger::Node& n : engine.arranger().nodes()) {
@@ -500,6 +500,9 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
   }
   void SetSkyHour(float hour) override {
     tried([&] { engine.setHour(double(hour)); });
+  }
+  void SetSamples(uint32_t count) override {
+    tried([&] { engine.setSamples(count); });
   }
   void SetRayTracing(nprpc::flat::Boolean enabled) override {
     tried([&] { engine.setRayTracing(yes(enabled)); });

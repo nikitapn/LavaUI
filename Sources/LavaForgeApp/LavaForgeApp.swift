@@ -115,6 +115,16 @@ struct LavaForgeApp {
                             isEnabled: session.isRunning && !session.isSwitchingRayTracing,
                             isChecked: session.rayTracingEnabled
                         ) { session.toggleRayTracing() }
+                        Menu("Anti-Aliasing", id: "engine.msaa") {
+                            for choice in ForgeSession.sampleChoices {
+                                MenuItem(
+                                    choice.label,
+                                    id: "engine.msaa.\(choice.count)",
+                                    isEnabled: session.isRunning,
+                                    isChecked: session.scene.samples == choice.count
+                                ) { session.setSamples(choice.count) }
+                            }
+                        }
                         MenuItem(
                             "Water Aging", id: "engine.waterAging",
                             isEnabled: session.isRunning, isChecked: session.scene.waterAging

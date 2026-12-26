@@ -85,10 +85,8 @@ bool Gpu::pickDevice(const char *node, char *error, size_t cap) {
         VK_SUCCESS) {
       counts &= depthProps.sampleCounts;
     }
-    if (counts & VK_SAMPLE_COUNT_8_BIT) samples = VK_SAMPLE_COUNT_8_BIT;
-    else if (counts & VK_SAMPLE_COUNT_4_BIT) samples = VK_SAMPLE_COUNT_4_BIT;
-    else if (counts & VK_SAMPLE_COUNT_2_BIT) samples = VK_SAMPLE_COUNT_2_BIT;
-    else samples = VK_SAMPLE_COUNT_1_BIT;
+    sampleCounts = counts;
+    samples = samplesUpTo(LF_DEFAULT_SAMPLES);
     return true;
   }
   say(error, cap, "no Vulkan device is %s", node);

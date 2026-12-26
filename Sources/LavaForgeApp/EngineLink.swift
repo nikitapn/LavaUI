@@ -95,6 +95,8 @@ final class EngineLink: @unchecked Sendable {
 
     /// Main-thread preference applied when the engine creates its Vulkan device.
     var rayTracingEnabled = true
+    /// Samples for each pixel (MSAA); nil for what the engine has by itself.
+    var samples: UInt32?
 
     init(host: any GPUResourceHost) {
         videoHost = host as? any VideoFrameHost
@@ -193,6 +195,7 @@ final class EngineLink: @unchecked Sendable {
         // app none the wiser until it ended. A user's own setting wins.
         var env = ProcessInfo.processInfo.environment
         env["LAVA_FORGE_NO_RT"] = rayTracingEnabled ? nil : "1"
+        if let samples { env["LAVA_FORGE_MSAA"] = String(samples) }
         if env["SWIFT_BACKTRACE"] == nil {
             env["SWIFT_BACKTRACE"] = "enable=yes,interactive=no,color=no,threads=crashed,"
                 + "registers=none,images=none,symbolicate=fast"

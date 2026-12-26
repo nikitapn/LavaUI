@@ -57,6 +57,8 @@ struct AgentAsk {
   std::optional<float> emissive, metallic, roughness, bends, intensity, range, inner, outer;
   std::optional<std::string> shines;
   std::optional<uint32_t> debug;
+  /// For a pixel (MSAA).
+  std::optional<uint32_t> samples;
   std::optional<float> bearing;
   std::optional<uint32_t> mark;
   std::optional<std::vector<std::array<int16_t, 2>>> points;
@@ -210,7 +212,7 @@ struct AgentReply {
   std::optional<Point> seen;
   std::optional<std::vector<AgentPlayer>> players;
   std::optional<std::vector<AgentThing>> things;
-  std::optional<uint32_t> count, width, height, frames, ground_chunks, camera_world, world_pictures;
+  std::optional<uint32_t> count, width, height, frames, ground_chunks, camera_world, world_pictures, samples;
   std::optional<std::vector<AgentWorld>> worlds;
   std::optional<AgentWater> water;
   std::optional<std::vector<AgentPool>> bodies;
@@ -819,6 +821,9 @@ void Agent::handle(const std::string& line, Answer answer) {
       LFRendererStats stats{};
       if (engine_.view()) lf_renderer_stats(engine_.view()->renderer(), &stats);
       reply.ray_tracing = stats.ray_tracing != 0;
+    } else if (cmd == "set_msaa") {
+      if (ask.samples) engine_.setSamples(*ask.samples);
+      reply.samples = engine_.samples();
     } else if (cmd == "studio") {
       if (ask.debug && engine_.view()) lf_renderer_set_debug_view(engine_.view()->renderer(), uint8_t(std::min(*ask.debug, 255u)));
       if (ask.on || !ask.debug) engine_.setStudio(ask.on.value_or(!engine_.studio()));

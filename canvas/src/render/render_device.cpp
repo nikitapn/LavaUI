@@ -1926,14 +1926,7 @@ RenderDevice::~RenderDevice() = default;
 
 void RenderDevice::cleanUp()
 {
-  if (device_ != VK_NULL_HANDLE) {
-    if (borrowedQueueMutex_ != nullptr) {
-      std::lock_guard queueLock(*borrowedQueueMutex_);
-      vkDeviceWaitIdle(device_);
-    } else {
-      vkDeviceWaitIdle(device_);
-    }
-  }
+  waitDeviceIdle();
 
   // Windows own their own teardown and must be gone before this runs; if one
   // is still registered it holds attachments and sync objects allocated from
@@ -2013,6 +2006,7 @@ void RenderDevice::cleanUp()
   graphicsQueue_ = VK_NULL_HANDLE;
   graphicsQueues_.clear();
   borrowedQueueMutex_ = nullptr;
+  borrowedWaitIdle_ = nullptr;
   borrowedDevice_ = false;
   borrowedAllocator_ = false;
 
@@ -2260,6 +2254,7 @@ void RenderDevice::initBorrowed(const BorrowedVulkan &ext)
   graphicsAndPresentationQueueFamilyIdx_ = ext.queueFamily;
   graphicsQueue_ = ext.queue;
   borrowedQueueMutex_ = ext.queueMutex;
+  borrowedWaitIdle_ = ext.waitIdle;
   samplerAnisotropy_ = ext.samplerAnisotropy;
 
   vkGetPhysicalDeviceProperties(physicalDevice_, &physicalDeviceProperties_);
@@ -2343,6 +2338,19 @@ void RenderDevice::unregisterWindow(RenderWindow *window)
 {
   windows_.erase(std::remove(windows_.begin(), windows_.end(), window),
                  windows_.end());
+}
+
+void RenderDevice::waitDeviceIdle()
+{
+  if (device_ == VK_NULL_HANDLE) return;
+  if (borrowedWaitIdle_) {
+    borrowedWaitIdle_();
+  } else if (borrowedQueueMutex_ != nullptr) {
+    std::lock_guard queueLock(*borrowedQueueMutex_);
+    vkDeviceWaitIdle(device_);
+  } else {
+    vkDeviceWaitIdle(device_);
+  }
 }
 
 void RenderDevice::waitForAllFramesInFlight()

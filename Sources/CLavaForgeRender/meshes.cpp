@@ -384,15 +384,17 @@ void MeshStore::destroyTlas(Tlas &tlas) {
   tlas.capacity = 0;
 }
 
-bool MeshStore::ensureTlas(Tlas &tlas, VkDescriptorSet sceneSet,
+bool MeshStore::ensureTlas(Tlas &current, VkDescriptorSet sceneSet,
                            uint32_t instanceCount) {
   if (!gpu.hasRayQuery) return true;
-  if (tlas.handle != VK_NULL_HANDLE && instanceCount <= tlas.capacity) return true;
+  if (current.handle != VK_NULL_HANDLE && instanceCount <= current.capacity) return true;
 
   const uint32_t newCap =
-    std::max<uint32_t>(16u, std::max(instanceCount, tlas.capacity * 2u));
+    std::max<uint32_t>(16u, std::max(instanceCount, current.capacity * 2u));
 
-  destroyTlas(tlas);
+  // The one there is stays until this one is whole: the frame's descriptors
+  // name it, and rays into one that was destroyed lose the GPU.
+  Tlas tlas;
 
   if (!gpu.allocateShared(
         tlas.instances,
@@ -469,6 +471,8 @@ bool MeshStore::ensureTlas(Tlas &tlas, VkDescriptorSet sceneSet,
   };
   vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
   tlas.capacity = newCap;
+  std::swap(current, tlas);
+  destroyTlas(tlas);
   return true;
 }
 
@@ -492,7 +496,8 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
   for (const Draw &draw : frame.glass) {
     if (draw.mesh->blasAddress != 0) ++rtCount;
   }
-  if (!ensureTlas(tlas, sceneSet, rtCount)) return;
+  // With no memory for a larger one, what does not fit casts no shadow.
+  if (!ensureTlas(tlas, sceneSet, rtCount) && !tlas.handle) return;
 
   auto *dstInst =
     static_cast<VkAccelerationStructureInstanceKHR *>(tlas.instances.mapped);
@@ -512,7 +517,7 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
         inst.mask = mask;
         inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | extraFlags;
         inst.accelerationStructureReference = draw.mesh->blasAddress;
-        dstInst[outIdx++] = inst;
+        if (outIdx < tlas.capacity) dstInst[outIdx++] = inst;
       }
     }
   };
@@ -533,7 +538,7 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
       inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
                    VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
       inst.accelerationStructureReference = v.volume->blasAddress;
-      dstInst[outIdx++] = inst;
+      if (outIdx < tlas.capacity) dstInst[outIdx++] = inst;
     }
   }
   // Glass: the material's colour (sRGB, as the shaders take it) in the
@@ -555,7 +560,7 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
     inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
                  VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
     inst.accelerationStructureReference = draw.mesh->blasAddress;
-    dstInst[outIdx++] = inst;
+    if (outIdx < tlas.capacity) dstInst[outIdx++] = inst;
   }
 
   VkAccelerationStructureGeometryInstancesDataKHR instData{

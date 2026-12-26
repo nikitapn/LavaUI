@@ -45,6 +45,8 @@ public struct SceneSummary: Equatable, Sendable {
     public var studioLight: Bool
     /// Whether the engine's renderer asked for hardware ray tracing.
     public var rayTracing: Bool
+    /// For each pixel (MSAA): 1, 2, 4 or 8.
+    public var samples: UInt32
     public var waterAging: Bool
     /// Somebody walks about in the scene.
     public var walking: Bool
@@ -85,7 +87,7 @@ public struct SceneSummary: Equatable, Sendable {
         selectedDensity: Float = 0,
         selectedSpring: Int32 = -1,
         studioLight: Bool = true,
-        rayTracing: Bool = true, waterAging: Bool = true, walking: Bool = false,
+        rayTracing: Bool = true, samples: UInt32 = 4, waterAging: Bool = true, walking: Bool = false,
         selectedScriptParameters: String = "",
         selectedScriptProblem: String = "",
         scriptProblems: [String] = [],
@@ -115,6 +117,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedSpring = selectedSpring
         self.studioLight = studioLight
         self.rayTracing = rayTracing
+        self.samples = samples
         self.waterAging = waterAging
         self.walking = walking
         self.selectedScriptParameters = selectedScriptParameters

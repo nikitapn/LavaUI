@@ -239,6 +239,14 @@ LFRenderer *lf_renderer_create_with_ray_tracing(
 
 void lf_renderer_destroy(LFRenderer *renderer);
 
+/// Samples for each pixel of the scene (MSAA) until it is told otherwise.
+#define LF_DEFAULT_SAMPLES 4
+/// Smoother edges against memory and time: 1 (none), 2, 4 or 8. The most the
+/// GPU has up to `samples` is taken, and returned. 0 with a reason in `error`
+/// when that failed, and it stays as it was.
+uint32_t lf_renderer_set_samples(LFRenderer *renderer, uint32_t samples, char *error,
+                                 size_t error_capacity);
+
 /// Borrowed Vulkan handles owned by `renderer`, for external compute passes
 /// (e.g. `CLavaForgeCMS`'s `GpuBrickMesher`) sharing the same device and queue.
 typedef struct LFRenderVulkanContext {
@@ -621,6 +629,7 @@ typedef struct LFRendererStats {
   uint32_t width;
   uint32_t height;
   uint32_t ray_tracing;
+  uint32_t samples;
   float vram_used_mb;
   float vram_budget_mb;
 } LFRendererStats;

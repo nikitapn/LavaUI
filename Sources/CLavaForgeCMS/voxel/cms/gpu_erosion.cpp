@@ -104,7 +104,12 @@ GpuTileEroder::GpuTileEroder(const ComputeContext& ctx) : ctx_(ctx) {
 
 GpuTileEroder::~GpuTileEroder() {
   if (!ctx_.device) return;
-  vkDeviceWaitIdle(ctx_.device);
+  {
+    // Its own queue only: the device may be shared with threads that submit.
+    std::unique_lock<std::mutex> lock;
+    if (ctx_.queueMutex) lock = std::unique_lock(*ctx_.queueMutex);
+    vkQueueWaitIdle(ctx_.queue);
+  }
   for (Buffer* b : {&params_, &terrain_, &water_, &sediment_, &metric_, &inflow_, &flux_, &velocity_, &scratch_,
                     &discharge_, &staging_, &results_})
     destroy(*b);

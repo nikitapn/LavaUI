@@ -103,7 +103,25 @@ std::string Engine::start(const std::string& node, const std::vector<uint64_t>& 
   view_ = View::open(node, modifiers, rayTracing, error);
   if (!view_) throw std::runtime_error("The engine could not start its renderer: " + error);
   renderNode_ = node, modifiers_ = modifiers, rayTracing_ = rayTracing;
+  // The app's setting, as it starts the engine with it.
+  if (const char* asked = std::getenv("LAVA_FORGE_MSAA")) samples_ = std::max(1u, uint32_t(std::strtoul(asked, nullptr, 10)));
+  sample(*view_, samples_);
   return view_->device();
+}
+
+/// As many as there may be; what cannot be had is said, and it goes on without.
+void Engine::sample(View& view, uint32_t count) {
+  char why[256]{};
+  const uint32_t got = lf_renderer_set_samples(view.renderer(), count, why, sizeof why);
+  if (!got) throw std::runtime_error(std::string("Anti-aliasing could not be changed: ") + why);
+  samples_ = got;
+}
+
+void Engine::setSamples(uint32_t count) {
+  if (count != 1 && count != 2 && count != 4 && count != 8) throw std::runtime_error("There are 1, 2, 4 or 8 samples for a pixel.");
+  if (view_) sample(*view_, count);
+  else samples_ = count;
+  changed();
 }
 
 void Engine::setRayTracing(bool on) {
@@ -115,6 +133,7 @@ void Engine::setRayTracing(bool on) {
   std::string error;
   std::unique_ptr<View> view = View::open(renderNode_, modifiers_, on, error);
   if (!view) throw std::runtime_error("The engine could not start its renderer: " + error);
+  sample(*view, samples_);
   // The water is on the GPU by way of the renderer, so the world has to move.
   std::unique_ptr<Simulation> world;
   if (world_) {
