@@ -140,6 +140,32 @@ void HeldView::close(LFRenderer* renderer) {
     if (*mesh) lf_renderer_destroy_mesh(renderer, std::exchange(*mesh, 0));
 }
 
+void HeldView::carried(InHand what, const Pose& at, float card, ScreenView& screens, std::vector<LFInstance>& into) const {
+  const auto put = [&](uint32_t mesh, Vec3 where, float turned) -> LFInstance& {
+    LFInstance& i = into.emplace_back();
+    i = {};
+    std::ranges::copy(placed({at.at + DVec3(at.turn.turn(where)), at.turn * Camera::about({0, 0, 1}, turned)}, {1, 1, 1}, {}), i.model);
+    std::ranges::fill(i.color, 1.0f);
+    i.mesh = mesh, i.roughness = 0.6f;
+    return i;
+  };
+  const bool map = what == InHand::Map;
+  for (const Piece& p : map ? clipboard_ : receiver_) {
+    // The hands of the model are for whoever looks out of its eyes.
+    if (p.name.starts_with("radial") || p.name.starts_with("hand") || p.name.starts_with("sleeve")) continue;
+    LFInstance& i = put(p.mesh, p.at, p.name.starts_with("needle") ? card : 0);
+    i.color[0] = p.color.x, i.color[1] = p.color.y, i.color[2] = p.color.z, i.metallic = p.metallic, i.roughness = p.roughness;
+  }
+  if (map) {
+    LFInstance& i = put(paper_, kSheet, 0);
+    i.color[0] = 0.05f, i.color[1] = 0.10f, i.color[2] = 0.27f;
+  } else {
+    put(dial_, kDial, card).material = screens.face(ScreenView::Face::Card, kFace, kFace, 0.35f, false, drawCard);
+    LFInstance& i = put(display_, kDisplay, 0);
+    i.color[0] = 0.30f, i.color[1] = 0.17f, i.color[2] = 0.03f, i.emissive = 0.5f;
+  }
+}
+
 void HeldView::draw(const Held& h, const Shown& world, const Camera& from, ScreenView& screens, std::vector<LFInstance>& into) const {
   using What = Held::What;
   if (h.what == What::None || h.out <= 0) return;

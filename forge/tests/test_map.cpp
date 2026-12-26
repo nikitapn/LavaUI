@@ -224,10 +224,10 @@ TEST_F(Boards, AMapInTheHandIsTheSameSheet) {
     const Request r{me, ++n, std::move(what)};
     return sim->step({&r, 1}).results.at(0).outcome;
   };
-  EXPECT_EQ(ask(Unfold{}), Outcome::Done);
+  EXPECT_EQ(ask(TakeOut{InHand::Map}), Outcome::Done);
   ASSERT_EQ(sim->sheets().size(), 1u);
   EXPECT_EQ(sim->sheets()[0].pins.at(0).label, "START");
-  EXPECT_EQ(ask(Unfold{}), Outcome::Done);
+  EXPECT_EQ(ask(TakeOut{InHand::Map}), Outcome::Done);
   EXPECT_EQ(sim->sheets().size(), 1u) << "there is one already";
   const PartRef board = put({30, 2, 0});
   EXPECT_EQ(sheet(board).id, 1u);
@@ -236,6 +236,30 @@ TEST_F(Boards, AMapInTheHandIsTheSameSheet) {
   EXPECT_EQ(ask(Draw{{}, MapErase{2}, 7}), Outcome::NoSuchThing) << "nobody has that sheet";
   EXPECT_EQ(sheetOver(sim->sheets(), {2000, 0, 0}, 0)->id, 1u);
   EXPECT_FALSE(sheetOver(sim->sheets(), {2900, 0, 0}, 0)) << "too near the edge to go on with";
+}
+
+TEST(MapKeys, TypeWhatTheButtonsSay) {
+  MapSheet sheet{.id = 1};
+  sheet.pins.push_back({.id = 5, .at = {100, 0}});
+  MapHand hand;
+  const auto type = [&](std::string_view all) {
+    std::optional<MapEdit> did;
+    for (const char c : all)
+      if (auto edit = hand.type(sheet, c)) did = std::move(edit);
+    return did;
+  };
+  EXPECT_FALSE(type("Oil 7x\b!\n\t"));
+  EXPECT_EQ(hand.label, "OIL 7");
+  hand.tool = MapHand::Tool::Bearing, hand.from = 5;
+  EXPECT_FALSE(type("w07x1"));
+  EXPECT_EQ(hand.degrees, "071");
+  const auto drew = type("\n");
+  ASSERT_TRUE(drew);
+  EXPECT_FLOAT_EQ(std::get<MapRay>(*drew).bearing, 71);
+  EXPECT_EQ(hand.label, "OIL 7");
+  hand.tool = MapHand::Tool::Pencil;
+  EXPECT_FALSE(type("AB\b\n"));
+  EXPECT_EQ(hand.label, "OIL 7") << "there is nothing to write with";
 }
 
 TEST_F(Boards, IsTouchedWhereItLooksSo) {

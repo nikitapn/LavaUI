@@ -117,14 +117,11 @@ Outcome Simulation::World::act(entt::entity player, const Draw& how) {
   return draw(how);
 }
 
-Outcome Simulation::World::act(entt::entity player, const Unfold&) {
-  sheetFor(on(player), registry.get<Player>(player).walk.at(), "START");
-  return Outcome::Done;
-}
-
-Outcome Simulation::World::act(entt::entity player, const Listen& how) {
+Outcome Simulation::World::act(entt::entity player, const TakeOut& how) {
   Player& p = registry.get<Player>(player);
-  if (std::exchange(p.listens, how.on) && !how.on) p.hears.clear(), p.news = true;
+  const InHand was = std::exchange(p.carries, how.what);
+  if (was == InHand::Receiver && how.what != was) p.hears.clear(), p.news = true;
+  if (how.what == InHand::Map) sheetFor(on(player), p.walk.at(), "START");
   return Outcome::Done;
 }
 
@@ -243,6 +240,7 @@ PlayerState Simulation::World::playerState(entt::entity e) const {
   s.swimming = p.walk.body.swimming != 0;
   if (const uint64_t tag = lf_loose_tag(on(e).physics, p.walk.body.standing)) s.standing = id(untag(tag));
   if (const Hold* hold = registry.try_get<Hold>(e)) s.holding = id(hold->thing);
+  s.carries = p.carries;
   s.input = p.input.sequence;
   s.on = registry.get<On>(e).on;
   if (const Aboard* a = registry.try_get<Aboard>(e)) s.aboard = id(a->ship), s.helm = a->helm;

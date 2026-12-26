@@ -154,7 +154,7 @@ TOOLS: dict[str, dict] = {
         "Have a player do something, and learn how it went: done, taken, too far...",
         ["player", "action"],
         player=PLAYER,
-        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie", "pipe", "row", "program", "press", "design", "draw"]},
+        action={"enum": ["lift", "put", "throw", "switch", "helm", "leave_helm", "land", "set", "build", "unbuild", "tie", "pipe", "row", "program", "press", "design", "draw", "take_out"]},
         thing={"type": "string", "description": "What to lift or switch, or the ship whose helm to take, standing in it, or the gate or valve to set"},
         on={"type": "boolean"},
         **BUILDING, **TYING, open=OPEN, source=PROGRAM, widget={"type": "string"}, x={"type": "number"}, y={"type": "number"}, to_cell=BUILDING["cell"], **{"from": PLACE},
@@ -238,6 +238,7 @@ TOOLS: dict[str, dict] = {
         [], hold={"type": "boolean"}, dx={"type": "number"}, dy={"type": "number"}, button={"enum": [0, 1]},
         on={"type": "boolean", "description": "Only down, or only up again. Without it, a click"},
         step={"type": "integer", "description": "Notches of the wheel"},
+        source={"type": "string", "description": "Typed on the map one draws on"},
     ),
     "press": tool(
         "Press a button of a touchscreen, by its id or at a point of its 512 x 384. It needs power.", [], part=BUILDING["part"], widget={"type": "string"}, x={"type": "number"}, y={"type": "number"},

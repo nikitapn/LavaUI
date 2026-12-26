@@ -1167,15 +1167,13 @@ void Engine::hold(Held::What what) {
   const What was = held_.what, now = what == was ? What::None : what;
   if (now == was) return;
   lowerMap();
-  if (was == What::Receiver || now == What::Receiver) ask(me_, Listen{now == What::Receiver});
   // What is put away goes down first, while there is nothing else to show.
   held_.what = now;
-  if (now == What::None) return;
-  held_.out = 0;
-  if (now != What::Map) return;
+  if (now != What::None) held_.out = 0;
+  if (now != What::Map) return ask(me_, TakeOut{now});
   held_.sheet = 0;
   const EntityId who = me_;
-  ask(me_, Unfold{}, [this, who](const Result& r) {
+  ask(me_, TakeOut{now}, [this, who](const Result& r) {
     const auto state = r.outcome == Outcome::Done && who == me_ ? shown()->player(me_) : std::nullopt;
     if (!state) return;
     const auto all = shown()->sheets(state->on);
@@ -1200,6 +1198,16 @@ void Engine::lowerMap() {
   mapDown_ = false;
   if (const auto edit = mapHand_.release()) ask(me_, Draw{{}, *edit, held_.sheet});
   if (me_) steered_[me_].input.keys = keys_;
+}
+
+void Engine::type(std::string_view text) {
+  const bool paper = mapUp_;
+  if (!me_ || !shown() || (!paper && !touch_.cursor)) return;
+  const MapSheet* sheet = paper ? shown()->sheet(held_.on, held_.sheet) : sheetOf(*shown(), touch_.screen);
+  if (!sheet) return;
+  if (!paper) hand(touch_.screen);
+  for (const char c : text)
+    if (const auto edit = (paper ? mapHand_ : hand_).type(*sheet, c)) ask(me_, paper ? Draw{{}, *edit, held_.sheet} : Draw{touch_.screen, *edit});
 }
 
 void Engine::onPaper(bool down) {

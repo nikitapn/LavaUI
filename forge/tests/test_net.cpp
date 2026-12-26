@@ -519,7 +519,7 @@ TEST_F(Net, AGuestsReceiverHasItsOwnStations) {
   ASSERT_TRUE(all()) << clients.back()->world->failure();
   run(60);
   EXPECT_TRUE(a.world->stations(a.me()).empty());
-  a.world->ask(Listen{true});
+  a.world->ask(TakeOut{InHand::Receiver});
   run(120);
   const auto has = a.world->stations(a.me());
   ASSERT_EQ(has.size(), 1u);
@@ -531,9 +531,13 @@ TEST_F(Net, AGuestsReceiverHasItsOwnStations) {
   EXPECT_EQ(has[0].call.size(), 3u);
   EXPECT_TRUE(b.world->stations(b.me()).empty());
   EXPECT_TRUE(b.world->stations(a.me()).empty());
-  a.world->ask(Listen{false});
+  // That it is out can be seen by all, though not what it says.
+  EXPECT_EQ(b.world->player(a.me())->carries, InHand::Receiver);
+  EXPECT_EQ(b.world->player(b.me())->carries, InHand::None);
+  a.world->ask(TakeOut{});
   run(120);
   EXPECT_TRUE(a.world->stations(a.me()).empty());
+  EXPECT_EQ(b.world->player(a.me())->carries, InHand::None);
 }
 
 /// All see one map, whoever draws on it, and who comes later sees it whole.

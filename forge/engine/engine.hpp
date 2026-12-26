@@ -195,6 +195,9 @@ class Engine {
   const MapHand& hand(EntityId board);
   /// The pointer there goes down, moves, or comes up.
   void onBoard(EntityId board, float x, float y, bool down);
+  /// On the keyboard, at the board one works or the map one holds up. A new line
+  /// draws the bearing, and a backspace takes a letter away.
+  void type(std::string_view text);
   void offBoard();
   /// Has a controller run what is given, or what it has, or stop.
   void program(PartRef controller, bool run, std::string source, bool wipe = false);

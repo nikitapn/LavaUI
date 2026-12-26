@@ -82,7 +82,10 @@ it. While something is in the hands one sees with one's own eyes.
 - Two beacons 140 m apart, heard from 240 m away and read to a whole degree, put
   one 9 m from where one stood.
 - While the mouse looks about, the statistics and the shading are hidden. `Tab`
-  brings them back. Others do not see yet what one holds, and DME is for later.
+  brings them back. DME is for later.
+- Others see what one holds, and that a map is a map, but not what the receiver says.
+- A map takes letters and digits from the keyboard, too, held up or on a board. Enter
+  draws the bearing that was typed.
 
 ---
 

@@ -153,14 +153,16 @@ struct Draw {
   MapEdit edit;
   uint32_t sheet = 0;
 };
-/// Takes out the map of where one stands. There is a blank one if nobody made
-/// any yet.
-struct Unfold {};
-/// Switches the radio receiver one carries on or off.
-struct Listen {
-  bool on = true;
+/// What somebody has out of their pocket, for all to see.
+enum class InHand : uint8_t { None, Receiver, Map };
+
+/// Takes something out of the pocket, or puts it away. The receiver listens
+/// while it is out. The map is that of where one stands, and a blank one if
+/// nobody made any there yet.
+struct TakeOut {
+  InHand what = InHand::None;
 };
-using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program, Press, Design, Draw, Unfold, Listen>;
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program, Press, Design, Draw, TakeOut>;
 
 struct Request {
   EntityId player;
@@ -244,6 +246,7 @@ struct PlayerState {
   /// The loose thing underfoot, and the one in the hands.
   EntityId standing;
   EntityId holding;
+  InHand carries = InHand::None;
   uint32_t input = 0;
   WorldId on = 0;
   /// The ship they are held in, while it flies or they are at its helm.

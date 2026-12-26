@@ -829,6 +829,7 @@ TEST_F(Scene, TheRiversExampleRunsWithNobodyThere) {
 
   // Saved as a world of its own, which needs the scene no more.
   sim->save(folder / "world");
+  const double saved = sim->water().stored;
   std::string answer = "none";
   for (int i = 0; i < 400 && answer == "none"; ++i)
     if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
@@ -836,8 +837,10 @@ TEST_F(Scene, TheRiversExampleRunsWithNobodyThere) {
   const auto again = Simulation::load(folder / "world", compute, error);
   ASSERT_TRUE(again) << error;
   EXPECT_EQ(again->part({5, 3}), lamp);
-  EXPECT_NEAR(again->water().stored, sim->water().stored, 2);
-  for (int i = 0; i < 120; ++i) again->step();
+  // The turbine speeds up again, and what the river holds is counted once it flows.
+  for (int i = 0; i < 10 * kTickRate; ++i) again->step();
+  std::printf("[scene] saved with %.0f m3, and %.0f a while after\n", saved, again->water().stored);
+  EXPECT_NEAR(again->water().stored, saved, saved * 0.01);
   report(*again);
 }
 

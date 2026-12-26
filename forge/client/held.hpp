@@ -14,7 +14,7 @@ namespace forge {
 
 /// As it is at the moment. The engine moves it (Engine::carry).
 struct Held {
-  enum class What : uint8_t { None, Receiver, Map };
+  using What = InHand;
   What what = What::None;
   /// 0 while it is in the pocket, 1 in the hand; and of the map, 1 when it is
   /// held up to be drawn on.
@@ -38,6 +38,10 @@ class HeldView {
   bool open(LFRenderer* renderer, const std::filesystem::path& models, std::string& error);
   void close(LFRenderer* renderer);
   void draw(const Held& held, const Shown& world, const Camera& from, ScreenView& screens, std::vector<LFInstance>& into) const;
+
+  /// In somebody else's hands, `at` them from the eye, its face towards +Z. How
+  /// far the card has turned, radians; what it says is theirs to know.
+  void carried(InHand what, const Pose& at, float card, ScreenView& screens, std::vector<LFInstance>& into) const;
 
   /// So far before the eyes the paper is when it is held up, m, and how wide
   /// that is.

@@ -121,6 +121,8 @@ class MapHand {
   /// So many times, with what is under that point staying there.
   void closer(const MapSheet& sheet, float times, float x, float y);
   std::optional<MapEdit> release();
+  /// A key of a keyboard does what that button does, where there is one.
+  std::optional<MapEdit> type(const MapSheet& sheet, char key);
 
  private:
   std::optional<MapEdit> does(const MapSheet& sheet, int what);

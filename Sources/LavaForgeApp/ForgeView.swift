@@ -12,7 +12,11 @@ struct ForgeView: View {
             keyTarget,
             onKey: { [session] event in handleKey(event, session: session) },
             onKeyRelease: { [session] event in handleKeyRelease(event, session: session) },
-            onChar: { _ in false }
+            onChar: { [session] character in
+                guard session.isWalking, session.walkAim == 2 else { return false }
+                session.walkType(String(character))
+                return true
+            }
         )
 
         return VStack(flexGrow: 1, spacing: 0) {
@@ -111,6 +115,12 @@ struct ForgeView: View {
         }
         if session.isWalking, plain, event.key == KeyCode.tab {
             session.setWalkPointerFree(session.walkPointerHeld)
+            return true
+        }
+        if session.isWalking, plain, session.walkAim == 2 {
+            // A map takes letters, which come as characters: nobody walks by them.
+            if event.key == KeyCode.backspace { session.walkType("\u{8}") }
+            if event.key == KeyCode.enter { session.walkType("\n") }
             return true
         }
         if session.isWalking, plain, event.key == KeyCode.n || event.key == KeyCode.m {
@@ -953,7 +963,7 @@ private struct Viewport: View {
 
     private var walkHint: String {
         if !session.walkPointerHeld { return "Click the view to look about   WASD walk   Esc stop" }
-        if session.walkAim == 2 { return "Click to press or draw   Right-click to step back" }
+        if session.walkAim == 2 { return "Click to press or draw   Keys type   Right-click to step back" }
         if session.walkAim == 3 { return "Click to put it down   Right-click to throw it" }
         if session.walkAim == 4 { return "Click to pick it up   WASD walk   Tab pointer   Esc stop" }
         if session.walkAim == 5 { return "Click to take the helm   WASD walk   Tab pointer   Esc stop" }

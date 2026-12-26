@@ -217,7 +217,7 @@ TEST_F(Masts, AReceiverHasWhatIsHeardWhereOneIs) {
   };
   run(1);
   EXPECT_TRUE(sim->stations(me).empty()) << "it is in the pocket";
-  ask(Listen{true});
+  ask(TakeOut{InHand::Receiver});
   auto has = sim->stations(me);
   ASSERT_EQ(has.size(), 2u);
   EXPECT_EQ(has[0].part, a);
@@ -245,7 +245,7 @@ TEST_F(Masts, AReceiverHasWhatIsHeardWhereOneIs) {
   ASSERT_EQ(sim->flip({sim->part(a), true}), Outcome::Done);
   run(0.5);
   EXPECT_EQ(sim->stations(me).size(), 1u);
-  ask(Listen{false});
+  ask(TakeOut{});
   EXPECT_TRUE(sim->stations(me).empty());
 }
 

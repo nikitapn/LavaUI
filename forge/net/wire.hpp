@@ -245,9 +245,10 @@ void io(A& a, LooseState& s) {
 }
 template <class A>
 void io(A& a, PlayerState& s) {
-  uint8_t flags = uint8_t(s.onGround | s.swimming << 1 | (s.holding ? 4 : 0) | (s.standing ? 8 : 0) | (s.aboard ? 16 : 0) | s.helm << 5);
+  uint8_t flags = uint8_t(s.onGround | s.swimming << 1 | (s.holding ? 4 : 0) | (s.standing ? 8 : 0) | (s.aboard ? 16 : 0) | s.helm << 5 | uint8_t(s.carries) << 6);
   io(a, flags), io(a, s.on);
-  s.onGround = flags & 1, s.swimming = flags & 2, s.helm = flags & 32;
+  needs(a, flags >> 6 <= uint8_t(InHand::Map));
+  s.onGround = flags & 1, s.swimming = flags & 2, s.helm = flags & 32, s.carries = InHand(flags >> 6);
   near(a, s.at), within(a, s.velocity, kFastest), unit(a, s.up), unit(a, s.heading), within(a, s.pitch, 2);
   flags & 4 ? io(a, s.holding) : void(s.holding = {});
   flags & 8 ? io(a, s.standing) : void(s.standing = {});
@@ -468,9 +469,7 @@ void io(A& a, MapSheet& s) { io(a, s.id), io(a, s.next), io(a, s.origin), io(a, 
 template <class A>
 void io(A& a, Draw& d) { io(a, d.board), io(a, d.edit), io(a, d.sheet); }
 template <class A>
-void io(A&, Unfold&) {}
-template <class A>
-void io(A& a, Listen& l) { io(a, l.on); }
+void io(A& a, TakeOut& t) { io(a, t.what), needs(a, t.what <= InHand::Map); }
 template <class A>
 void io(A& a, Station& s) { io(a, s.part), io(a, s.call), io(a, s.bearing), io(a, s.signal); }
 template <class A>

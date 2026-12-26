@@ -587,6 +587,11 @@ final class ForgeSession: @unchecked Sendable {
         link.send("WalkHold") { try await $0.walkHold(item: item) }
     }
 
+    /// Typed on the map that is drawn on.
+    func walkType(_ text: String) {
+        link.send("WalkType") { try await $0.walkType(text: text) }
+    }
+
     func leaveWalkPanel() {
         link.send("WalkButton") { try await $0.walkButton(button: 1, pressed: true) }
     }

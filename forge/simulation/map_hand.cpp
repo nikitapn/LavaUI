@@ -71,6 +71,13 @@ float apart(MapPoint p, MapPoint a, MapPoint b) {
 }
 }  // namespace
 
+std::optional<MapEdit> MapHand::type(const MapSheet& sheet, char key) {
+  const int what = key == '\b' ? kDelete : key == '\n' ? kDraw : kLetter + (key >= 'a' && key <= 'z' ? key - 'a' + 'A' : key);
+  for (const Button& b : buttons())
+    if (b.does == what) return does(sheet, what);
+  return std::nullopt;
+}
+
 std::optional<MapEdit> MapHand::does(const MapSheet& sheet, int what) {
   std::string& text = tool == Tool::Bearing ? degrees : label;
   if (what >= kLetter) {

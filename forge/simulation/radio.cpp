@@ -94,7 +94,7 @@ void Simulation::World::receivers() {
   constexpr Tick kRound = 15;
   for (const entt::entity e : players) {
     Player& p = registry.get<Player>(e);
-    if (!p.listens) {
+    if (p.carries != InHand::Receiver) {
       if (std::exchange(p.news, false)) next.heard.push_back(id(e));
       continue;
     }

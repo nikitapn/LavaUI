@@ -1090,7 +1090,17 @@ void View::person(EntityId id, const PersonLook& who, bool mine, float t, DVec3 
   if (length(feet - eye) > 3000) return;
   // To be told apart: each has a shirt of their own.
   static constexpr Vec3 kShirts[] = {{0.10f, 0.42f, 0.62f}, {0.16f, 0.50f, 0.20f}, {0.62f, 0.12f, 0.16f}, {0.55f, 0.50f, 0.12f}};
-  figure_.draw(who.now, between(who.stepped, who.stride, t), feet, mine ? nullptr : &kShirts[id.index % std::size(kShirts)], eye, into);
+  const Stride stride = between(who.stepped, who.stride, t);
+  const auto hands = figure_.draw(who.now, stride, feet, mine ? nullptr : &kShirts[id.index % std::size(kShirts)], eye, into);
+  const InHand what = out(who.now);
+  if (what == InHand::None || stride.shows < 0.5f || length(feet - eye) > 60) return;
+  // Leaned back, for them to look down on it.
+  const Vec3 up = who.now.up, ahead = normalized(stride.facing - up * dot(stride.facing, up));
+  const Quat turn = normalized(fromAxes(normalized(cross(ahead, up)), up, ahead * -1) * Camera::about({1, 0, 0}, -0.85f));
+  const bool map = what == InHand::Map;
+  const Vec3 at = map ? (hands[0] + hands[1]) * 0.5f + turn.turn({0, 0.06f, 0.02f}) : hands[0] + turn.turn({0, 0.05f, 0.03f});
+  const double north = Compass::at(who.now.at, world_->settings(who.now.on).planetRadius).degrees(DVec3(ahead));
+  held_.carried(what, {DVec3(at), turn}, float(north * std::numbers::pi / 180), *screens_, into);
 }
 
 /// Its hull, what is on it, its flames, and the lamp in its cabin.

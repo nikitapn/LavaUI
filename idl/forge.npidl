@@ -419,6 +419,9 @@ interface ForgeEngine {
   /// compass with its radio receiver, 2 the map. A click, WalkButton, goes on
   /// to the next beacon, or holds the map up to be drawn on; button 1 lowers it.
   void WalkHold(item: in u8);
+  /// Typed while a map is drawn on (WalkAim 2). "\n" draws the bearing, and "\b"
+  /// takes a letter away.
+  void WalkType(text: in string);
   void FrameSelected();
   /// Moves the camera to look at a world point from a distance that fits
   /// `radius` (a water island from WaterIslands).

@@ -235,6 +235,12 @@ EntityId idOf(const std::string& text) {
   return id;
 }
 std::string name(PartRef part) { return part.construct ? std::to_string(part.construct) + ":" + std::to_string(part.part) : ""; }
+InHand handOf(const std::string& kind) {
+  if (kind == "receiver") return InHand::Receiver;
+  if (kind == "map") return InHand::Map;
+  if (kind != "none") throw std::runtime_error("a kind is receiver, map or none");
+  return InHand::None;
+}
 PartRef partOf(const std::string& text) {
   PartRef part;
   if (std::sscanf(text.c_str(), "%u:%u", &part.construct, &part.part) != 2) throw std::runtime_error("\"" + text + "\" is no part");
@@ -648,6 +654,7 @@ void Agent::handle(const std::string& line, Answer answer) {
                             : what == "throw"  ? Action(LetGo{true})
                             : what == "switch" ? Action(Switch{thing(), need(ask.on, "on")})
                             : what == "helm"   ? Action(Helm{thing()})
+                            : what == "take_out" ? Action(TakeOut{handOf(ask.kind.value_or("none"))})
                             : what == "leave_helm" ? Action(LeaveHelm{})
                             : what == "land"   ? Action(SetDown{ask.on.value_or(true)})
                             : what == "set"    ? Action(Set{thing(), need(ask.open, "open")})
@@ -938,6 +945,7 @@ void Agent::handle(const std::string& line, Answer answer) {
       // A click, or only one half of it, for something to be drawn between.
       if (ask.button && ask.on.value_or(true)) engine_.button(uint8_t(*ask.button), true);
       if (ask.button && !ask.on.value_or(false)) engine_.button(uint8_t(*ask.button), false);
+      if (ask.source) engine_.type(*ask.source);
       reply.aimed = engine_.aimedAt();
       if (const auto& t = engine_.touch(); t.screen) reply.thing = name(t.screen), reply.x = t.x, reply.y = t.y, reply.cursor = t.cursor;
       if (engine_.held().touch.cursor && engine_.held().what == Held::What::Map) reply.x = engine_.held().touch.x, reply.y = engine_.held().touch.y, reply.cursor = true;
@@ -946,7 +954,7 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (!engine_.walking()) throw std::runtime_error("nobody walks here");
       using What = Held::What;
       if (ask.kind) {
-        const What what = *ask.kind == "receiver" ? What::Receiver : *ask.kind == "map" ? What::Map : *ask.kind == "none" ? What::None : throw std::runtime_error("a kind is receiver, map or none");
+        const What what = handOf(*ask.kind);
         if (what != engine_.held().what) engine_.hold(what == What::None ? engine_.held().what : what);
       }
       if (ask.step) engine_.nextStation(*ask.step);

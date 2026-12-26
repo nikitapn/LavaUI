@@ -19,10 +19,13 @@ Mat4 moved(Vec3 by) { return placed({DVec3(by), {}}, {1, 1, 1}, {}); }
 Mat4 bent(float forward) { return placed({{}, Camera::about({1, 0, 0}, forward)}, {1, 1, 1}, {}); }
 }  // namespace
 
+InHand out(const PlayerState& who) { return who.holding || who.helm || who.swimming ? InHand::None : who.carries; }
+
 Stride Stride::of(const PlayerState& who) {
   Stride g;
   g.facing = across(who.heading, who.up);
   g.holding = who.holding ? 1.0f : 0.0f, g.swims = who.swimming ? 1.0f : 0.0f;
+  g.shows = out(who) != InHand::None, g.both = out(who) == InHand::Map;
   return g;
 }
 
@@ -42,6 +45,7 @@ void Stride::step(const PlayerState& who, float seconds) {
   to(wide, who.onGround || who.aboard ? std::min(speed / kWalk, 1.0f) + std::max(0.0f, speed - kWalk) * 0.22f : 0.6f, 9);
   const bool stroke = who.swimming && length(through) > 0.2f;
   to(holding, who.holding ? 1 : 0, 12);
+  to(shows, out(who) != InHand::None, 9), to(both, out(who) == InHand::Map, 9);
   to(swims, who.swimming ? 1 : 0, 4);
   to(strokes, stroke ? 1 : 0, 4);
   to(lean, stroke ? std::acos(std::clamp(dot(normalized(through), who.up), -1.0f, 1.0f)) * 0.93f : who.swimming ? 0.15f : 0, 4);
@@ -51,7 +55,7 @@ Stride between(const Stride& a, const Stride& b, float t) {
   const auto mix = [t](float x, float y) { return x + (y - x) * t; };
   Stride g = b;
   g.facing = normalized(a.facing + (b.facing - a.facing) * t);
-  g.phase = mix(a.phase, b.phase), g.wide = mix(a.wide, b.wide), g.holding = mix(a.holding, b.holding);
+  g.phase = mix(a.phase, b.phase), g.wide = mix(a.wide, b.wide), g.holding = mix(a.holding, b.holding), g.shows = mix(a.shows, b.shows), g.both = mix(a.both, b.both);
   g.swims = mix(a.swims, b.swims), g.strokes = mix(a.strokes, b.strokes), g.lean = mix(a.lean, b.lean);
   return g;
 }
@@ -94,7 +98,7 @@ void Figure::close(LFRenderer* renderer) {
   limbs_.clear();
 }
 
-void Figure::draw(const PlayerState& who, const Stride& g, DVec3 feet, const Vec3* shirt, DVec3 eye, std::vector<LFInstance>& into) const {
+std::array<Vec3, 2> Figure::draw(const PlayerState& who, const Stride& g, DVec3 feet, const Vec3* shirt, DVec3 eye, std::vector<LFInstance>& into) const {
   constexpr float kChest = 1.3f;
   const Vec3 up = who.up, ahead = across(g.facing, up);
   const float swing = std::min(g.wide, 1.8f), run = std::max(0.0f, swing - 1), dry = 1 - g.swims;
@@ -106,6 +110,8 @@ void Figure::draw(const PlayerState& who, const Stride& g, DVec3 feet, const Vec
   const auto turned = [&](Joint joint, bool right) {
     const float side = right ? kPi : 0, s = std::sin(g.phase + side), c = std::cos(g.phase + side);
     float walks = 0, treads = 0, crawls = 0;
+    // The model's +X, its "r", is at the left of who looks along +Z.
+    const float up = right ? g.both : g.shows;
     switch (joint) {
       case Joint::None: return 0.0f;
       case Joint::Leg:
@@ -117,20 +123,25 @@ void Figure::draw(const PlayerState& who, const Stride& g, DVec3 feet, const Vec
         treads = 0.95f + 0.35f * c, crawls = 0.15f + 0.12f * std::cos(3 * g.phase + side);
         break;
       case Joint::Arm:  // goes right round in a crawl
-        walks = (1 - g.holding) * 0.38f * swing * s - g.holding * (0.95f + std::clamp(who.pitch, -0.7f, 0.9f));
+        walks = (1 - g.holding) * ((1 - up) * 0.38f * swing * s - up * 0.42f) - g.holding * (0.95f + std::clamp(who.pitch, -0.7f, 0.9f));
         treads = -0.75f + 0.25f * s, crawls = std::atan2(s, c);
         break;
       case Joint::Forearm:
-        walks = (1 - g.holding) * (-0.12f - 0.2f * swing - run) - g.holding * 0.45f;
+        walks = (1 - g.holding) * ((1 - up) * (-0.12f - 0.2f * swing - run) - up * 1.25f) - g.holding * 0.45f;
         treads = -0.8f + 0.3f * c, crawls = -0.25f - 0.45f * std::max(0.0f, s);
         break;
     }
     return walks * dry + (treads + (crawls - treads) * g.strokes) * g.swims;
   };
   std::vector<Mat4> all;
+  std::array<Vec3, 2> hands{};
   for (const Limb& l : limbs_) {
     all.push_back((l.parent < 0 ? stands : all[size_t(l.parent)]) * l.at);
     if (l.joint != Joint::None) all.back() = all.back() * bent(turned(l.joint, l.right));
+    if (l.joint == Joint::Forearm) {
+      const Mat4 palm = all.back() * moved({0, -0.37f, 0.03f});
+      hands[l.right] = {palm[12], palm[13], palm[14]};
+    }
     if (!l.mesh) continue;
     LFInstance& i = into.emplace_back();
     std::ranges::copy(all.back(), i.model);
@@ -138,6 +149,7 @@ void Figure::draw(const PlayerState& who, const Stride& g, DVec3 feet, const Vec
     i.color[0] = color.x, i.color[1] = color.y, i.color[2] = color.z, i.color[3] = 1;
     i.mesh = l.mesh, i.metallic = l.metallic, i.roughness = l.roughness;
   }
+  return hands;
 }
 
 }  // namespace forge

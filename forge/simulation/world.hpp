@@ -94,8 +94,9 @@ struct Player {
   /// What they stood in at the last step.
   std::optional<Wet> wet;
   PlayerState told;
-  /// Their receiver: whether it is on, which mast it tries next, and what it has.
-  bool listens = false, news = false;
+  /// Their receiver: what they have out, of which only a receiver listens, which mast it tries next, and what it has.
+  InHand carries = InHand::None;
+  bool news = false;
   size_t tries = 0;
   std::map<PartRef, Station> hears{};
   /// The last answers, by request id.
@@ -563,8 +564,7 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Press& how);
   Outcome act(entt::entity player, const Design& how);
   Outcome act(entt::entity player, const Draw& how);
-  Outcome act(entt::entity player, const Unfold& how);
-  Outcome act(entt::entity player, const Listen& how);
+  Outcome act(entt::entity player, const TakeOut& how);
   bool within(entt::entity player, DVec3 at, double far) const;
   double wide(const Machine& m) const;
   void answer(const Request& request);
