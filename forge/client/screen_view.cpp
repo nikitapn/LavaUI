@@ -7,6 +7,9 @@
 #include <utility>
 #include <vector>
 
+#include "forge/client/map_sheet.hpp"
+#include "forge/snap.hpp"
+
 namespace forge {
 
 namespace {
@@ -23,21 +26,6 @@ uint32_t brighter(uint32_t color) {
   for (const int shift : {0, 8, 16}) out |= std::min(255u, (color >> shift & 0xff) + 36) << shift;
   return out;
 }
-
-/// What is drawn, with the words it is drawn from.
-struct Sheet {
-  struct Item {
-    LFCanvasItem is;
-    std::string text;
-  };
-  std::vector<Item> items;
-
-  void box(float x, float y, float w, float h, uint32_t color, float radius = 0) { items.push_back({{radius > 0 ? 1u : 0u, x, y, w, h, color, radius, 0, nullptr}, {}}); }
-  void rim(float x, float y, float w, float h, uint32_t color, uint32_t wide = 1) { items.push_back({{2, x, y, w, h, color, 0, wide, nullptr}, {}}); }
-  void words(std::string s, float x, float y, float w, float h, float size, uint32_t color, bool middle = false) {
-    items.push_back({{3, x, y, w, h, color, size, middle ? 1u : 0u, nullptr}, std::move(s)});
-  }
-};
 
 std::string shown(const Widget& w, const Reading& r) {
   if (r.is != Reading::Is::Good) return r.is == Reading::Is::Offline ? "BAD COMM" : "NO SIGNAL";
@@ -203,11 +191,13 @@ void section(Sheet& on, const Widget& w, const Reading& r) {
 bool ScreenView::open(Panel& panel) {
   char why[256]{};
   int32_t slot = -1;
-  panel.surface = lf_renderer_canvas_create_surface(renderer_, uint32_t(ScreenLayout::kWidth), uint32_t(ScreenLayout::kHeight), 0, &slot, why, sizeof why);
+  panel.surface = lf_renderer_canvas_create_surface(renderer_, uint32_t(panel.board ? MapFace::kWidth : ScreenLayout::kWidth), uint32_t(panel.board ? MapFace::kHeight : ScreenLayout::kHeight), 0, &slot, why, sizeof why);
   if (panel.surface > 0) {
     LFMaterial m{};
     std::ranges::fill(m.color, 1.0f);
     m.roughness = 0.25f, m.emissive = 1, m.shading_model = LF_SHADING_UNLIT;
+    // Paper wants light, though a little can be read without.
+    if (panel.board) m.roughness = 0.85f, m.emissive = 0.12f, m.shading_model = LF_SHADING_PBR;
     m.albedo_tex = m.emissive_tex = slot, m.normal_tex = m.mr_tex = -1;
     panel.material = lf_renderer_create_material(renderer_, &m, why, sizeof why);
   }
@@ -228,19 +218,32 @@ uint32_t ScreenView::material(const Shown& world, EntityId id, float level, cons
   const auto known = panels_.find(id);
   if (known == panels_.end() && panels_.size() >= kMostPanels) return 0;
   Panel& panel = known == panels_.end() ? panels_[id] : known->second;
+  const MapSheet* map = sheetOf(world, id);
+  if (!panel.material) panel.board = map;
   if (!panel.material && !open(panel)) return panels_.erase(id), 0;
   panel.unseen = 0;
+  if (!map && panel.board) return 0;
   const bool powered = level >= 0.5f;
   const Touch here = touch.screen == id ? touch : Touch{};
   if (panel.stale || panel.powered != powered || panel.touch != here) {
     panel.stale = false, panel.powered = powered, panel.touch = here;
-    draw(panel, world.screen(id).value_or(ScreenState{}));
+    if (map) {
+      Sheet on;
+      drawMap(on, *map, world.settings(world.on(id)).planetRadius, here.hand.value_or(MapHand{}), {here.x, here.y, here.screen && here.cursor, here.down});
+      show(panel, on);
+    } else {
+      draw(panel, world.screen(id).value_or(ScreenState{}));
+    }
   }
   return panel.material;
 }
 
 void ScreenView::changed(EntityId id) {
   if (const auto it = panels_.find(id); it != panels_.end()) it->second.stale = true;
+}
+
+void ScreenView::drawn() {
+  for (auto& [id, panel] : panels_) panel.stale |= panel.board;
 }
 
 void ScreenView::rest() {
@@ -285,6 +288,10 @@ void ScreenView::draw(const Panel& panel, const ScreenState& state) {
     if (t.cursor)
       for (const auto& [r, color] : {std::pair{13.0f, rgb(10, 14, 20)}, {11.0f, kWhite}, {4.0f, rgb(58, 130, 214)}}) on.box(t.x - r, t.y - r, 2 * r, 2 * r, color, r);
   }
+  show(panel, on);
+}
+
+void ScreenView::show(const Panel& panel, const Sheet& on) {
   std::vector<LFCanvasItem> items;
   for (const Sheet::Item& i : on.items) {
     items.push_back(i.is);

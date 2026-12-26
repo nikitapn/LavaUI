@@ -606,6 +606,20 @@
     "roughness": 0.28
   },
   {
+    "id": "prop.map_board",
+    "displayName": "Survey Board",
+    "category": "prop",
+    "hierarchyPath": ["Power", "Navigation"],
+    "summary": "A map of 6 × 6 km on a board of 2.0 × 1.5 m, blank until somebody draws on it: pins with names, lines along a bearing from a radio beacon, pencil, and a ruler. Two bearings cross where one is. Boards near each other show the same sheet. Needs no power, but light to read by.",
+    "footprint": {"box": [8, 9, 1]},
+    "allowsTerrainOverlap": false,
+    "ports": [{"cell": [0, 0, 0], "diameter": 0, "dir": 3, "id": 0, "kind": "structural"}, {"cell": [7, 0, 0], "diameter": 0, "dir": 3, "id": 1, "kind": "structural"}],
+    "mesh": {"procedural": {"_0": "prop.map_board"}},
+    "defaultColor": [0.42, 0.29, 0.18, 1],
+    "metallic": 0,
+    "roughness": 0.7
+  },
+  {
     "id": "prop.bracket",
     "displayName": "Pipe Bracket",
     "category": "prop",

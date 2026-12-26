@@ -130,4 +130,7 @@ struct ScreenGlass {
   float left = -0.28f, right = 3.28f, low = -0.28f, high = 2.28f, z = 0.46f;
 };
 
+/// And the paper of a survey board.
+constexpr ScreenGlass kBoardGlass{-0.3f, 7.3f, 2.1f, 7.8f, 0.44f};
+
 }  // namespace forge

@@ -442,6 +442,22 @@ void Remote::sure(const Bytes& bytes) {
       if (veins_[found->on].size() >= 4096) break;
       veins_[found->on].push_back(v), next_.veins.push_back({found->on, v});
     }
+  } else if (auto* maps = std::get_if<Sheets>(&*message)) {
+    if (maps->on >= copies_.size()) return fail(kNowhere);
+    sheets_.resize(copies_.size());
+    for (MapSheet& s : maps->sheets) {
+      std::erase_if(sheets_[maps->on], [&](const MapSheet& was) { return was.id == s.id; });
+      next_.sheets.push_back({maps->on, s.id, std::nullopt});
+      sheets_[maps->on].push_back(std::move(s));
+    }
+  } else if (auto* mark = std::get_if<Marked>(&*message)) {
+    if (mark->on >= copies_.size()) return fail(kNowhere);
+    sheets_.resize(copies_.size());
+    for (MapSheet& s : sheets_[mark->on]) {
+      // A sheet that came whole may have had it already.
+      const bool had = s.id == mark->sheet && std::visit([&](const auto& e) { return !std::is_same_v<std::decay_t<decltype(e)>, MapErase> && e.id < s.next; }, mark->edit);
+      if (s.id == mark->sheet && !had && s.apply(mark->edit)) next_.sheets.push_back({mark->on, s.id, std::move(mark->edit)});
+    }
   } else if (auto* now = std::get_if<Fires>(&*message)) {
     if (now->on >= copies_.size()) return fail(kNowhere);
     fires_.resize(copies_.size());

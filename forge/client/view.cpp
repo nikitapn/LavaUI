@@ -651,6 +651,7 @@ void View::apply(const Changes& changes) {
   }
   for (const EntityId id : changes.screens) screens_->changed(id);
   for (const EntityId id : changes.readings) screens_->changed(id);
+  if (!changes.sheets.empty()) screens_->drawn();
   std::set<WorldId> richer;
   for (const auto& found : changes.veins) richer.insert(found.on);
   for (const WorldId on : richer)

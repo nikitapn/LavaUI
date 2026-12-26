@@ -165,9 +165,10 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
     else if (def.floats) is = Is::Float;
     else if (def.drill) is = Is::Drill;
+    else if (def.board) is = Is::Board;
     else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : def.oil == PartDef::Oil::Injector ? Is::Injector : def.oil == PartDef::Oil::Mud ? Is::MudTank : def.oil == PartDef::Oil::Water ? Is::WaterWell : def.oil == PartDef::Oil::Thumper ? Is::Thumper : Is::Preventer;
     if (is) {
-      const DVec3 at = def.floats || def.drill || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
+      const DVec3 at = def.floats || def.drill || def.board || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
       if (Plumbing* p = find<Plumbing>(made)) {
         if (const auto* pump = std::get_if<PartDef::Pump>(&def.plumbing)) p->spec.head = was.head.value_or(pump->maxHeadMeters);
@@ -192,6 +193,8 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
         registry.emplace<Sump>(e, 0.0, 0.05, true);
         registry.emplace<WaterWell>(e, was.drilled, foot.turn, Seep{.at = at - DVec3(land.up(at)) * 60, .from = {}});
       }
+      // Which sheet it has goes by where it stands.
+      if (made && def.board) registry.get<Machine>(directory.find(made)).state.head = float(sheetFor(land, at));
       if (made && *is == Is::Thumper) {
         const entt::entity e = directory.find(made);
         registry.emplace<Thumper>(e, std::min(int(was.drilled), Thumper::kThumps), foot.turn);

@@ -204,6 +204,26 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          b.box({-0.46f, lo, 0.42f}, {l, hi, 0.48f}), b.box({r, lo, 0.42f}, {3.46f, hi, 0.48f});
          b.tube({1.5f, 2.46f, 0}, {1.5f, 2.64f, 0}, 0.08f, {}, 10);
        }},
+      // A board on two legs, with a tray for the pencils.
+      {"prop.map_board",
+       [](Builder& b, const PartDef&) {
+         constexpr ScreenGlass g = kBoardGlass;
+         for (const float x : {0.3f, 6.7f}) {
+           b.box({x - 0.2f, -0.5f, -0.2f}, {x + 0.2f, 8.2f, 0.2f});
+           b.box({x - 0.25f, -0.5f, -0.5f}, {x + 0.25f, -0.2f, 0.5f});
+         }
+         b.box({-0.4f, 2.0f, 0.1f}, {7.4f, 7.9f, 0.42f});
+         b.box({-0.5f, 7.8f, 0.1f}, {7.5f, 8.1f, 0.5f}), b.box({-0.5f, 1.8f, 0.1f}, {7.5f, 2.1f, 0.5f});
+         b.box({-0.5f, 2.1f, 0.1f}, {g.left, 7.8f, 0.5f}), b.box({g.right, 2.1f, 0.1f}, {7.5f, 7.8f, 0.5f});
+         b.box({2.2f, 1.7f, 0.3f}, {4.8f, 1.8f, 0.5f});
+       }},
+      {"prop.map_board.sheet",
+       [](Builder& b, const PartDef&) {
+         const auto [l, r, lo, hi, glass] = kBoardGlass;
+         b.vertex({l, lo, glass}, {0, 0, 1}, 0, 1), b.vertex({r, lo, glass}, {0, 0, 1}, 1, 1);
+         b.vertex({r, hi, glass}, {0, 0, 1}, 1, 0), b.vertex({l, hi, glass}, {0, 0, 1}, 0, 0);
+         b.m.indices = {0, 1, 2, 0, 2, 3};
+       }},
       {"logic.hmi.screen",
        [](Builder& b, const PartDef&) {
          const auto [l, r, lo, hi, glass] = ScreenGlass{};
@@ -542,6 +562,7 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
     }
     if (def->oil == PartDef::Oil::Head) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::No, {0.75f, 0.1f, 0.08f, 1}, 0.3f, 0.4f);
     if (def->oil == PartDef::Oil::Preventer) add({.procedural = {{"well.preventer.lever"}}, .model = {}}, Moves::Lever, {0.95f, 0.8f, 0.1f, 1}, 0.2f, 0.4f, Vec3{3.5f, 4.5f, 4.5f} * kCell);
+    if (def->board) add({.procedural = {{"prop.map_board.sheet"}}, .model = {}}, Moves::Screen, {0.1f, 0.2f, 0.36f, 1}, 0, 0.85f);
     if (look.id == "logic.hmi") add({.procedural = {{"logic.hmi.screen"}}, .model = {}}, Moves::Screen, {0.05f, 0.07f, 0.09f, 1}, 0, 0.25f);
   }
   return out;

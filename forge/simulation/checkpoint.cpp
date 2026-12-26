@@ -153,6 +153,7 @@ struct Saved {
   std::optional<std::vector<Of<OilField>>> fields;
   std::optional<std::vector<Of<Lode>>> veins;
   std::optional<std::vector<Of<Seep>>> seeps;
+  std::optional<std::vector<Of<MapSheet>>> sheets;
   std::optional<std::vector<Of<Hole>>> wells;
   std::vector<Town> constructs;
   struct Called {
@@ -386,6 +387,10 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   out.surrounding = from(folder, surrounding);
   out.lastConstruct = lastConstruct, out.geology = geologySeed;
   for (const auto& in : lands) {
+    for (const MapSheet& s : in->sheets) {
+      if (!out.sheets) out.sheets.emplace();
+      out.sheets->push_back({{}, in->id, s});
+    }
     for (const Seep& s : in->seeps) {
       if (!out.seeps) out.seeps.emplace();
       out.seeps->push_back({{}, in->id, s});
@@ -505,6 +510,9 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     return "world.json: something is in a world that is not there";
   if ((in.fields && !there(*in.fields)) || (in.wells && !there(*in.wells))) return "world.json: an oil field is in a world that is not there";
   if (in.veins && !there(*in.veins)) return "world.json: a vein is in a world that is not there";
+  if (in.sheets && !there(*in.sheets)) return "world.json: a map is of a world that is not there";
+  if (in.sheets)
+    for (const auto& s : *in.sheets) good &= s.is.sound(), lands[s.on]->sheets.push_back(s.is);
   if (in.seeps && !there(*in.seeps)) return "world.json: a pit is in a world that is not there";
   if (in.seeps)
     for (const auto& s : *in.seeps) good &= sound(s.is), lands[s.on]->seeps.push_back(s.is), lands[s.on]->springsChanged = true;

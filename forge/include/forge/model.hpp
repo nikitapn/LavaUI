@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "forge/geology.hpp"
+#include "forge/map.hpp"
 #include "forge/math.hpp"
 #include "forge/parts.hpp"
 #include "forge/screen.hpp"
@@ -145,7 +146,12 @@ struct Design {
   EntityId machine;
   std::optional<ScreenLayout> layout{};
 };
-using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program, Press, Design>;
+/// Does something to the map on a survey board.
+struct Draw {
+  EntityId board;
+  MapEdit edit;
+};
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program, Press, Design, Draw>;
 
 struct Request {
   EntityId player;
@@ -355,6 +361,14 @@ struct Changes {
     friend bool operator==(const Found&, const Found&) = default;
   };
   std::vector<Found> veins;
+  /// What was drawn on a sheet, or that there is another one.
+  struct Drawn {
+    WorldId on = 0;
+    uint32_t sheet = 0;
+    std::optional<MapEdit> edit;
+    friend bool operator==(const Drawn&, const Drawn&) = default;
+  };
+  std::vector<Drawn> sheets;
   /// The worlds where something else burns now.
   std::vector<WorldId> fires;
   /// There is another sky, or none any more.
@@ -366,7 +380,7 @@ struct Changes {
 
   void clear() {
     added.clear(), removed.clear(), screens.clear(), readings.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
-    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), veins.clear(), fires.clear(), sky = false, saves.clear(), waterFailure.clear();
+    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), veins.clear(), fires.clear(), sheets.clear(), sky = false, saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

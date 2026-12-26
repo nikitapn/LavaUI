@@ -541,6 +541,8 @@ void Engine::act(const Action& action, Heard then, WorldId on) {
       then(world.program(how), {});
     } else if constexpr (std::is_same_v<A, Design>) {
       then(world.design(how), {});
+    } else if constexpr (std::is_same_v<A, Draw>) {
+      then(world.draw(how), {});
     } else {
       then(Outcome::NoSuchPlayer, {});  // only who is there can do that
     }
@@ -931,7 +933,21 @@ void Engine::moveCamera(float seconds) {
   // At once when something is in the way, and slowly back.
   room_ = free < room_ ? free : room_ + (free - room_) * (1 - std::exp(-6 * seconds));
   camera_.follow(past, way, up, room_), camera_.on = state->on;
-  if (followed_ == me_) aim();
+  if (followed_ == me_) aim(), lean(up, seconds);
+}
+
+/// Whoever works at a survey board stands right before it.
+void Engine::lean(Vec3 up, float seconds) {
+  const auto paper = touch_.cursor ? paperOf(*shown(), touch_.screen) : std::nullopt;
+  leaning_ = paper ? leaning_ + (1 - leaning_) * (1 - std::exp(-12 * seconds)) : 0;
+  if (!paper) return;
+  const auto& [middle, out] = *paper;
+  // As far off as shows all of it, whichever way the picture is the narrower.
+  constexpr float kHigh = (kBoardGlass.high - kBoardGlass.low) * Grid{}.cell * 1.08f, kWide = (kBoardGlass.right - kBoardGlass.left) * Grid{}.cell * 1.08f;
+  const float far = std::max(kHigh, kWide / aspect()) / 2 / std::tan(camera_.fovY / 2);
+  const DVec3 from = camera_.eye(), eye = from + (middle + DVec3(out * far) - from) * double(leaning_);
+  const Vec3 way = normalized(camera_.forward() * (1 - leaning_) - out * leaning_);
+  camera_.follow(eye, way, up, 0.05f), touchFar_ = far;
 }
 
 /// The view from behind the ship, or from its helm.
@@ -977,7 +993,7 @@ void Engine::aim() {
   uint8_t at = 0;
   aimedThing_ = {}, aimedProgram_ = false;
   // They go on with it from where they stand, as long as it is there.
-  if (touch_.cursor && (state->helm || state->holding || !world->screen(touch_.screen))) leaveScreen();
+  if (touch_.cursor && (state->helm || state->holding || !(world->screen(touch_.screen) || sheetOf(*world, touch_.screen)))) leaveScreen();
   if (!touch_.cursor) touch_ = {};
   const bool building = builder_.tool().active && builder_.tool().mode != Builder::Tool::Mode::Operate && !state->helm && !state->holding;
   if (touch_.cursor && !building) {
@@ -1006,7 +1022,7 @@ void Engine::aim() {
       if (const auto part = partAt(*world, eye, ray, state->on); part && part->far < hit.far * length(ray) + 0.3f && length(eye + DVec3(normalized(ray) * part->far) - head) < kArms && usable(*part)) {
         const PartDef& def = *world->parts()->find(part->kind);
         // On the rim of a touchscreen there is nothing to press.
-        if (!def.screen) aimedThing_ = world->part(part->part), aimedProgram_ = def.controller;
+        if (!def.screen && !def.board) aimedThing_ = world->part(part->part), aimedProgram_ = def.controller;
       }
       at = aimedThing_ ? 1 : 0;
       double best = 3;
@@ -1029,7 +1045,7 @@ bool Engine::usable(const PartSpot& part) const {
   const Shown* world = remote_ ? static_cast<const Shown*>(remote_.get()) : world_.get();
   const PartDef* def = world && world->parts() ? world->parts()->find(part.kind) : nullptr;
   const bool plumbing = def && (std::holds_alternative<PartDef::Pump>(def->plumbing) || std::holds_alternative<PartDef::Valve>(def->plumbing));
-  return def && (def->controller || def->screen || def->turbine || def->load || def->panel || def->drill || (def->oil != PartDef::Oil::No && def->oil != PartDef::Oil::Separator && def->oil != PartDef::Oil::Mud) || plumbing) && world->part(part.part);
+  return def && (def->controller || def->screen || def->board || def->turbine || def->load || def->panel || def->drill || (def->oil != PartDef::Oil::No && def->oil != PartDef::Oil::Separator && def->oil != PartDef::Oil::Mud) || plumbing) && world->part(part.part);
 }
 
 std::optional<Action> Engine::turned(EntityId id) {
@@ -1046,11 +1062,12 @@ void Engine::work(const PartSpot& part, DVec3 from, Vec3 ray) {
   const EntityId id = def ? shown()->part(part.part) : EntityId{};
   if (!id) return;
   if (def->controller) return display_ ? display_->programming(part.part) : void();
-  if (!def->screen) {
+  if (!def->screen && !def->board) {
     if (const auto action = turned(id)) act(*action, {});
     return;
   }
   const auto spot = screenAt(*shown(), from, normalized(ray) * (part.far + 1), camera_.on);
+  if (def->board) return spot && spot->machine == id ? onBoard(id, spot->x, spot->y, true) : void();
   const auto screen = shown()->screen(id);
   if (!spot || spot->machine != id || !screen || shown()->machine(id)->level < 0.5f) return;
   const auto* button = screen->layout.button(spot->x, spot->y);
@@ -1065,13 +1082,14 @@ void Engine::button(uint8_t which, bool pressed) {
     if (which == 0) pressed ? builder_.down(0.5f, 0.5f) : builder_.up(0.5f, 0.5f, 0);
     return;
   }
-  if (!pressed) return;
+  if (!pressed) return which == 0 ? offBoard() : void();
   if (aimedAt_ == 3) return ask(me_, LetGo{which == 1});
   if (which == 0 && aimedAt_ == 6) return ask(me_, LeaveHelm{});
   if (which == 0 && aimedAt_ > 6) return ask(me_, SetDown{aimedAt_ == 7});
   if (touch_.cursor && which == 1) return leaveScreen();
   if (touch_.cursor && which == 0) {
     pressed_ = 0.16, touch_.down = true;
+    if (sheetOf(*shown(), touch_.screen)) return onBoard(touch_.screen, touch_.x, touch_.y, true);
     const auto screen = shown()->screen(touch_.screen);
     const auto* button = screen && shown()->machine(touch_.screen)->level >= 0.5f ? screen->layout.button(touch_.x, touch_.y) : nullptr;
     if (button && button->does == ScreenLayout::Widget::Does::Edit && display_) return display_->designing(shown()->partOf(touch_.screen));
@@ -1091,10 +1109,30 @@ void Engine::button(uint8_t which, bool pressed) {
 
 /// The mouse moves the cursor as fast across the view as a pointer would go.
 void Engine::moveCursor(float dx, float dy) {
-  constexpr ScreenGlass g;
+  const bool board = sheetOf(*shown(), touch_.screen);
+  const ScreenGlass g = board ? kBoardGlass : ScreenGlass{};
+  const float wide = board ? MapFace::kWidth : ScreenLayout::kWidth, high = board ? MapFace::kHeight : ScreenLayout::kHeight;
   const float metresPerPixel = 2 * touchFar_ * std::tan(camera_.fovY / 2) / float(std::max(height_, 1u));
-  const float speed = std::clamp(metresPerPixel * ScreenLayout::kWidth / ((g.right - g.left) * Grid{}.cell), 0.4f, 3.0f);
-  touch_.x = std::clamp(touch_.x + dx * speed, 0.0f, ScreenLayout::kWidth - 1), touch_.y = std::clamp(touch_.y + dy * speed, 0.0f, ScreenLayout::kHeight - 1);
+  const float speed = std::clamp(metresPerPixel * wide / ((g.right - g.left) * Grid{}.cell), 0.4f, 3.0f);
+  touch_.x = std::clamp(touch_.x + dx * speed, 0.0f, wide - 1), touch_.y = std::clamp(touch_.y + dy * speed, 0.0f, high - 1);
+  if (board) onBoard(touch_.screen, touch_.x, touch_.y, false);
+}
+
+const MapHand& Engine::hand(EntityId board) {
+  if (std::exchange(handAt_, board) != board) hand_ = {};
+  return hand_;
+}
+
+void Engine::onBoard(EntityId board, float x, float y, bool down) {
+  const MapSheet* sheet = sheetOf(*shown(), board);
+  if (!sheet) return;
+  hand(board);
+  if (!down) return hand_.drag(*sheet, x, y);
+  if (const auto edit = hand_.press(*sheet, shown()->settings(shown()->on(board)).planetRadius, x, y)) me_ ? ask(me_, Draw{board, *edit}) : act(Draw{board, *edit}, {});
+}
+
+void Engine::offBoard() {
+  if (const auto edit = hand_.release()) me_ ? ask(me_, Draw{handAt_, *edit}) : act(Draw{handAt_, *edit}, {});
 }
 
 void Engine::program(PartRef part, bool run, std::string source, bool wipe) {
@@ -1118,7 +1156,8 @@ void Engine::design(PartRef part, std::optional<ScreenLayout> layout) {
 
 void Engine::leaveScreen() {
   if (!touch_.cursor) return;
-  touch_ = {};
+  offBoard();
+  touch_ = {}, leaning_ = 0;
   if (me_) steered_[me_].input.keys = keys_;
 }
 
@@ -1129,7 +1168,8 @@ void Engine::draw() {
   const auto slot = to.next();
   if (!slot) return;
   View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .mine = me_ ? me_ : followed_, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost(), .studio = studio_};
-  if (followed_ && room_ < 0.6f) shot.self = followed_;
+  if (shot.touch.screen && sheetOf(*shown(), shot.touch.screen)) shot.touch.hand = hand(shot.touch.screen), shot.touch.cursor |= !touch_.screen;
+  if (followed_ && (room_ < 0.6f || leaning_ > 0.4f)) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);
   if (fence == -2) {

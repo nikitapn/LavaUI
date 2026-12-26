@@ -1,6 +1,6 @@
 # Forge navigation, surveying and diegetic maps
 
-**Status: phase 1 (radio beacons) is built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
+**Status: phases 1 (radio beacons) and 2 (survey board) are built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
 in [forge-cpp-rewrite.md](forge-cpp-rewrite.md). Numbers marked *guess* are to
 be tuned by playing.
 
@@ -125,6 +125,18 @@ Focused, tactile tools designed for triangulation—not a bloated paint program:
 | **Ruler / Dividers** | Measure ground distance (m) between any two points on the sheet (useful for planning 160 m pylon spans or >80 m waterflood well spacing). |
 | **Eraser** | Remove old construction rays or mistakes. |
 
+**As built** ([map.hpp](../forge/include/forge/map.hpp),
+[map_sheet.cpp](../forge/client/map_sheet.cpp)), all of these tools are on the
+survey board, and a zoom of up to 16 times. The clipboard is for phase 4.
+
+- Whoever works at a board is brought right before it, and needs light to read by.
+- Names are typed on the board's own keys.
+- What one holds (a tool, half a name, a zoom) is one's own. What is on the
+  paper is everybody's.
+- A board that is put up within 2.4 km of a sheet's middle shows that sheet,
+  and so do all others there. Farther off a new one is begun, with one pin
+  where the board stands. A sheet stays when its board is taken away.
+
 ### Optional "Surveyed Contours" Layer
 To keep large continents navigable without giving away the planet:
 - The map starts completely blank except for the coordinate grid and scale bar.
@@ -172,6 +184,10 @@ struct MapSheet {
 - **Multiplayer:** Map edits (`AddPin`, `AddRay`, `AddStroke`, `RemoveMark`) go
   through the same reliable `Request` channel as building and HMI edits, with
   bounded counts per sheet (`<= 256` pins, `<= 128` rays, `<= 256` strokes).
+- **Projection, as built:** the planet is seen from its own middle. Then every
+  bearing and every shortest way is a straight line on paper, so two rays cross
+  within a metre of where one is, also at the edge. A line from the middle to an edge
+  is 3 % too long on paper, but the ruler measures along the ground.
 - **Planet projection:** A sheet is anchored at `origin` (e.g. the first
   Survey Board or landing site) with local tangent axes `(EAST, NORTH)`. At
   `6 km` span on a `10 km` radius planet, tangent distortion is small enough
@@ -200,7 +216,7 @@ Once the player has found oil, refined fuel, and reached spaceflight:
 | Phase | Deliverable | Verification |
 |---|---|---|
 | **1. VOR beacons (`nav.vor`)**, built | Add `nav.vor` to `parts.json`, bearing + horizon/terrain attenuation math in `forge/simulation`, unit tests on a `10 km` sphere. | Two beacons at known hilltop positions yield bearings whose intersection recovers the player's position within `< 10 m`. |
-| **2. `MapSheet` data & `Canvas` renderer** | Add `MapSheet` to `ForgeModel` + `checkpoint.cpp` + `net/wire.hpp`; render grid, pins, protractor rays, and strokes via `Canvas` onto `prop.map_board`. | Place two pins + two bearing rays on a Survey Board, reload save, verify exact intersection and multiplayer sync. |
+| **2. `MapSheet` data & `Canvas` renderer**, built | Add `MapSheet` to `ForgeModel` + `checkpoint.cpp` + `net/wire.hpp`; render grid, pins, protractor rays, and strokes via `Canvas` onto `prop.map_board`. | Place two pins + two bearing rays on a Survey Board, reload save, verify exact intersection and multiplayer sync. |
 | **3. Exploration vs. Production split** | Separate `drill.explore` (cheap, with strata sensor, slim-bore) from `drill.oil` (no strata sensor, full-bore). | Core logs appear only on `drill.explore`; `well.head` snaps only to `drill.oil` holes. |
 | **4. Handheld 3D Compass + Clipboard** | Blender models for compass (animated needle + VOR dial) and folding clipboard; remove default debug HUD overlays in survival/play mode. | Triangulate an oil dome in `ForgeRivers` with zero HUD overlays using only compass, 2 VOR beacons, clipboard, and exploration wells. |
 | **5. Space Suit Helmet & Nav Satellites** | Visor HUD gated on equipped helmet; GPS dot gated on orbital satellites. | Helmet without satellites shows compass/VOR visor only; launching satellites unlocks live GPS dot. |

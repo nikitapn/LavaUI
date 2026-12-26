@@ -62,6 +62,11 @@ struct ScreenSpot {
   float x = 0, y = 0;
   float far = 0;
 };
+/// The sheet on a survey board. Null for anything else.
+const MapSheet* sheetOf(const Shown& world, EntityId board);
+/// The middle of its paper, and the way that faces.
+std::optional<std::pair<DVec3, Vec3>> paperOf(const Shown& world, EntityId board);
+/// Of a survey board as well, in points of a MapFace.
 std::optional<ScreenSpot> screenAt(const Shown& world, DVec3 from, Vec3 ray, WorldId on);
 
 }  // namespace forge

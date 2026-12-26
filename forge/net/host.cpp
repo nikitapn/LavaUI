@@ -290,6 +290,9 @@ void Host::greet(Observer& o, const Hello& hello) {
   for (size_t i = 0; i < files_.size(); ++i)
     if (auto fires = world_.fires(WorldId(i)); !fires.empty()) say(o, written(ToClient(Fires{WorldId(i), std::move(fires)})));
 
+  for (size_t i = 0; i < files_.size(); ++i)
+    for (MapSheet& sheet : world_.sheets(WorldId(i))) say(o, written(ToClient(Sheets{WorldId(i), {std::move(sheet)}})));
+
   // Where they were, or will come in.
   o.expected = {options_.spawn, options_.on};
   if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) o.expected = placeOf(it->second).value_or(o.expected);
@@ -478,6 +481,11 @@ void Host::after(const Changes& changes) {
   if (!cuts.empty()) all.push_back(written(ToClient(Cuts{std::move(cuts)})));
   for (const auto& found : changes.veins) all.push_back(written(ToClient(Veins{found.on, {found.vein}})));
   for (const WorldId on : changes.fires) all.push_back(written(ToClient(Fires{on, world_.fires(on)})));
+  for (const auto& d : changes.sheets) {
+    const MapSheet* sheet = d.edit ? nullptr : world_.sheet(d.on, d.sheet);
+    if (d.edit) all.push_back(written(ToClient(Marked{d.on, d.sheet, *d.edit})));
+    else if (sheet) all.push_back(written(ToClient(Sheets{d.on, {*sheet}})));
+  }
   if (changes.sky) all.push_back(written(ToClient(Heavens{world_.sky()})));
   for (const auto& l : changes.levels) all.push_back(written(ToClient(Levels{l.on, l.change})));
   if (changes.tick % kRivers == 0)

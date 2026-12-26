@@ -573,16 +573,34 @@ Outcome Simulation::World::press(const Press& how) {
   return Outcome::NoSuchThing;
 }
 
+std::optional<std::pair<DVec3, Vec3>> paperOf(const Shown& world, EntityId board) {
+  const PartRef ref = world.partOf(board);
+  const auto thing = world.thing(board);
+  const auto* p = thing ? std::get_if<PlumbingSpec>(&*thing) : nullptr;
+  if (!p || p->is != PlumbingSpec::Is::Board) return std::nullopt;
+  for (const PiecesSpec& all : world.built(p->at, p->at, 3, world.on(board)))
+    if (all.construct == ref.construct)
+      for (const Piece& piece : all.pieces)
+        if (piece.part == ref.part) {
+          const Quat turn = all.grid.turnOf(piece);
+          constexpr ScreenGlass g = kBoardGlass;
+          const Vec3 middle{(g.left + g.right) / 2, (g.low + g.high) / 2, g.z};
+          return std::pair{all.grid.out(all.grid.middle(piece.cell)) + DVec3(turn.turn(middle * all.grid.cell)), turn.turn({0, 0, 1})};
+        }
+  return std::nullopt;
+}
+
 std::optional<ScreenSpot> screenAt(const Shown& world, DVec3 from, Vec3 ray, WorldId on) {
   const Parts* parts = world.parts().get();
   const float far = length(ray);
   if (!parts || !(far > 0)) return std::nullopt;
   std::optional<ScreenSpot> best;
-  constexpr ScreenGlass g;
   for (const PiecesSpec& all : world.built(from, from + DVec3(ray), 1, on))
     for (const Piece& p : all.pieces) {
       const PartDef* def = parts->find(p.kind);
-      if (!def || !def->screen) continue;
+      if (!def || !(def->screen || def->board)) continue;
+      const ScreenGlass g = def->board ? kBoardGlass : ScreenGlass{};
+      const float wide = def->board ? MapFace::kWidth : ScreenLayout::kWidth, high = def->board ? MapFace::kHeight : ScreenLayout::kHeight;
       // Into the part's own space, in cells, from the middle of its first one.
       const Quat back = all.grid.turnOf(p).inverse();
       const Vec3 eye = back.turn(Vec3(from - all.grid.out(all.grid.middle(p.cell)))) / all.grid.cell, way = back.turn(ray) / all.grid.cell;
@@ -591,7 +609,7 @@ std::optional<ScreenSpot> screenAt(const Shown& world, DVec3 from, Vec3 ray, Wor
       if (!(t > 0) || t > 1 || (best && t * far >= best->far)) continue;
       const float u = (eye.x + way.x * t - g.left) / (g.right - g.left), v = (g.high - eye.y - way.y * t) / (g.high - g.low);
       if (u < 0 || u > 1 || v < 0 || v > 1) continue;
-      if (const EntityId id = world.part({all.construct, p.part})) best = {id, u * ScreenLayout::kWidth, v * ScreenLayout::kHeight, t * far};
+      if (const EntityId id = world.part({all.construct, p.part})) best = {id, u * wide, v * high, t * far};
     }
   return best;
 }

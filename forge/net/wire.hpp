@@ -353,7 +353,7 @@ void io(A& a, PiecesSpec& s) {
 template <class A>
 void io(A& a, GateSpec& s) { io(a, s.pose), io(a, s.half), io(a, s.rise); }
 template <class A>
-void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::Thumper); }
+void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::Board); }
 template <class A>
 void io(A& a, TurbineSpec& s) { io(a, s.pose), io(a, s.size), io(a, s.bore), io(a, s.height), io(a, s.volts), io(a, s.maxWatts), io(a, s.efficiency); }
 template <class A>
@@ -451,6 +451,22 @@ template <class A>
 void io(A& a, ScreenState& s) { io(a, s.layout), io(a, s.readings), needs(a, s.readings.size() <= ScreenLayout::kMost); }
 template <class A>
 void io(A& a, Press& p) { io(a, p.machine), io(a, p.x), io(a, p.y); }
+template <class A>
+void io(A& a, MapPoint& p) { io(a, p.x), io(a, p.y); }
+template <class A>
+void io(A& a, MapPin& p) { io(a, p.id), io(a, p.at), io(a, p.is), io(a, p.label), needs(a, size_t(p.is) < MapPin::kKinds && p.label.size() <= MapPin::kLongest); }
+template <class A>
+void io(A& a, MapRay& r) { io(a, r.id), io(a, r.at), io(a, r.bearing), io(a, r.length); }
+template <class A>
+void io(A& a, std::array<int16_t, 2>& p) { io(a, p[0]), io(a, p[1]); }
+template <class A>
+void io(A& a, MapStroke& s) { io(a, s.id), io(a, s.color), io(a, s.points), needs(a, s.points.size() <= MapStroke::kMost); }
+template <class A>
+void io(A& a, MapErase& e) { io(a, e.id); }
+template <class A>
+void io(A& a, MapSheet& s) { io(a, s.id), io(a, s.next), io(a, s.origin), io(a, s.span), io(a, s.pins), io(a, s.rays), io(a, s.strokes), needs(a, s.sound()); }
+template <class A>
+void io(A& a, Draw& d) { io(a, d.board), io(a, d.edit); }
 template <class A>
 void io(A& a, Design& d) { io(a, d.machine), io(a, d.layout); }
 template <class A>

@@ -15,6 +15,7 @@
 #include "forge/net/remote.hpp"
 #include "forge/ship.hpp"
 #include "forge/lay.hpp"
+#include "forge/snap.hpp"
 #include "forge/water_look.hpp"
 #include "../simulation/levels.hpp"
 #include "lava_forge_physics.h"
@@ -491,6 +492,43 @@ TEST_F(Net, GuestsSeeAFireAndASeismicLine) {
   ASSERT_EQ(back.readings.size(), 1u);
   EXPECT_EQ(back.readings[0], r);
   std::filesystem::remove_all(folder);
+}
+
+/// All see one map, whoever draws on it, and who comes later sees it whole.
+TEST_F(Net, EverybodyAtABoardSeesOneMap) {
+  std::string error;
+  ASSERT_TRUE(sim.setParts(FORGE_PARTS, error)) << error;
+  ASSERT_TRUE(sim.setGround({.recipe = kExamples / "ForgeWater/Flat.procedural", .planet = {}}, error)) << error;
+  const auto made = sim.build({.construct = 0, .pose = {{0, 2, 0}, {}}, .kind = "prop.map_board", .cell = {0, 0, 0}});
+  ASSERT_EQ(made.outcome, Outcome::Done);
+  open();
+  const auto guest = [&](uint32_t seed) -> Client& { return *clients.emplace_back(std::make_unique<Client>(*host, kRough, seed, Bytes{}, std::filesystem::path(FORGE_PARTS).parent_path())); };
+  Client &a = guest(3), &b = guest(5);
+  ASSERT_TRUE(all()) << clients.back()->world->failure();
+  run(60);
+  const EntityId board = sim.part(made.part);
+  const auto seen = [&](Client& c) { const MapSheet* s = sheetOf(*c.world, board); return s ? *s : MapSheet{}; };
+  ASSERT_EQ(seen(a).pins.size(), 1u);
+  const auto draw = [&](Client& c, MapEdit edit) {
+    const size_t had = c.answers.size();
+    c.world->ask(Draw{board, std::move(edit)});
+    EXPECT_TRUE(until([&] { return c.answers.size() > had; }, 120));
+    run(30);
+    return c.answers.empty() ? Outcome::NoSuchPlayer : c.answers.back().outcome;
+  };
+  EXPECT_EQ(draw(a, MapPin{.at = {-900, 400}, .is = MapPin::Is::Vor, .label = "VAR"}), Outcome::Done);
+  EXPECT_EQ(draw(b, MapRay{.at = {-900, 400}, .bearing = 71}), Outcome::Done);
+  EXPECT_EQ(draw(b, MapStroke{.color = 2, .points = {{0, 0}, {50, -70}}}), Outcome::Done);
+  EXPECT_EQ(draw(a, MapErase{1}), Outcome::Done);
+  EXPECT_NE(draw(a, MapPin{.at = {90000, 0}}), Outcome::Done);
+  const MapSheet& is = *sim.sheet(0, 1);
+  EXPECT_EQ(is.pins.size() + is.rays.size() + is.strokes.size(), 3u);
+  EXPECT_EQ(seen(a), is);
+  EXPECT_EQ(seen(b), is);
+  Client& late = guest(7);
+  ASSERT_TRUE(all()) << clients.back()->world->failure();
+  run(60);
+  EXPECT_EQ(seen(late), is);
 }
 
 TEST_F(Net, AGuestSeesDeepCores) {

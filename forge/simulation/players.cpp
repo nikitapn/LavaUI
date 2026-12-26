@@ -108,6 +108,13 @@ Outcome Simulation::World::act(entt::entity player, const Design& how) {
   return design(how);
 }
 
+Outcome Simulation::World::act(entt::entity player, const Draw& how) {
+  const Machine* machine = find<Machine>(how.board);
+  if (!machine) return Outcome::NoSuchThing;
+  if (registry.get<On>(directory.find(how.board)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2 + wide(*machine))) return Outcome::TooFar;
+  return draw(how);
+}
+
 /// How far off something can be put up, taken down or tied, m.
 constexpr double kBuildReach = 12;
 

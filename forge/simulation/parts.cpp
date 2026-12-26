@@ -164,6 +164,7 @@ std::shared_ptr<const Parts> readParts(const std::filesystem::path& file, std::s
             : p.id == "oil.separator" ? PartDef::Oil::Separator : p.id == "power.generator" ? PartDef::Oil::Generator
             : p.id == "well.injector" ? PartDef::Oil::Injector : p.id == "drill.mud" ? PartDef::Oil::Mud : p.id == "well.water" ? PartDef::Oil::Water : p.id == "seismic.thumper" ? PartDef::Oil::Thumper : PartDef::Oil::No;
     if (p.id == "nav.vor") d.mast = 46.0f;
+    d.board = p.id == "prop.map_board";
     if (p.power) {
       const auto& role = p.power->role;
       if (role.turbine && p.hydraulic && p.hydraulic->turbine)

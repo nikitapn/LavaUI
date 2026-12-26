@@ -347,6 +347,13 @@ int lf_renderer_canvas_draw_items(LFRenderer *renderer, int32_t surface_id,
         pushBar(item.x, item.y + item.h - bw, item.w, bw);
         pushBar(item.x, item.y, bw, item.h);
         pushBar(item.x + item.w - bw, item.y, bw, item.h);
+      } else if (item.kind == 4) {
+        canvas::DrawCommand c{};
+        c.kind = static_cast<uint32_t>(canvas::DrawCommandKind::line);
+        c.x = item.x; c.y = item.y; c.w = item.w; c.h = item.h;
+        c.color = item.color;
+        c.aux = item.aux;
+        cmds.push_back(c);
       } else if (item.kind == 3 && item.text && item.text[0] != '\0') {
         auto *fe = host.fontForSize(item.aux > 0.f ? item.aux : 16.f);
         if (!fe) continue;

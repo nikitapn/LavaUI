@@ -14,6 +14,8 @@
 #include <numbers>
 #include <map>
 #include <glaze/glaze.hpp>
+
+#include "../simulation/math_json.hpp"
 #include <span>
 #include <stdexcept>
 
@@ -55,6 +57,9 @@ struct AgentAsk {
   std::optional<float> emissive, metallic, roughness, bends, intensity, range, inner, outer;
   std::optional<std::string> shines;
   std::optional<uint32_t> debug;
+  std::optional<float> bearing;
+  std::optional<uint32_t> mark;
+  std::optional<std::vector<std::array<int16_t, 2>>> points;
 };
 
 using Point = std::array<double, 3>;
@@ -178,6 +183,7 @@ struct AgentReply {
   std::optional<std::vector<AgentVein>> veins;
   std::optional<std::vector<AgentPit>> pits;
   std::optional<std::vector<AgentRadio>> radio;
+  std::optional<MapSheet> map;
   /// What the middle of the picture is on, and where on a touchscreen.
   std::optional<uint32_t> aimed;
   std::optional<float> x, y;
@@ -340,7 +346,8 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
     is("gate", g->pose.at);
   } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well", "separator", "generator", "injector", "mudtank", "waterwell", "thumper"};
+    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well", "separator", "generator", "injector", "mudtank", "waterwell", "thumper", "board"};
+    static_assert(std::size(kNames) == size_t(PlumbingSpec::Is::Board) + 1, "each has a name");
     is(kNames[size_t(p->is)], p->at);
   } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));
@@ -476,6 +483,25 @@ void Agent::handle(const std::string& line, Answer answer) {
     auto layout = ScreenLayout::read(*ask.source);
     if (!layout) throw std::runtime_error("that is no layout of a touchscreen");
     return {controller(), std::move(layout)};
+  };
+  const auto drawing = [&]() -> Draw {
+    const EntityId id = controller();
+    const MapSheet* sheet = sheetOf(shown(), id);
+    if (!sheet) throw std::runtime_error("that is no survey board");
+    const std::string& what = need(ask.kind, "kind");
+    if (what == "erase") return {id, MapErase{need(ask.mark, "mark")}};
+    if (what == "line") return {id, MapStroke{.color = uint8_t(ask.material.value_or(0)), .points = need(ask.points, "points")}};
+    MapPoint at{ask.x.value_or(0), ask.y.value_or(0)};
+    if (ask.mark) {
+      const auto pin = std::ranges::find(sheet->pins, *ask.mark, &MapPin::id);
+      if (pin == sheet->pins.end()) throw std::runtime_error("there is no such pin");
+      at = pin->at;
+    }
+    if (what == "bearing") return {id, MapRay{.at = at, .bearing = need(ask.bearing, "bearing")}};
+    static constexpr std::array<const char*, MapPin::kKinds> kPins{"base", "vor", "core", "oil", "ore", "mark"};
+    const auto is = std::ranges::find(kPins, what, [](const char* s) { return std::string(s); });
+    if (is == kPins.end()) throw std::runtime_error("a kind is base, vor, core, oil, ore, mark, bearing, line or erase");
+    return {id, MapPin{.at = at, .is = MapPin::Is(is - kPins.begin()), .label = ask.name.value_or("")}};
   };
   const auto later = [answer](const std::string& error) {
     AgentReply out;
@@ -629,7 +655,8 @@ void Agent::handle(const std::string& line, Answer answer) {
                             : what == "program" ? Action(programming())
                             : what == "press" ? Action(pressing())
                             : what == "design" ? Action(designing())
-                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild, tie, pipe, row, program, press or design");
+                            : what == "draw" ? Action(drawing())
+                                               : throw std::runtime_error("an action is lift, put, throw, switch, helm, leave_helm, land, set, build, unbuild, tie, pipe, row, program, press, design or draw");
       engine_.ask(idOf(need(ask.player, "player")), action, [answer](const Result& r) {
         AgentReply out;
         out.ok = r.outcome == Outcome::Done, out.outcome = said(r.outcome), out.tick = r.tick;
@@ -679,6 +706,12 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (const Outcome o = world().press(pressing()); o != Outcome::Done) throw std::runtime_error(said(o));
     } else if (cmd == "design") {
       if (const Outcome o = world().design(designing()); o != Outcome::Done) throw std::runtime_error(said(o));
+    } else if (cmd == "draw") {
+      if (const Outcome o = world().draw(drawing()); o != Outcome::Done) throw std::runtime_error(said(o));
+    } else if (cmd == "map") {
+      const MapSheet* sheet = sheetOf(shown(), controller());
+      if (!sheet) throw std::runtime_error("that is no survey board");
+      reply.map = *sheet;
     } else if (cmd == "get_screen") {
       const auto screen = shown().screen(controller());
       if (!screen) throw std::runtime_error("that is no touchscreen");
@@ -897,7 +930,9 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (!engine_.walking()) throw std::runtime_error("nobody walks here");
       if (ask.hold) engine_.setAiming(*ask.hold);
       if (ask.dx || ask.dy) engine_.look(ask.dx.value_or(0), ask.dy.value_or(0));
-      if (ask.button) engine_.button(uint8_t(*ask.button), true), engine_.button(uint8_t(*ask.button), false);
+      // A click, or only one half of it, for something to be drawn between.
+      if (ask.button && ask.on.value_or(true)) engine_.button(uint8_t(*ask.button), true);
+      if (ask.button && !ask.on.value_or(false)) engine_.button(uint8_t(*ask.button), false);
       reply.aimed = engine_.aimedAt();
       if (const auto& t = engine_.touch(); t.screen) reply.thing = name(t.screen), reply.x = t.x, reply.y = t.y, reply.cursor = t.cursor;
     } else if (cmd == "set_orbit_camera") {

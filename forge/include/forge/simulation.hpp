@@ -243,7 +243,7 @@ struct PlumbingSpec {
   /// near. A separator takes what comes from it and gives oil, which a
   /// generator burns. An injector presses water into a well, and a mud tank
   /// is what a rig cannot do without.
-  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator, Injector, MudTank, WaterWell, Thumper };
+  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator, Injector, MudTank, WaterWell, Thumper, Board };
   Is is = Is::Pump;
   DVec3 at;
   /// How high a pump lifts, m, and whether a valve lets water through one way
@@ -538,6 +538,9 @@ class Shown {
   /// The ore that was laid bare so far.
   virtual std::vector<Vein> veins(WorldId on = 0) const = 0;
   virtual std::vector<Fire> fires(WorldId on = 0) const = 0;
+  /// The maps of a world, and one of them; null when there is none.
+  virtual std::vector<MapSheet> sheets(WorldId on = 0) const = 0;
+  virtual const MapSheet* sheet(WorldId on, uint32_t id) const = 0;
   /// How high the sea stands, m over the datum.
   virtual std::optional<double> sea(WorldId on = 0) const = 0;
   /// The one over all of them, or none: then the light stands still.
@@ -634,6 +637,7 @@ class Simulation : public Shown {
   /// does so only once it is stirred.
   void ageWater(bool ages);
   Outcome design(const Design& how);
+  Outcome draw(const Draw& how);
   Outcome press(const Press& how);
   Outcome flip(const Switch& how);
   EntityId join(DVec3 at, Vec3 heading = {0, 0, 1}, WorldId on = 0);
@@ -716,6 +720,8 @@ class Simulation : public Shown {
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
   std::vector<Vein> veins(WorldId on = 0) const override;
   std::vector<Fire> fires(WorldId on = 0) const override;
+  std::vector<MapSheet> sheets(WorldId on = 0) const override;
+  const MapSheet* sheet(WorldId on, uint32_t id) const override;
   /// The radio masts of a world, and how one of them is heard at a place: from
   /// which side of it that is, in degrees, and how well. None when it is not.
   std::vector<Beacon> beacons(WorldId on = 0) const;

@@ -692,7 +692,8 @@ void lf_renderer_canvas_destroy_surface(LFRenderer *renderer, int32_t surface_id
 /// High-level 2D item for `lf_renderer_canvas_draw_items` (shapes UTF-8 text
 /// with HarfBuzz + FreeType on the C++ side and renders via Canvas on the GPU).
 typedef struct LFCanvasItem {
-  /// 0 = filled rect, 1 = rounded rect, 2 = border rect, 3 = UTF-8 text.
+  /// 0 = filled rect, 1 = rounded rect, 2 = border rect, 3 = UTF-8 text,
+  /// 4 = line from (x, y) to (w, h), `aux` wide.
   uint32_t kind;
   float x;
   float y;

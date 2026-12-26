@@ -47,6 +47,7 @@ public enum ProceduralPartMeshes {
         case "pipe.tank.large": return makeTankLarge(cs: cs)
         case "power.generator": return makeGenerator(cs: cs)
         case "logic.float":     return makeFloat(cs: cs)
+        case "prop.map_board":  return makeMapBoard(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
         case "prop.bracket":    return makeBracket(cs: cs)
         default:                return nil
@@ -646,6 +647,21 @@ public enum ProceduralPartMeshes {
         for z: Float in [2.6, 4, 5.4] { s.tube(18, 7.8, z, 31, 11.6, z, 0.5, nil, 8) }
         for z: Float in [2.6, 5.4] { s.tube(26, 10, z, 23, 0, z, 0.3, nil, 8) }
         s.tube(2, 8.4, 1.6, 2, 8.4, 6.4, 1, nil, 18)
+        return s.b.finish()
+    }
+
+    /// A board on two legs.
+    private static func makeMapBoard(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        for x: Float in [0.3, 6.7] {
+            s.box(x - 0.2, -0.5, -0.2, x + 0.2, 8.2, 0.2)
+            s.box(x - 0.25, -0.5, -0.5, x + 0.25, -0.2, 0.5)
+        }
+        s.box(-0.4, 2, 0.1, 7.4, 7.9, 0.42)
+        s.box(-0.5, 7.8, 0.1, 7.5, 8.1, 0.5)
+        s.box(-0.5, 1.8, 0.1, 7.5, 2.1, 0.5)
+        s.box(-0.5, 2.1, 0.1, -0.3, 7.8, 0.5)
+        s.box(7.3, 2.1, 0.1, 7.5, 7.8, 0.5)
         return s.b.finish()
     }
 

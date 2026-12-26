@@ -81,6 +81,7 @@ void Builder::down(float x, float y) {
 
 void Builder::move(float x, float y) {
   hover(x, y);
+  if (tool_.mode == Mode::Operate) refresh(), touch_.screen ? engine_.onBoard(touch_.screen, touch_.x, touch_.y, false) : void();
   if (!lift_) return;
   const auto now = height();
   if (!now) return;
@@ -90,6 +91,7 @@ void Builder::move(float x, float y) {
 
 void Builder::up(float x, float y, float moved) {
   hover(x, y);
+  engine_.offBoard();
   // One that was not drawn along opens, or shuts.
   if (const auto lift = std::exchange(lift_, {}); lift && moved < 4) engine_.act(Set{lift->gate, lift->open > 0 ? 0.0f : 1.0f}, {});
   if (!drag_) return;

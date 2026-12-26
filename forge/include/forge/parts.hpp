@@ -138,6 +138,8 @@ struct PartDef {
   /// The end of a separator that gives water.
   static constexpr uint8_t kWaterEnd = 2;
   Oil oil = Oil::No;
+  /// A survey board, with a map on it.
+  bool board = false;
   /// A radio mast, so many cells high over the ground.
   std::optional<float> mast;
   /// Where the wires are tied, by side: m from the origin of its model. A cable

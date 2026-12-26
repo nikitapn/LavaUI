@@ -185,6 +185,12 @@ class Engine {
   /// on a touchscreen.
   uint8_t aimedAt() const { return aimedAt_; }
   const ScreenView::Touch& touch() const { return touch_; }
+  /// The hand at a survey board: what it holds stays with it from one touch
+  /// to the next, but not to another board.
+  const MapHand& hand(EntityId board);
+  /// The pointer there goes down, moves, or comes up.
+  void onBoard(EntityId board, float x, float y, bool down);
+  void offBoard();
   /// Has a controller run what is given, or what it has, or stop.
   void program(PartRef controller, bool run, std::string source, bool wipe = false);
   /// The laptop's own, which is only there in a world that runs here.
@@ -251,6 +257,7 @@ class Engine {
   void answer(const Changes& changes);
   Simulation& own();
   void moveCamera(float seconds);
+  void lean(Vec3 up, float seconds);
   void turn(float dx, float dy);
   /// Those aboard look about in the ship, and turn with it.
   Input inputOf(EntityId player);
@@ -337,6 +344,10 @@ class Engine {
   /// The touchscreen that is before them, or that they work: then the mouse
   /// moves a cursor there, and the keys nobody.
   ScreenView::Touch touch_;
+  MapHand hand_;
+  /// How far the camera has gone from where it was to before a board, 0 to 1.
+  float leaning_ = 0;
+  EntityId handAt_;
   float touchFar_ = 0;
   double pressed_ = 0;
   float distance_ = 4, room_ = 4;

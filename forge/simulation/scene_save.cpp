@@ -244,7 +244,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       if (pulls == usual) drop(*v, "gravity");
       else (*v)["gravity"] = number(pulls);
     }
-    drop(*v, "oilFields"), drop(*v, "wells"), drop(*v, "veins"), drop(*v, "seeps");
+    drop(*v, "oilFields"), drop(*v, "wells"), drop(*v, "veins"), drop(*v, "seeps"), drop(*v, "sheets");
     const auto put = [&](const char* list, const auto& is) {
       std::string written;
       Json j;
@@ -253,6 +253,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
     };
     for (const OilField& f : in.fields) put("oilFields", f);
     for (const Seep& s : in.seeps) put("seeps", s);
+    for (const MapSheet& s : in.sheets) put("sheets", s);
     // Nobody found any: then it is as if nobody had looked.
     if (std::ranges::any_of(in.veins, &Lode::known))
       for (const Lode& l : in.veins) put("veins", l);
@@ -644,7 +645,7 @@ std::string reworld(const std::filesystem::path& file, const Reworld& how, int32
     const Json* sea = under(v, "seaLevel");
     const std::optional<double> stood = sea && !sea->holds<std::nullptr_t>() ? std::optional(sea->as<double>()) : std::nullopt;
     if (other)
-      for (const char* key : {"file", "springs", "oilFields", "wells", "veins", "seeps"}) drop(v, key);
+      for (const char* key : {"file", "springs", "oilFields", "wells", "veins", "seeps", "sheets"}) drop(v, key);
     if (other || (how.sea && *how.sea != stood))
       for (const char* key : {"waterFile", "waterEnd", "waterHeldCells", "waterHeldVolumes", "waterRivers"}) drop(v, key);
     if (how.gravity) v["gravity"] = number(*how.gravity);

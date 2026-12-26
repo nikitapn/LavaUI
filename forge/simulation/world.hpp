@@ -311,6 +311,7 @@ struct Land {
   std::vector<Lode> veins;
   /// Where groundwater comes in.
   std::vector<Seep> seeps;
+  std::vector<MapSheet> sheets;
   /// What burns, as everybody was told.
   std::vector<Fire> fires;
   std::optional<Around> around;
@@ -530,6 +531,7 @@ struct Simulation::World {
   void readScreens(const Signals& signals);
   std::optional<ScreenState> screen(EntityId id) const;
   Outcome design(const Design& how);
+  Outcome draw(const Draw& how);
   Outcome press(const Press& how);
   uint64_t presses = 0;
   /// What a program means by a number: construct times 100000 and the part, or
@@ -555,6 +557,7 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Program& how);
   Outcome act(entt::entity player, const Press& how);
   Outcome act(entt::entity player, const Design& how);
+  Outcome act(entt::entity player, const Draw& how);
   bool within(entt::entity player, DVec3 at, double far) const;
   double wide(const Machine& m) const;
   void answer(const Request& request);
@@ -635,6 +638,7 @@ struct Simulation::World {
   void smother(Land& in, const Cut& cut);
   void burn(double seconds);
   std::string callFor(PartRef part) const;
+  uint32_t sheetFor(Land& in, DVec3 at);
   std::vector<Beacon> beacons(WorldId where) const;
   void listenRound();
   double sinceFire = 0;
