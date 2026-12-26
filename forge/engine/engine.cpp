@@ -1311,7 +1311,8 @@ void Engine::draw() {
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);
   if (fence == -2) {
-    if (display_) display_->notice("A frame could not be drawn.");
+    static int rate = -1;
+    if (display_ && (++rate % 120 == 0)) display_->notice("A frame could not be drawn.");
     for (const Wanted& w : std::exchange(pictures_, {})) w.then({}, "the frame could not be drawn");
     return;
   }

@@ -30,6 +30,7 @@ final class ForgeSession: @unchecked Sendable {
 
     var status: EngineLink.Status = .starting
     var scene = SceneSummary(nodes: [], selected: -1, paused: false)
+    private var noticeTask: Task<Void, Never>?
     var notice: String?
     var framesPerSecond = 0
     var fullscreen = false
@@ -314,9 +315,20 @@ final class ForgeSession: @unchecked Sendable {
         link.onOpenHmi = { [unowned self] panelId in
             openHMIBuilder(panelId: panelId)
         }
-        link.onNotice = { [unowned self] in notice = $0 }
+        link.onNotice = { [unowned self] in showNotice($0) }
         link.onRate = { [unowned self] in framesPerSecond = $0 }
         builder?.onEvent = { [unowned self] in buildEvent($0) }
+    }
+    
+    func showNotice(_ newNotice: String, duration: Duration = .seconds(3)) {
+        noticeTask?.cancel()
+        notice = newNotice
+
+        noticeTask = Task {
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            notice = nil
+        }
     }
 
     /// Main thread, from the first frame.
@@ -324,7 +336,7 @@ final class ForgeSession: @unchecked Sendable {
         link.start()
         guard let builder else { return }
         guard builder.exists else {
-            notice = "No scripts package at \(builder.package) (it needs a Package.swift)."
+            showNotice("No scripts package at \(builder.package) (it needs a Package.swift).")
             return
         }
         builder.start()
@@ -547,7 +559,7 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SaveScene") { [self] engine in
             try await engine.saveScene(path: path)
             MainQueue.async { [self] in
-                notice = "Saved \((path as NSString).lastPathComponent)"
+                showNotice("Saved \((path as NSString).lastPathComponent)")
             }
         }
     }
@@ -743,7 +755,7 @@ final class ForgeSession: @unchecked Sendable {
         }
         if !handled, !ignored.isEmpty {
             let names = ignored.map(\.lastPathComponent).joined(separator: ", ")
-            notice = "Unsupported file: \(names) (drop .glb, .gltf, .hdr, or a cubemap folder)"
+            showNotice("Unsupported file: \(names) (drop .glb, .gltf, .hdr, or a cubemap folder)")
         }
     }
 
@@ -966,7 +978,7 @@ final class ForgeSession: @unchecked Sendable {
         stampLoading = false
         if !error.isEmpty {
             stampPath = nil
-            notice = "Stamp: \(error)"
+            showNotice("Stamp: \(error)")
             return
         }
         // Start at the size it was modelled at, the one thing the file says.
@@ -1126,7 +1138,7 @@ final class ForgeSession: @unchecked Sendable {
             MainQueue.async { [self] in
                 if !report.skipped.isEmpty {
                     let file = (path as NSString).lastPathComponent
-                    notice = "\(file): skipped \(report.skipped.joined(separator: "; "))"
+                    showNotice("\(file): skipped \(report.skipped.joined(separator: "; "))")
                 }
                 if select { self.select(report.root) }
             }
@@ -1177,7 +1189,7 @@ final class ForgeSession: @unchecked Sendable {
             guard let self else { return }
             isSwitchingRayTracing = false
             if let failure {
-                notice = failure
+                showNotice(failure, duration: .seconds(10))
                 return
             }
             rayTracingEnabled = enabled
@@ -1240,8 +1252,8 @@ final class ForgeSession: @unchecked Sendable {
         case .stopped:
             if let loadAsked, !crashAsked {
                 heldBack = loadAsked
-                notice = "The engine stopped while running the scripts. They stay unloaded until they are "
-                    + "rebuilt: fix them and save."
+                showNotice("The engine stopped while running the scripts. They stay unloaded until they are "
+                    + "rebuilt: fix them and save.")
             }
             crashAsked = false
             loadAsked = nil

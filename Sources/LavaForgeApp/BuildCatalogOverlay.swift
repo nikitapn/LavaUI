@@ -219,7 +219,7 @@ struct BuildCatalogOverlay: View {
             padding: 4
         )
 
-        VStack(width: .pt(560), height: .pt(435), spacing: 0) {
+        VStack(width: .pt(900), height: .pt(700), spacing: 0) {
             // MARK: Header
             HStack(alignment: .center, spacing: 8) {
                 Text("Build Catalog", color: Theme.current.textPrimary, font: Self.titleFont)
@@ -461,6 +461,7 @@ private struct CatalogBranchView: View {
             .hoverBackground(Theme.current.hover)
             .cursor(.pointer)
             .agentId("catalog-branch-\(node.id)")
+            .hoverSnap(true)
 
             if expanded {
                 // Nested child branches
@@ -512,6 +513,7 @@ private struct CatalogBranchView: View {
                             state.highlightedPartId = part.id
                         }
                     }
+                    .hoverSnap(true)
                     .scrollIntoView(when: isHighlighted && state.scrollToHighlighted)
                     .agentId("catalog-part-\(part.id)")
                 }

@@ -1,8 +1,9 @@
 # Forge navigation, surveying and diegetic maps
 
-**Status: phases 1 (radio beacons), 2 (survey board), 3 (two drills) and 4 (compass and map in the hand) are built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
-in [forge-cpp-rewrite.md](forge-cpp-rewrite.md). Numbers marked *guess* are to
-be tuned by playing.
+**Status: phases 1 (radio beacons), 2 (survey board), 3 (two drills) 
+and 4 (compass and map in the hand) are built, the rest is proposed.** Builds 
+on [geology](forge-geology.md) and the C++ runtime in [forge-cpp-rewrite.md](forge-cpp-rewrite.md).
+Numbers marked *guess* are to be tuned by playing.
 
 **Design rule — earn your HUD.** The game has **no screen-space HUD** (no
 minimap, no compass bar, no GPS coordinates, no floating waypoints) in the
@@ -66,8 +67,7 @@ A single physical 3D tool (Blender mesh held in first-person view, no 2D HUD):
   - Optional mid-game **VOR/DME** upgrade adds a slant-range distance readout
     (`km`), allowing a position fix from a single hilltop beacon.
 
-**As built** ([held.cpp](../forge/client/held.cpp),
-[make_held.py](../tools/forge-parts/make_held.py)): `N` takes the compass with its
+**As built** ([held.cpp](../forge/client/held.cpp), [make_held.py](../tools/forge-parts/make_held.py)): `N` takes the compass with its
 receiver out, and puts it away again. The card swings to north like a heavy one,
 the white mark at the top is where one looks, and the amber needle points on the card
 at the bearing one is at from the beacon, which the display says in degrees. The

@@ -53,4 +53,5 @@ build-forge
 /scratch
 
 # Hundreds of MB, over GitHub's limit; docs/forge-planet-assets.md has the bake command
-/Examples/ForgeWorld/Home.planet
+/Examples/ForgeWorld/Home*
+/Examples/ForgeWorld/Moon*

@@ -21,7 +21,6 @@ struct ForgeView: View {
 
         return VStack(flexGrow: 1, spacing: 0) {
             if !session.fullscreen { Toolbar(session: session) }
-            if !session.fullscreen, let notice = session.notice { noticeBar(notice) }
             // The engine refreshes these when bindings change.
             if !session.fullscreen, !session.scene.scriptProblems.isEmpty {
                 ProblemsBar(problems: session.scene.scriptProblems)
@@ -70,6 +69,10 @@ struct ForgeView: View {
                 .border(.accent, width: 2)
             }
         }
+        .overlay(alignment: .bottomTrailing, insets: EdgeInsets(bottom: 12, trailing: 32),
+                 style: OverlayStyle(background: Theme.current.panel.lightened(0.35), cornerRadius: 8, padding: 0)) { 
+            if let notice = session.notice { noticeBar(notice) }
+         }
     }
 
     /// Sculpt brush shapes by `sculptShape`, for the toolbar and the panel.
@@ -245,17 +248,14 @@ struct ForgeView: View {
     }
 
     private func noticeBar(_ message: String) -> some View {
-        HStack(height: .pt(32), padding: 8, alignment: .center, spacing: 8) {
+        VStack(padding: 8, alignment: .center, spacing: 8) {
             Text(message, color: Theme.current.textPrimary, lineLimit: 1)
-                .flexShrink(1)
                 .agentId("notice")
-            Spacer()
             Text("Dismiss", color: .accent, onClick: { session.notice = nil })
                 .padding(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
                 .cornerRadius(4)
                 .cursor(.pointer)
         }
-        .background(Theme.current.panel)
     }
 }
 
@@ -670,173 +670,171 @@ private struct Viewport: View {
         .flexGrow(1)
         .agentId("viewport")
         .overlay(alignment: .topLeading, inset: 10) {
-            if !session.fullscreen {
-                // Sculpt controls get a row of their own: on one row with the
-                // modes they ran under the shading menu at the viewport's
-                // other corner, hiding Undo even before stamps added theirs.
-                VStack(alignment: .start, spacing: 4) {
+            // Sculpt controls get a row of their own: on one row with the
+            // modes they ran under the shading menu at the viewport's
+            // other corner, hiding Undo even before stamps added theirs.
+            VStack(alignment: .start, spacing: 4) {
+                HStack(padding: 3, alignment: .center, spacing: 2) {
+                    Button("Move", style: (!session.sculptActive && !session.buildActive && mode == .move) ? gizmoActive : gizmoBtn) {
+                        if session.sculptActive { session.setSculpt(active: false) }
+                        if session.buildActive { session.setBuild(active: false) }
+                        session.setGizmoMode(.move)
+                    }
+                    .agentId("mode-move")
+                    Button("Rotate", style: (!session.sculptActive && !session.buildActive && mode == .rotate) ? gizmoActive : gizmoBtn) {
+                        if session.sculptActive { session.setSculpt(active: false) }
+                        if session.buildActive { session.setBuild(active: false) }
+                        session.setGizmoMode(.rotate)
+                    }
+                    .agentId("mode-rotate")
+                    Button("Scale", style: (!session.sculptActive && !session.buildActive && mode == .scale) ? gizmoActive : gizmoBtn) {
+                        if session.sculptActive { session.setSculpt(active: false) }
+                        if session.buildActive { session.setBuild(active: false) }
+                        session.setGizmoMode(.scale)
+                    }
+                    .agentId("mode-scale")
+                    if session.voxelSelected {
+                        Button("Sculpt", style: session.sculptActive ? gizmoActive : gizmoBtn) {
+                            if !session.sculptActive && session.buildActive { session.setBuild(active: false) }
+                            session.setSculpt(active: !session.sculptActive)
+                        }
+                        .agentId("mode-sculpt")
+                    }
+                    Button("Build", style: session.buildActive ? gizmoActive : gizmoBtn) {
+                        session.setBuild(active: !session.buildActive)
+                    }
+                    .agentId("mode-build")
+                    Button("Walk", style: session.isWalking ? gizmoActive : gizmoBtn) {
+                        session.setWalking(!session.isWalking)
+                    }
+                    .agentId("mode-walk")
+                    Button("Laptop", style: session.showsLaptop ? gizmoActive : gizmoBtn) {
+                        session.toggleLaptop()
+                    }
+                    .agentId("mode-laptop")
+                }
+                .background(Theme.current.panel.opacity(0.88))
+                .cornerRadius(7)
+                if session.buildActive {
                     HStack(padding: 3, alignment: .center, spacing: 2) {
-                        Button("Move", style: (!session.sculptActive && !session.buildActive && mode == .move) ? gizmoActive : gizmoBtn) {
-                            if session.sculptActive { session.setSculpt(active: false) }
-                            if session.buildActive { session.setBuild(active: false) }
-                            session.setGizmoMode(.move)
+                        let modeLabels = ["Place", "Route", "Delete", "Operate", "Cable"]
+                        let modeLabel = modeLabels[Int(session.buildMode) % 5]
+                        Button(modeLabel, style: gizmoActive) {
+                            session.setBuild(mode: (session.buildMode + 1) % 5)
                         }
-                        .agentId("mode-move")
-                        Button("Rotate", style: (!session.sculptActive && !session.buildActive && mode == .rotate) ? gizmoActive : gizmoBtn) {
-                            if session.sculptActive { session.setSculpt(active: false) }
-                            if session.buildActive { session.setBuild(active: false) }
-                            session.setGizmoMode(.rotate)
-                        }
-                        .agentId("mode-rotate")
-                        Button("Scale", style: (!session.sculptActive && !session.buildActive && mode == .scale) ? gizmoActive : gizmoBtn) {
-                            if session.sculptActive { session.setSculpt(active: false) }
-                            if session.buildActive { session.setBuild(active: false) }
-                            session.setGizmoMode(.scale)
-                        }
-                        .agentId("mode-scale")
-                        if session.voxelSelected {
-                            Button("Sculpt", style: session.sculptActive ? gizmoActive : gizmoBtn) {
-                                if !session.sculptActive && session.buildActive { session.setBuild(active: false) }
-                                session.setSculpt(active: !session.sculptActive)
+                        .agentId("build-mode")
+                        if session.buildMode >= 3 {
+                            Text(session.buildMode == 3
+                                    ? "Click a gate or turbine to open or shut it, drag a gate to set it"
+                                    : "Click two power parts to tie a cable, or to take it away", color: Theme.current.textSecondary)
+                                .padding(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
+                        } else {
+                            let partDef = PartCatalog.default[session.buildPartId]
+                            let partTitle = partDef?.displayName ?? session.buildPartId
+                            let catalogLabel = (session.showsBuildCatalog ? "▾ " : "▸ ") + partTitle
+                            Button(catalogLabel, style: session.showsBuildCatalog ? gizmoActive : gizmoBtn) {
+                                session.toggleBuildCatalog()
                             }
-                            .agentId("mode-sculpt")
+                            .agentId("build-catalog-toggle")
+                            if partDef?.isGreedyMeshable == true {
+                                Button(session.buildMaterial.displayName, style: gizmoBtn) {
+                                    session.setBuild(material: session.buildMaterial.next)
+                                }
+                                .agentId("build-material")
+                            }
+                            let snapOptions: [UInt8] = [1, 2, 4]
+                            let snapIdx = snapOptions.firstIndex(of: session.buildSnapCells) ?? 0
+                            let snapText = String(format: "%.2fm", Float(session.buildSnapCells) * kDefaultBuildCellSize)
+                            Button(snapText, style: gizmoBtn) {
+                                session.setBuild(snapCells: snapOptions[(snapIdx + 1) % snapOptions.count])
+                            }
+                            .agentId("build-snap")
+                            Button("↻ Yaw", style: gizmoBtn) {
+                                session.setBuild(rot: session.buildRot.rotatedYaw90())
+                            }
+                            .agentId("build-yaw")
+                            Button("↻ Pitch", style: gizmoBtn) {
+                                session.setBuild(rot: session.buildRot.rotatedPitch90())
+                            }
+                            .agentId("build-pitch")
+                            Button("Port", style: gizmoBtn) {
+                                session.setBuild(portIndex: session.buildPortIndex &+ 1)
+                            }
+                            .agentId("build-port")
                         }
-                        Button("Build", style: session.buildActive ? gizmoActive : gizmoBtn) {
-                            session.setBuild(active: !session.buildActive)
+                        Button("Undo", style: gizmoBtn) {
+                            session.undo()
                         }
-                        .agentId("mode-build")
-                        Button("Walk", style: session.isWalking ? gizmoActive : gizmoBtn) {
-                            session.setWalking(!session.isWalking)
-                        }
-                        .agentId("mode-walk")
-                        Button("Laptop", style: session.showsLaptop ? gizmoActive : gizmoBtn) {
-                            session.toggleLaptop()
-                        }
-                        .agentId("mode-laptop")
+                        .agentId("build-undo")
                     }
                     .background(Theme.current.panel.opacity(0.88))
                     .cornerRadius(7)
-                    if session.buildActive {
-                        HStack(padding: 3, alignment: .center, spacing: 2) {
-                            let modeLabels = ["Place", "Route", "Delete", "Operate", "Cable"]
-                            let modeLabel = modeLabels[Int(session.buildMode) % 5]
-                            Button(modeLabel, style: gizmoActive) {
-                                session.setBuild(mode: (session.buildMode + 1) % 5)
+                }
+                if session.voxelSelected && session.sculptActive {
+                    HStack(padding: 3, alignment: .center, spacing: 2) {
+                        let opLabel = ForgeSession.sculptOpLabels[Int(session.sculptOp) % ForgeSession.sculptOpLabels.count]
+                        let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
+                        let matLabel = matLabels[Int(session.sculptMaterial) % matLabels.count]
+                        Button(opLabel, style: gizmoActive) {
+                            session.setSculpt(op: (session.sculptOp + 1) % ForgeSession.sculptOps)
+                        }
+                        if session.springBrush {
+                            Button("−", style: gizmoBtn) {
+                                session.setSpringFlow(session.springFlow * 0.8)
                             }
-                            .agentId("build-mode")
-                            if session.buildMode >= 3 {
-                                Text(session.buildMode == 3
-                                        ? "Click a gate or turbine to open or shut it, drag a gate to set it"
-                                        : "Click two power parts to tie a cable, or to take it away", color: Theme.current.textSecondary)
-                                    .padding(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
-                            } else {
-                                let partDef = PartCatalog.default[session.buildPartId]
-                                let partTitle = partDef?.displayName ?? session.buildPartId
-                                let catalogLabel = (session.showsBuildCatalog ? "▾ " : "▸ ") + partTitle
-                                Button(catalogLabel, style: session.showsBuildCatalog ? gizmoActive : gizmoBtn) {
-                                    session.toggleBuildCatalog()
-                                }
-                                .agentId("build-catalog-toggle")
-                                if partDef?.isGreedyMeshable == true {
-                                    Button(session.buildMaterial.displayName, style: gizmoBtn) {
-                                        session.setBuild(material: session.buildMaterial.next)
-                                    }
-                                    .agentId("build-material")
-                                }
-                                let snapOptions: [UInt8] = [1, 2, 4]
-                                let snapIdx = snapOptions.firstIndex(of: session.buildSnapCells) ?? 0
-                                let snapText = String(format: "%.2fm", Float(session.buildSnapCells) * kDefaultBuildCellSize)
-                                Button(snapText, style: gizmoBtn) {
-                                    session.setBuild(snapCells: snapOptions[(snapIdx + 1) % snapOptions.count])
-                                }
-                                .agentId("build-snap")
-                                Button("↻ Yaw", style: gizmoBtn) {
-                                    session.setBuild(rot: session.buildRot.rotatedYaw90())
-                                }
-                                .agentId("build-yaw")
-                                Button("↻ Pitch", style: gizmoBtn) {
-                                    session.setBuild(rot: session.buildRot.rotatedPitch90())
-                                }
-                                .agentId("build-pitch")
-                                Button("Port", style: gizmoBtn) {
-                                    session.setBuild(portIndex: session.buildPortIndex &+ 1)
-                                }
-                                .agentId("build-port")
+                            Text(SpringSection.flowText(session.springFlow), color: Theme.current.textSecondary)
+                                .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                            Button("+", style: gizmoBtn) {
+                                session.setSpringFlow(session.springFlow * 1.25)
                             }
+                            // Springs are the scene's: its undo, not the terrain's.
                             Button("Undo", style: gizmoBtn) {
                                 session.undo()
                             }
-                            .agentId("build-undo")
-                        }
-                        .background(Theme.current.panel.opacity(0.88))
-                        .cornerRadius(7)
-                    }
-                    if session.voxelSelected && session.sculptActive {
-                        HStack(padding: 3, alignment: .center, spacing: 2) {
-                            let opLabel = ForgeSession.sculptOpLabels[Int(session.sculptOp) % ForgeSession.sculptOpLabels.count]
-                            let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
-                            let matLabel = matLabels[Int(session.sculptMaterial) % matLabels.count]
-                            Button(opLabel, style: gizmoActive) {
-                                session.setSculpt(op: (session.sculptOp + 1) % ForgeSession.sculptOps)
+                        } else {
+                            Button(matLabel, style: gizmoBtn) {
+                                session.setSculpt(material: (session.sculptMaterial + 1) % 5)
                             }
-                            if session.springBrush {
-                                Button("−", style: gizmoBtn) {
-                                    session.setSpringFlow(session.springFlow * 0.8)
+                            Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: gizmoBtn) {
+                                session.setSculpt(shape: (session.sculptShape + 1) % 3)
+                            }
+                            .agentId("sculpt-shape")
+                            Button(session.sculptPlacement == 1 ? "Free" : "Surface",
+                                   style: session.sculptPlacement == 1 ? gizmoActive : gizmoBtn) {
+                                session.setSculpt(placement: (session.sculptPlacement + 1) % 2)
+                            }
+                            .agentId("sculpt-placement")
+                            if session.sculptShape == 2 {
+                                // Kept to two buttons: the toolbar shares the
+                                // viewport's top edge with the shading menu. The
+                                // panel has the yaw slider for anything finer.
+                                Button(session.stampLoading ? "Baking…" : Self.short(session.stampName) ?? "Load…",
+                                       style: session.stampPath == nil ? gizmoActive : gizmoBtn,
+                                       isEnabled: !session.stampLoading) {
+                                    session.loadStampDialog()
                                 }
-                                Text(SpringSection.flowText(session.springFlow), color: Theme.current.textSecondary)
-                                    .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
-                                Button("+", style: gizmoBtn) {
-                                    session.setSpringFlow(session.springFlow * 1.25)
+                                .agentId("stamp-load")
+                                Button("↻ \(Int(session.sculptYaw.rounded()))°", style: gizmoBtn) {
+                                    session.setSculpt(yaw: session.sculptYaw + 15)
                                 }
-                                // Springs are the scene's: its undo, not the terrain's.
-                                Button("Undo", style: gizmoBtn) {
-                                    session.undo()
-                                }
-                            } else {
-                                Button(matLabel, style: gizmoBtn) {
-                                    session.setSculpt(material: (session.sculptMaterial + 1) % 5)
-                                }
-                                Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: gizmoBtn) {
-                                    session.setSculpt(shape: (session.sculptShape + 1) % 3)
-                                }
-                                .agentId("sculpt-shape")
-                                Button(session.sculptPlacement == 1 ? "Free" : "Surface",
-                                       style: session.sculptPlacement == 1 ? gizmoActive : gizmoBtn) {
-                                    session.setSculpt(placement: (session.sculptPlacement + 1) % 2)
-                                }
-                                .agentId("sculpt-placement")
-                                if session.sculptShape == 2 {
-                                    // Kept to two buttons: the toolbar shares the
-                                    // viewport's top edge with the shading menu. The
-                                    // panel has the yaw slider for anything finer.
-                                    Button(session.stampLoading ? "Baking…" : Self.short(session.stampName) ?? "Load…",
-                                           style: session.stampPath == nil ? gizmoActive : gizmoBtn,
-                                           isEnabled: !session.stampLoading) {
-                                        session.loadStampDialog()
-                                    }
-                                    .agentId("stamp-load")
-                                    Button("↻ \(Int(session.sculptYaw.rounded()))°", style: gizmoBtn) {
-                                        session.setSculpt(yaw: session.sculptYaw + 15)
-                                    }
-                                    .agentId("stamp-yaw")
-                                }
-                                Button("−", style: gizmoBtn) {
-                                    session.setSculpt(radius: session.sculptRadius * 0.8)
-                                }
-                                Text(String(format: session.sculptRadius >= 100 ? "%.0f" : "%.1f", session.sculptRadius),
-                                     color: Theme.current.textSecondary)
-                                    .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
-                                Button("+", style: gizmoBtn) {
-                                    session.setSculpt(radius: session.sculptRadius * 1.25)
-                                }
-                                Button("Undo", style: gizmoBtn) {
-                                    session.sculptUndo()
-                                }
+                                .agentId("stamp-yaw")
+                            }
+                            Button("−", style: gizmoBtn) {
+                                session.setSculpt(radius: session.sculptRadius * 0.8)
+                            }
+                            Text(String(format: session.sculptRadius >= 100 ? "%.0f" : "%.1f", session.sculptRadius),
+                                 color: Theme.current.textSecondary)
+                                .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                            Button("+", style: gizmoBtn) {
+                                session.setSculpt(radius: session.sculptRadius * 1.25)
+                            }
+                            Button("Undo", style: gizmoBtn) {
+                                session.sculptUndo()
                             }
                         }
-                        .background(Theme.current.panel.opacity(0.88))
-                        .cornerRadius(7)
                     }
+                    .background(Theme.current.panel.opacity(0.88))
+                    .cornerRadius(7)
                 }
             }
         }
@@ -870,7 +868,7 @@ private struct Viewport: View {
         }
         .overlay(alignment: .topTrailing, inset: 10) {
             // Whoever walks has a compass for that. Tab brings it back.
-            if !session.fullscreen && !session.walkPointerHeld {
+            if !session.walkPointerHeld {
                 VStack(alignment: .end, spacing: 6) {
                     HStack(alignment: .center, spacing: 6) {
                         Button("Stats", style: session.showsPerfOverlay ? gizmoActive : gizmoBtn) {
@@ -896,8 +894,8 @@ private struct Viewport: View {
                 }
             }
         }
-        .overlay(alignment: .topLeading, insets: EdgeInsets(top: 102, leading: 10)) {
-            if !session.fullscreen && session.buildActive && session.showsBuildCatalog {
+        .overlay(alignment: .center, insets: EdgeInsets(top: 102, leading: 10, bottom: 102, trailing: 10)) {
+            if session.buildActive && session.showsBuildCatalog {
                 BuildCatalogOverlay(
                     catalog: .default,
                     selectedPartId: session.buildPartId,
@@ -934,7 +932,7 @@ private struct Viewport: View {
             }
         }
         .overlay(alignment: .center, inset: 10) {
-            if !session.fullscreen && session.showsLaptop {
+            if session.showsLaptop {
                 LaptopOverlay(
                     state: session.laptopState,
                     onDeploy: { session.plcDeploy() },
@@ -944,7 +942,7 @@ private struct Viewport: View {
                     onClose: { session.showsLaptop = false }
                 )
             }
-            if !session.fullscreen && session.showsHMIBuilder {
+            if session.showsHMIBuilder {
                 HMIBuilderOverlay(
                     state: session.hmiBuilderState,
                     onSave: { session.saveHMILayout() },
