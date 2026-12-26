@@ -22,6 +22,11 @@ struct Mesh {
 
 /// In cells: how high the wheel of a drill is, how near to it what hangs there
 /// comes, and how far it goes down with each pipe.
+/// In cells: where the wheel of a thumper is, how long the rope is when the weight is up,
+/// and how far that falls.
+struct ThumperLook {
+  static constexpr float kTop = 41, kRest = 7.5f, kFalls = 22;
+};
 struct DrillLook {
   static constexpr float kTop = 56, kRest = 3, kPipe = 36;
   /// How much larger a rig is than a drill for cores.
@@ -45,6 +50,8 @@ struct ModelPiece {
     Lever,   ///< points down when it is off
     Flame,   ///< burns while it is on, the more flows the higher
     Mud,     ///< stands as high as there is of it, and rock falls off the belt
+    Weight,  ///< of a thumper: falls when that counts one more, and is pulled up
+    Sling,   ///< what it hangs on
     Fan,     ///< turns round its X while there is a frequency
   };
   Mesh mesh;

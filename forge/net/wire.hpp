@@ -353,7 +353,7 @@ void io(A& a, PiecesSpec& s) {
 template <class A>
 void io(A& a, GateSpec& s) { io(a, s.pose), io(a, s.half), io(a, s.rise); }
 template <class A>
-void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::WaterWell); }
+void io(A& a, PlumbingSpec& s) { io(a, s.is), io(a, s.at), io(a, s.head), io(a, s.oneWay), needs(a, s.is <= PlumbingSpec::Is::Thumper); }
 template <class A>
 void io(A& a, TurbineSpec& s) { io(a, s.pose), io(a, s.size), io(a, s.bore), io(a, s.height), io(a, s.volts), io(a, s.maxWatts), io(a, s.efficiency); }
 template <class A>
@@ -438,8 +438,13 @@ void io(A& a, ScreenLayout& l) { io(a, l.title), io(a, l.widgets), needs(a, l.so
 template <class A>
 void io(A& a, Bed& b) { io(a, b.is), io(a, b.to), needs(a, size_t(b.is) < kRocks && std::isfinite(b.to)); }
 template <class A>
+void io(A& a, Section& s) {
+  io(a, s.top), io(a, s.tall), io(a, s.rocks);
+  needs(a, std::isfinite(s.top) && s.tall > 0 && s.tall < 1000 && s.rocks.size() == Section::kAcross * Section::kDown && std::ranges::all_of(s.rocks, [](uint8_t r) { return r < kRocks || r == Section::kNothing; }));
+}
+template <class A>
 void io(A& a, Reading& r) {
-  io(a, r.value), io(a, r.is), io(a, r.top), io(a, r.beds);
+  io(a, r.value), io(a, r.is), io(a, r.top), io(a, r.beds), io(a, r.section);
   needs(a, r.is <= Reading::Is::Nothing && std::isfinite(r.top) && r.beds.size() <= kMostBeds);
 }
 template <class A>

@@ -19,6 +19,8 @@ public enum HMIBinding: Equatable, Codable, Sendable {
     case partPower(part: PartRef)
     /// How full it is, or the share of water in what it gives, %.
     case partShare(part: PartRef)
+    /// The layers that a seismic thumper hears under its line.
+    case line(part: PartRef)
     case plcSignal(path: String)
 }
 

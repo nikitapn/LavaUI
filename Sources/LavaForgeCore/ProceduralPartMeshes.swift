@@ -38,6 +38,7 @@ public enum ProceduralPartMeshes {
         case "logic.hmi":       return makeHMIHousing(cs: cs)
         case "logic.hmi.screen": return makeHMIScreenQuad(cs: cs)
         case "drill.core":      return makeCoreDrill(cs: cs)
+        case "seismic.thumper": return makeThumper(cs: cs)
         case "well.head":       return makeWellhead(cs: cs)
         case "well.preventer":  return makePreventer(cs: cs)
         case "drill.mud":       return makeMudTank(cs: cs)
@@ -644,6 +645,30 @@ public enum ProceduralPartMeshes {
         for z: Float in [2.6, 4, 5.4] { s.tube(18, 7.8, z, 31, 11.6, z, 0.5, nil, 8) }
         for z: Float in [2.6, 5.4] { s.tube(26, 10, z, 23, 0, z, 0.3, nil, 8) }
         s.tube(2, 8.4, 1.6, 2, 8.4, 6.4, 1, nil, 18)
+        return s.b.finish()
+    }
+
+    /// Four posts, and a weight that hangs between them.
+    private static func makeThumper(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        let ends: [Float] = [1.6, 17.4]
+        for x in ends {
+            for z in ends { s.tube(x, 0, z, x, 40, z, 0.95) }
+            for y: Float in [14, 27, 39] {
+                s.tube(1.6, y, x, 17.4, y, x, 0.45, nil, 10)
+                s.tube(x, y, 1.6, x, y, 17.4, 0.45, nil, 10)
+            }
+            for y: Float in [14.5, 27.5] {
+                s.tube(x, y, 1.6, x, y + 11, 17.4, 0.28, nil, 8)
+                s.tube(x, y, 17.4, x, y + 11, 1.6, 0.28, nil, 8)
+            }
+        }
+        s.box(0.4, 39.6, 7.5, 18.6, 41.4, 11.5)
+        s.box(7.5, 39.6, 0.4, 11.5, 41.4, 18.6)
+        s.tube(9.5, 42.4, 8.8, 9.5, 42.4, 10.2, 1.9, nil, 28)
+        s.tube(9.5, 32, 9.5, 9.5, 41, 9.5, 0.2, nil, 6)
+        s.tube(9.5, 25.5, 9.5, 9.5, 32.7, 9.5, 4.3, nil, 36)
+        s.box(4, 4, -0.2, 15, 9, 3.4)
         return s.b.finish()
     }
 

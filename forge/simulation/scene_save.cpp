@@ -466,6 +466,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
           if (const OilIn* has = registry.try_get<OilIn>(is.machine)) say("oil", !(has->held > 0) && !registry.all_of<Sump>(is.machine), number(float(has->held)));
           if (const Drill* d = registry.try_get<Drill>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
           if (const WaterWell* d = registry.try_get<WaterWell>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
+          if (const Thumper* t = registry.try_get<Thumper>(is.machine)) say("drilled", t->thumps == 0, number(float(t->thumps)));
           if (const Touchscreen* screen = registry.try_get<Touchscreen>(is.machine)) {
             Json layout;
             if (screen->own && glz::read_json(layout, screen->layout.written())) return undo("a touchscreen cannot be written down");
@@ -497,7 +498,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
   // MARK: The rest
   // Whoever has the file can work out where the oil is. Without it what the
   // drills found would be something else the next time.
-  if (!registry.storage<Drill>().empty() || std::ranges::any_of(lands, [](const auto& in) { return !in->fields.empty() || !in->seeps.empty() || std::ranges::any_of(in->veins, &Lode::known); }) || !registry.storage<Well>().empty()) scene["geology"]["seed"] = int64_t(geologySeed);
+  if (!registry.storage<Drill>().empty() || !registry.storage<Thumper>().empty() || std::ranges::any_of(lands, [](const auto& in) { return !in->fields.empty() || !in->seeps.empty() || std::ranges::any_of(in->veins, &Lode::known); }) || !registry.storage<Well>().empty()) scene["geology"]["seed"] = int64_t(geologySeed);
   if (surrounding.empty()) drop(scene, "environment");
   else if (const std::string old = text(under(scene, "environment")); old.empty() || (authored.folder / old).lexically_normal() != fs::path(surrounding) || (folder != authored.folder && fs::path(old).is_relative()))
     scene["environment"] = fs::proximate(surrounding, folder, failed).string();

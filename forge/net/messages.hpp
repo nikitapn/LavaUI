@@ -8,7 +8,7 @@
 namespace forge::net {
 
 /// Another one is another protocol: nobody plays together across it.
-constexpr uint32_t kVersion = 18;
+constexpr uint32_t kVersion = 19;
 /// The most a fresh packet holds. NPRPC sends up to 1286 bytes in a datagram
 /// with what it adds itself.
 constexpr size_t kFreshBytes = 1100;
@@ -110,6 +110,11 @@ struct Veins {
   WorldId on = 0;
   std::vector<Vein> veins;
 };
+/// What burns there, all of it.
+struct Fires {
+  WorldId on = 0;
+  std::vector<Fire> fires;
+};
 /// How the rivers differ from when they rest, all of it.
 struct Rivers {
   WorldId on = 0;
@@ -151,7 +156,7 @@ struct LongReadings {
 constexpr size_t kLongReadings = 500;
 
 using ToServer = std::variant<Hello, Ready, Ask, Look>;
-using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers, Heavens, Shows, Screens, LongReadings, Veins>;
+using ToClient = std::variant<Refused, Welcome, Part, Added, Whole, Removed, Cuts, You, Answer, Levels, Rivers, Heavens, Shows, Screens, LongReadings, Veins, Fires>;
 
 template <class A>
 void io(A& a, Orbit& o) {
@@ -210,6 +215,10 @@ template <class A>
 void io(A& a, Rivers& m) { io(a, m.on), io(a, m.changes); }
 template <class A>
 void io(A& a, Veins& m) { io(a, m.on), io(a, m.veins); }
+template <class A>
+void io(A& a, Fire& f) { io(a, f.at), io(a, f.size), needs(a, f.size > 0 && f.size <= 100); }
+template <class A>
+void io(A& a, Fires& m) { io(a, m.on), io(a, m.fires); }
 template <class A>
 void io(A& a, Heavens& m) { io(a, m.sky); }
 template <class A>

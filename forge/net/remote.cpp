@@ -442,6 +442,10 @@ void Remote::sure(const Bytes& bytes) {
       if (veins_[found->on].size() >= 4096) break;
       veins_[found->on].push_back(v), next_.veins.push_back({found->on, v});
     }
+  } else if (auto* now = std::get_if<Fires>(&*message)) {
+    if (now->on >= copies_.size()) return fail(kNowhere);
+    fires_.resize(copies_.size());
+    fires_[now->on] = std::move(now->fires), next_.fires.push_back(now->on);
   } else if (auto* change = std::get_if<Levels>(&*message)) {
     if (change->on >= copies_.size()) return fail(kNowhere);
     in(change->on).levels.push_back(std::move(change->change));

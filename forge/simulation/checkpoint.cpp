@@ -408,6 +408,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       if (const Plumbing* p = registry.try_get<Plumbing>(part.machine)) one.head = p->spec.head, one.oneWay = p->spec.oneWay;
       if (const Drill* d = registry.try_get<Drill>(part.machine)) one.drilled = d->depth;
       if (const WaterWell* d = registry.try_get<WaterWell>(part.machine)) one.drilled = d->depth;
+      if (const Thumper* t = registry.try_get<Thumper>(part.machine)) one.drilled = t->thumps;
       if (const OilIn* has = registry.try_get<OilIn>(part.machine)) one.oil = has->held;
       if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
       if (const Touchscreen* t = registry.try_get<Touchscreen>(part.machine)) {

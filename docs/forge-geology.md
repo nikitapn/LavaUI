@@ -1,6 +1,6 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed. Steps 0 to 6 are built, the rest is not.** Numbers marked
+**Status: agreed. Steps 0 to 7 are built, the rest is not.** Numbers marked
 *guess* are to be tuned by playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
@@ -297,11 +297,45 @@ Each one can be played before the next is begun.
 | 4, built | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
 | 5, built | Ore veins | One vein is followed 30 m into a hill |
 | 6, built | Groundwater, drawdown, water well | A pit by the river drowns without pumps, and not with them |
-| 7 | Seismic thumper, fire | |
+| 7, built | Seismic thumper, fire | A dome is seen on a line of 480 m, and a gusher that nobody stops burns |
 
-The thumper gives the same layers as a core, blurred, for a whole line of places
-at once: quick and vague, where a core is slow and exact. Fire is last because
-nothing in the game burns yet.
+### The thumper
+
+A part (`seismic.thumper`, 400 V, 5 kW) in
+[seismic.cpp](../forge/simulation/seismic.cpp). Sixteen times, every four seconds,
+it drops a weight, and the ground gives way under it by up to 60 cm. Ears lie on
+a line of 480 m along its X, red to one side and green to the other, and light
+up as the blow goes by.
+
+- The rock is looked up once for 60 places, every 2 m down to 150 m, one place a
+  tick. That takes no digging and is kept nowhere: a save has only how many blows
+  there were.
+- A blow gives a picture in which each cell is what most of seven guesses round
+  it say. The guesses are off by up to 27 m to the side and 15 m up and down after
+  one blow, and by 8 m and 4.5 m after sixteen. So a thin layer is never clear.
+- It never says where oil is, or ore. It shows domes, and sandstone under shale: then a
+  core drill has to look.
+
+Two lines across each other find the middle of a dome.
+
+### Fire
+
+In [fire.cpp](../forge/simulation/fire.cpp). What burns is oil on the ground, by
+the places a well has soiled, and a gusher itself.
+
+| | |
+|---|---|
+| Sets it on fire | The flame of a separator within 12 m, a generator that runs within some 4 m, or a rig that runs for 30 s in what gushes up round it |
+| Goes on | To the places beside it after 3 s; each burns for 45 s and then has no oil any more |
+| A gusher | Burns as long as it flows, and soils nothing more meanwhile |
+| Puts it out | Water over 10 cm deep, a jet from a pipe within 5 m, earth on it, or digging it away. A gusher only by water, or by shutting it: preventer or wellhead |
+| Does | Stops every motor and engine within 3 m, and 9 m of a gusher, for as long as it burns. Nothing is lost |
+
+At most 256 places burn in a world at once. Guests are sent all of them when any
+changes, twice a second at most.
+
+Not there yet: oil in tanks and pipes does not burn, nor do people or what is
+built, and there is no wind.
 
 ## Tests
 
@@ -323,5 +357,5 @@ nothing in the game burns yet.
 2. The core drill costs time and power, and nothing else at first.
 3. A field can be emptied for good.
 4. Core logs are for all players of a world.
-5. Spilled oil is only seen at first. Later it burns.
+5. Spilled oil is only seen at first, and burns since step 7.
 6. Step 0 comes first.

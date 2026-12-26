@@ -298,6 +298,9 @@ class View {
     /// Of a drill: how deep it is, m, and how far down what hangs there is.
     double depth = -1;
     float hangs = 0;
+    /// Of a thumper: when its weight fell last, and where its ears lie.
+    double fell = -1e9;
+    std::vector<DVec3> ears;
   };
   /// Where the hook of a drill is, m under the wheel.
   float hoist(const PartRef& part, const MachineState& s, double now, float grow);
@@ -311,10 +314,25 @@ class View {
     DVec3 at;
     WorldId on;
     float high;
+    float reach = 30;
   };
   std::vector<Flare> flares_;
+  /// Puffs that rise, swell and cool.
+  void flame(Vec3 at, const Quat& turn, float high, int puffs, double now, std::vector<LFInstance>& into) const;
+  void smoke(Vec3 at, const Quat& turn, float wide, float high, int puffs, double now, std::vector<LFInstance>& into) const;
+  /// Fires come up and die down.
+  struct FireLook {
+    DVec3 at;
+    WorldId on = 0;
+    float size = 1;
+    double from = 0, seen = 0;
+  };
+  std::map<std::array<int64_t, 4>, FireLook> fires_;
+  void blaze(DVec3 eye, WorldId on, double now, std::vector<LFInstance>& into);
+  /// The weight of a thumper, its dust, and the line of its ears. How long the rope is, m.
+  float thump(const PartRef& part, const Pose& pose, const MachineState& s, WorldId on, DVec3 eye, double now, std::vector<LFInstance>& into);
   /// Oil that nobody holds back.
-  void gush(const WellLook& well, float flow, double now, DVec3 eye, std::vector<LFInstance>& into) const;
+  void gush(const WellLook& well, float flow, bool burns, double now, DVec3 eye, std::vector<LFInstance>& into) const;
   /// Of these parts, once.
   void learn(const std::shared_ptr<const Parts>& parts);
   void unlearn();

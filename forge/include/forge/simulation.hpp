@@ -242,7 +242,7 @@ struct PlumbingSpec {
   /// near. A separator takes what comes from it and gives oil, which a
   /// generator burns. An injector presses water into a well, and a mud tank
   /// is what a rig cannot do without.
-  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator, Injector, MudTank, WaterWell };
+  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator, Injector, MudTank, WaterWell, Thumper };
   Is is = Is::Pump;
   DVec3 at;
   /// How high a pump lifts, m, and whether a valve lets water through one way
@@ -536,6 +536,7 @@ class Shown {
   virtual bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const = 0;
   /// The ore that was laid bare so far.
   virtual std::vector<Vein> veins(WorldId on = 0) const = 0;
+  virtual std::vector<Fire> fires(WorldId on = 0) const = 0;
   /// How high the sea stands, m over the datum.
   virtual std::optional<double> sea(WorldId on = 0) const = 0;
   /// The one over all of them, or none: then the light stands still.
@@ -713,6 +714,9 @@ class Simulation : public Shown {
   std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
   std::vector<Vein> veins(WorldId on = 0) const override;
+  std::vector<Fire> fires(WorldId on = 0) const override;
+  /// What a thumper has heard so far.
+  std::optional<Section> heard(EntityId thumper) const;
   std::optional<double> sea(WorldId on = 0) const override;
   const std::optional<Sky>& sky() const override;
   double skyTime(double between = 1) const override;

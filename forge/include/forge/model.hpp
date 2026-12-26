@@ -305,6 +305,14 @@ struct Cut {
 };
 
 /// What one tick changed. A thing that lies still is not in it.
+/// Oil that burns there: a place of it, or with a size over 1 a gusher, whose
+/// flame is so high, m.
+struct Fire {
+  DVec3 at;
+  float size = 1;
+  friend bool operator==(const Fire&, const Fire&) = default;
+};
+
 struct Changes {
   template <class T>
   struct Of {
@@ -347,6 +355,8 @@ struct Changes {
     friend bool operator==(const Found&, const Found&) = default;
   };
   std::vector<Found> veins;
+  /// The worlds where something else burns now.
+  std::vector<WorldId> fires;
   /// There is another sky, or none any more.
   bool sky = false;
   /// Saves that were asked for: empty when it went well, else the reason.
@@ -356,7 +366,7 @@ struct Changes {
 
   void clear() {
     added.clear(), removed.clear(), screens.clear(), readings.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
-    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), veins.clear(), sky = false, saves.clear(), waterFailure.clear();
+    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), veins.clear(), fires.clear(), sky = false, saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

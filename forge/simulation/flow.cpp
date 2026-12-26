@@ -88,6 +88,7 @@ void Simulation::World::dig(Land& in) {
     next.cuts.push_back(cut);
     if (!box) continue;
     if (open) pitAt(in, cut);
+    if (!cut.paint && !cut.undo && (cut.add || open)) smother(in, cut);
     rouseIn(in, *box);
     if (in.water) in.water->disturbed(), in.water->opened(*box);
     in.unfollowed = true;
@@ -145,6 +146,8 @@ void Simulation::World::giveWater(Land& in) {
     for (const auto& [top, far] : in.around->tops) eyes.push_back(top);
   for (const Seep& s : in.seeps)
     if (stands(in, s) > height(in, s.at)) eyes.push_back(s.at);
+  // Water that comes there puts it out.
+  for (size_t i = 0; i < in.fires.size(); i += 32) eyes.push_back(in.fires[i].at);
   in.water->watch(eyes);
   in.water->share(in.sharedRound, sharedReach);
   in.water->launch();

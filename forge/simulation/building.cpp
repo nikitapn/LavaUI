@@ -161,7 +161,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
     else if (def.floats) is = Is::Float;
     else if (def.drill) is = Is::Drill;
-    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : def.oil == PartDef::Oil::Injector ? Is::Injector : def.oil == PartDef::Oil::Mud ? Is::MudTank : def.oil == PartDef::Oil::Water ? Is::WaterWell : Is::Preventer;
+    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : def.oil == PartDef::Oil::Injector ? Is::Injector : def.oil == PartDef::Oil::Mud ? Is::MudTank : def.oil == PartDef::Oil::Water ? Is::WaterWell : def.oil == PartDef::Oil::Thumper ? Is::Thumper : Is::Preventer;
     if (is) {
       const DVec3 at = def.floats || def.drill || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
@@ -187,6 +187,11 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
         const entt::entity e = directory.find(made);
         registry.emplace<Sump>(e, 0.0, 0.05, true);
         registry.emplace<WaterWell>(e, was.drilled, foot.turn, Seep{.at = at - DVec3(land.up(at)) * 60, .from = {}});
+      }
+      if (made && *is == Is::Thumper) {
+        const entt::entity e = directory.find(made);
+        registry.emplace<Thumper>(e, std::min(int(was.drilled), Thumper::kThumps), foot.turn);
+        registry.get<Machine>(e).state.head = float(registry.get<Thumper>(e).thumps);
       }
       // A mud tank is brought full, and it is mud that it has.
       if (made && (*is == Is::MudTank || (was.oil.value_or(0) > 0 && (*is == Is::Tank || *is == Is::Generator)))) {
@@ -338,6 +343,7 @@ void Simulation::World::putAside(PartRef ref, const Construct::Part& part) {
   if (const Plumbing* p = registry.try_get<Plumbing>(e)) is.was.set = m.state.set, is.was.head = p->spec.head, is.was.oneWay = p->spec.oneWay;
   if (const Drill* d = registry.try_get<Drill>(e)) is.was.drilled = d->depth;
   if (const WaterWell* d = registry.try_get<WaterWell>(e)) is.was.drilled = d->depth;
+  if (const Thumper* t = registry.try_get<Thumper>(e)) is.was.drilled = t->thumps;
   if (const OilIn* has = registry.try_get<OilIn>(e)) is.was.oil = has->held;
   if (const Controller* c = registry.try_get<Controller>(e)) is.name = c->name, is.program = c->keep();
   if (const Touchscreen* s = registry.try_get<Touchscreen>(e); s && s->own) is.screen = s->layout;

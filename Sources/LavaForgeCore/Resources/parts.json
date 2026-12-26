@@ -377,6 +377,23 @@
     "roughness": 0.34
   },
   {
+    "id": "seismic.thumper",
+    "displayName": "Seismic Thumper",
+    "category": "machine",
+    "hierarchyPath": ["Geology", "Prospecting"],
+    "summary": "400 V (5 kW) tower, 10 m high, that drops a weight of 30 tonnes on the ground sixteen times. Ears along 480 m, to its left (red) and right (green), hear the layers of rock below, down to 150 m: blurred, but all of them in a minute. Oil itself is not heard, only the domes it gathers under. Tie a touchscreen to it to see them, then look closer with a core drill.",
+    "footprint": {"box": [20, 44, 20]},
+    "solids": [{"hi": [3, 40, 3], "lo": [0, 0, 0]}, {"hi": [19, 40, 3], "lo": [16, 0, 0]}, {"hi": [3, 40, 19], "lo": [0, 0, 16]}, {"hi": [19, 40, 19], "lo": [16, 0, 16]}, {"hi": [19, 43, 19], "lo": [0, 40, 0]}, {"hi": [15, 9, 3], "lo": [4, 4, 0]}],
+    "footing": 4,
+    "allowsTerrainOverlap": true,
+    "ports": [],
+    "power": {"reach": 40, "role": {"motor": {"inrush": 3, "spinUpSeconds": 1, "volts": 400, "watts": 5000}}, "terminals": [[[1.25, 2.6, -0.4]]]},
+    "mesh": {"procedural": {"_0": "seismic.thumper"}},
+    "defaultColor": [0.93, 0.66, 0.1, 1],
+    "metallic": 0.35,
+    "roughness": 0.4
+  },
+  {
     "id": "drill.core",
     "displayName": "Core Drill",
     "category": "machine",

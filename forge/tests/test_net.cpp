@@ -438,6 +438,61 @@ TEST_F(Net, GuestsAreToldOfOreThatWasFound) {
   EXPECT_EQ(b.world->veins(), sim.veins());
 }
 
+/// Guests see what burns, and so does who comes while it does. And the line of
+/// a thumper, which is more than a packet holds.
+TEST_F(Net, GuestsSeeAFireAndASeismicLine) {
+  std::ifstream in(FORGE_PARTS);
+  std::string parts(std::istreambuf_iterator<char>(in), {}), error;
+  for (const char* id : {"drill.oil", "seismic.thumper"}) {
+    const size_t power = parts.find("\"power\"", parts.find("\"id\": \"" + std::string(id) + "\""));
+    parts.erase(power, parts.find('\n', power) - power);
+  }
+  const auto folder = std::filesystem::temp_directory_path() / ("forge-fires-" + std::to_string(getpid()));
+  std::filesystem::create_directories(folder);
+  std::ofstream(folder / "parts.json") << parts;
+  ASSERT_TRUE(sim.setParts(folder / "parts.json", error)) << error;
+  const auto guest = [&](uint32_t seed) -> Client& { return *clients.emplace_back(std::make_unique<Client>(*host, kRough, seed, Bytes{}, folder)); };
+  ASSERT_TRUE(sim.setGround({.recipe = kExamples / "ForgeWater/Flat.procedural", .planet = {}}, error)) << error;
+  OilSpot oil;
+  for (uint32_t seed = 1; seed < 60 && oil.deep == 0; ++seed) {
+    sim.setGeology(seed);
+    for (const OilSpot& s : sim.prospect({0, 0, 0}))
+      if (s.deep > 0 && length(s.at) < 1000) oil = s;
+  }
+  ASSERT_GT(oil.deep, 0);
+  const auto over = [&](const char* kind, DVec3 at) { return sim.build({.construct = 0, .pose = {at - DVec3((sim.parts()->find(kind)->origin() + Vec3{0.5f, 0.5f, 0.5f}) * 0.25f), {}}, .kind = kind, .cell = {0, 0, 0}}).part; };
+  const PartRef rig = over("drill.oil", oil.at), line = over("seismic.thumper", oil.at + DVec3{40, 0, 0});
+  over("drill.mud", oil.at + DVec3{0, 0, -10});
+  ASSERT_EQ(sim.set({sim.part(rig), 0.0f}), Outcome::Done);
+  for (int i = 0; i < int((oil.deep / 0.5) * kTickRate); ++i) sim.step();
+  ASSERT_TRUE(sim.heard(sim.part(line)));
+  EXPECT_TRUE(sim.fires().empty());
+  open();
+  Client& a = guest(3);
+  ASSERT_TRUE(all()) << clients.back()->world->failure();
+  for (int i = 0; i < 60 && sim.fires().empty(); ++i) run(120);
+  ASSERT_FALSE(sim.fires().empty());
+  run(120);
+  const auto seen = [&](const Shown& w) { return w.fires().size(); };
+  EXPECT_GE(seen(*a.world), 1u);
+  Client& late = guest(5);
+  ASSERT_TRUE(all()) << clients.back()->world->failure();
+  run(30);
+  EXPECT_EQ(late.world->fires().size(), sim.fires().size());
+
+  // As it is sent.
+  Reading r{.value = 16, .section = sim.heard(sim.part(line))};
+  net::LongReadings is{{1, 1}, 5, {r}}, back;
+  const Bytes sent = net::written(is);
+  EXPECT_GT(sent.size(), net::kFreshBytes);
+  net::Reader reader(sent);
+  net::io(reader, back);
+  EXPECT_TRUE(reader.good);
+  ASSERT_EQ(back.readings.size(), 1u);
+  EXPECT_EQ(back.readings[0], r);
+  std::filesystem::remove_all(folder);
+}
+
 TEST_F(Net, AGuestSeesDeepCores) {
   // A drill that runs by itself.
   std::ifstream in(FORGE_PARTS);

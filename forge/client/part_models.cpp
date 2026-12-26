@@ -233,6 +233,39 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          b.box({13.2f, 4.4f, 2.2f}, {16, 10.5f, 4.8f});
          b.box({2.5f, 2, 14}, {16.5f, 7, 17.5f}), b.tube({kM, 6, 14.2f}, {kM, 6, 11.5f}, 0.45f, {}, 12);
        }},
+      // Four posts, rails for the weight to fall between, and a wheel.
+      {"seismic.thumper",
+       [](Builder& b, const PartDef&) {
+         constexpr float kM = 9.5f, kTop = 40;
+         for (const float x : {1.6f, 17.4f})
+           for (const float z : {1.6f, 17.4f}) {
+             b.tube({x, 0, z}, {x, kTop, z}, 0.95f, {}, 18), b.tube({x, 3.1f, z}, {x, 4.2f, z}, 1.9f, 1.6f, 20);
+             for (const float y : {14.0f, 27.0f}) b.tube({x, y - 0.5f, z}, {x, y + 0.5f, z}, 1.15f, {}, 18);
+           }
+         for (const float y : {14.0f, 27.0f, 39.0f})
+           for (const float at : {1.6f, 17.4f}) b.tube({1.6f, y, at}, {17.4f, y, at}, 0.45f, {}, 12), b.tube({at, y, 1.6f}, {at, y, 17.4f}, 0.45f, {}, 12);
+         for (const float at : {1.6f, 17.4f})
+           for (const float y : {14.5f, 27.5f}) b.tube({at, y, 1.6f}, {at, y + 11, 17.4f}, 0.28f, {}, 8), b.tube({at, y, 17.4f}, {at, y + 11, 1.6f}, 0.28f, {}, 8);
+         b.box({0.4f, kTop - 0.4f, kM - 2}, {18.6f, kTop + 1.4f, kM + 2}), b.box({kM - 2, kTop - 0.4f, 0.4f}, {kM + 2, kTop + 1.4f, 18.6f});
+         b.tube({kM, kTop + 2.4f, kM - 0.7f}, {kM, kTop + 2.4f, kM + 0.7f}, 1.9f, {}, 28);
+       }},
+      {"seismic.thumper.dark",
+       [](Builder& b, const PartDef&) {
+         constexpr float kM = 9.5f;
+         for (const float x : {kM - 5.2f, kM + 5.2f}) b.tube({x, 3, kM}, {x, 40, kM}, 0.35f, {}, 10);
+         // The winch.
+         b.box({4, 4, -0.2f}, {15, 5, 3.4f}), b.box({4.4f, 5, 0.2f}, {7.6f, 9, 3}), b.tube({8.6f, 6.9f, 1.6f}, {14, 6.9f, 1.6f}, 1.4f, {}, 22);
+         for (const float x : {8.3f, 14.0f}) b.tube({x, 6.9f, 1.6f}, {x + 0.4f, 6.9f, 1.6f}, 2, {}, 22);
+       }},
+      // `y` 0 at its lower side.
+      {"seismic.thumper.weight",
+       [](Builder& b, const PartDef&) {
+         b.tube({0, 0, 0}, {0, 0.8f, 0}, 3.8f, 4.3f, 40), b.tube({0, 0.8f, 0}, {0, 6.4f, 0}, 4.3f, {}, 40), b.tube({0, 6.4f, 0}, {0, 7.2f, 0}, 4.3f, 3.5f, 40);
+         b.tube({0, 7.2f, 0}, {0, 8.6f, 0}, 1.1f, 0.6f, 18);
+         for (const float x : {-4.9f, 4.9f})
+           for (const float y : {1.6f, 5.2f}) b.box({x - 0.6f, y - 0.5f, -0.7f}, {x + 0.6f, y + 0.5f, 0.7f});
+       }},
+      {"seismic.thumper.band", [](Builder& b, const PartDef&) { b.tube({0, 2.6f, 0}, {0, 4.4f, 0}, 4.36f, {}, 40); }},
       // What a water well presses its water into the pipes from.
       {"well.water.tank",
        [](Builder& b, const PartDef&) {
@@ -457,6 +490,13 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
       };
       piece("drill.core.skid", Moves::No, {0.24f, 0.27f, 0.31f, 1}), piece("drill.core.rope", Moves::Rope, {0.12f, 0.12f, 0.13f, 1});
       piece("drill.core.head", Moves::Hoist, {0.95f, 0.75f, 0.12f, 1}), piece("drill.core.string", Moves::String, {0.55f, 0.57f, 0.6f, 1});
+    }
+    if (def->oil == PartDef::Oil::Thumper) {
+      constexpr Vec3 kHook{9.5f, ThumperLook::kTop, 9.5f};
+      add({.procedural = {{"seismic.thumper.dark"}}, .model = {}}, Moves::No, {0.16f, 0.17f, 0.19f, 1}, 0.6f, 0.4f);
+      add({.procedural = {{"seismic.thumper.weight"}}, .model = {}}, Moves::Weight, {0.22f, 0.23f, 0.25f, 1}, 0.7f, 0.35f, kHook * kCell);
+      add({.procedural = {{"seismic.thumper.band"}}, .model = {}}, Moves::Weight, {0.93f, 0.66f, 0.1f, 1}, 0.2f, 0.45f, kHook * kCell);
+      add({.procedural = {{"drill.core.rope"}}, .model = {}}, Moves::Sling, {0.12f, 0.12f, 0.13f, 1}, 0.6f, 0.4f, kHook * kCell);
     }
     if (def->oil == PartDef::Oil::Water) add({.procedural = {{"well.water.tank"}}, .model = {}}, Moves::No, {0.82f, 0.86f, 0.9f, 1}, 0.55f, 0.35f);
     if (def->oil == PartDef::Oil::Separator) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::Flame, {1, 0.42f, 0.08f, 1}, 0, 1, Vec3{5, 40.6f, 3} * kCell);

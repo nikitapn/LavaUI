@@ -145,11 +145,32 @@ struct Well {
   /// What ground it soiled: steps to the side and to the front from the well.
   std::vector<std::array<int, 2>> soiled{};
   static constexpr size_t kMostSoiled = 3000;
+  /// Of each of those: oil lies there, it burns, or there is none any more.
+  enum class Fire : uint8_t { Oil, Burns, Gone };
+  std::vector<Fire> fire{};
 };
 /// Where its oil may go next, by how high that is. Found again from the well.
 struct Slick {
   std::map<std::array<int, 2>, double> edge;
   size_t known = 0;
+};
+/// Where the soiled places of a well are. Found again from those.
+struct Blaze {
+  std::vector<DVec3> places;
+  std::vector<double> left;  ///< s that each has yet to burn
+  std::map<std::array<int, 2>, size_t> numbers;
+  double sparks = 0;  ///< s that a rig ran in what comes up
+};
+/// Hears the layers under a line of places along its X.
+struct Thumper {
+  static constexpr int kThumps = 16;
+  int thumps = 0;
+  Quat turn{};
+  double waited = 0;  ///< s since the last
+  /// How high the ground is at each ear, and the rock from there down.
+  std::vector<float> tops{};
+  std::vector<uint8_t> rocks{};
+  Section is{};
 };
 /// Between the water in the pipes and a machine: a little that it has taken out
 /// of them, or is to put in, m3.
@@ -282,6 +303,8 @@ struct Land {
   std::vector<Lode> veins;
   /// Where groundwater comes in.
   std::vector<Seep> seeps;
+  /// What burns, as everybody was told.
+  std::vector<Fire> fires;
   std::optional<Around> around;
   std::optional<DVec3> watched;  ///< from there, by who has no player
   /// Dug out and not lying about yet, m3: iron and copper.
@@ -592,6 +615,17 @@ struct Simulation::World {
   void pitAt(Land& in, const Cut& cut);
   void seep(Land& in);
   void pumpWells(double seconds);
+  void listen(Land& in, DVec3 at, Thumper& t);
+  void listenOn();
+  static void picture(Thumper& t);
+  void thump(double seconds);
+  std::optional<DVec3> soiledAt(const Land& in, DVec3 well, const std::array<int, 2>& cell) const;
+  void layOut(Land& in, entt::entity e);
+  bool torch(entt::entity e) const;
+  void smother(Land& in, const Cut& cut);
+  void burn(double seconds);
+  double sinceFire = 0;
+  std::vector<Fire> fires(WorldId where) const;
   void find(Land& in, Lode& lode);
   void lookForOre();
   /// What of it was ore, m3: iron and copper.

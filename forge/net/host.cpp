@@ -287,6 +287,9 @@ void Host::greet(Observer& o, const Hello& hello) {
   for (size_t i = 0; i < files_.size(); ++i)
     if (auto veins = world_.veins(WorldId(i)); !veins.empty()) say(o, written(ToClient(Veins{WorldId(i), std::move(veins)})));
 
+  for (size_t i = 0; i < files_.size(); ++i)
+    if (auto fires = world_.fires(WorldId(i)); !fires.empty()) say(o, written(ToClient(Fires{WorldId(i), std::move(fires)})));
+
   // Where they were, or will come in.
   o.expected = {options_.spawn, options_.on};
   if (const auto it = people_.find(o.key); !o.key.empty() && it != people_.end()) o.expected = placeOf(it->second).value_or(o.expected);
@@ -474,6 +477,7 @@ void Host::after(const Changes& changes) {
   std::ranges::copy_if(changes.cuts, std::back_inserter(cuts), [](const Cut& c) { return !c.undo && !c.stamp; });
   if (!cuts.empty()) all.push_back(written(ToClient(Cuts{std::move(cuts)})));
   for (const auto& found : changes.veins) all.push_back(written(ToClient(Veins{found.on, {found.vein}})));
+  for (const WorldId on : changes.fires) all.push_back(written(ToClient(Fires{on, world_.fires(on)})));
   if (changes.sky) all.push_back(written(ToClient(Heavens{world_.sky()})));
   for (const auto& l : changes.levels) all.push_back(written(ToClient(Levels{l.on, l.change})));
   if (changes.tick % kRivers == 0)

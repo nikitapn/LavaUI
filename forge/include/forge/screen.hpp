@@ -26,8 +26,9 @@ struct ScreenLayout {
     /// Of a well its pressure, bar, what comes up, l/s, and its mud, kg/l.
     /// Or what a machine makes or draws, kW.
     /// Or how full it is, or the share of water in what it gives, %.
+    /// The layers under a thumper's line, in a Core.
     /// Or what is sent on `path`, as a program names it.
-    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz, Core, Pressure, Litres, Mud, Power, Share };
+    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz, Core, Pressure, Litres, Mud, Power, Share, Line };
     /// Opens `part` by `value`, or by so much more, turns it on or off, sends
     /// on a channel, or has the screen itself changed, which is for the app.
     enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit, Pump };
@@ -73,6 +74,7 @@ struct ScreenLayout {
   static ScreenLayout wellhead(PartRef head);
   static ScreenLayout injector(PartRef injector);
   static ScreenLayout waterWell(PartRef well);
+  static ScreenLayout thumper(PartRef thumper);
   static ScreenLayout generator(PartRef generator);
 
   /// As the editor keeps it (Sources/LavaForgeCore/HMILayout.swift).
@@ -80,6 +82,19 @@ struct ScreenLayout {
   std::string written() const;
 
   friend bool operator==(const ScreenLayout&, const ScreenLayout&) = default;
+};
+
+/// The layers under a line of places, side by side, as a thumper hears them.
+struct Section {
+  static constexpr size_t kAcross = 60, kDown = 50;
+  /// m from one to the next.
+  static constexpr double kApart = 8;
+  static constexpr uint8_t kNothing = 255;
+  /// How high the highest of the ground is there, and how high a row is, m.
+  float top = 0, tall = 0;
+  /// Rock, or kNothing, from the top down for one place after the other.
+  std::vector<uint8_t> rocks{};
+  friend bool operator==(const Section&, const Section&) = default;
 };
 
 /// What a widget shows now.
@@ -90,6 +105,7 @@ struct Reading {
   /// Of a core: how high it begins, m, and the rock from there down.
   float top = 0;
   std::vector<Bed> beds{};
+  std::optional<Section> section{};
   friend bool operator==(const Reading&, const Reading&) = default;
 };
 

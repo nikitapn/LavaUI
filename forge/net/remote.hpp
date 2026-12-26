@@ -90,6 +90,7 @@ class Remote : public Shown {
   std::optional<GroundSpec> groundSpec(WorldId on = 0) const override;
   std::shared_ptr<const LFCmsPlanet> planet(WorldId on = 0) const override;
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
+  std::vector<Fire> fires(WorldId on = 0) const override { return on < fires_.size() ? fires_[on] : std::vector<Fire>{}; }
   std::vector<Vein> veins(WorldId on = 0) const override { return on < veins_.size() ? veins_[on] : std::vector<Vein>{}; }
   std::optional<double> sea(WorldId on = 0) const override { return places_.at(on).sea; }
   const std::optional<Sky>& sky() const override { return sky_; }
@@ -122,6 +123,7 @@ class Remote : public Shown {
   struct Body;
   struct Me;
   std::vector<std::vector<Vein>> veins_;  // of each world
+  std::vector<std::vector<Fire>> fires_;
   struct Copy;  // of a world: its ground, and what is solid
 
   void fail(std::string why);

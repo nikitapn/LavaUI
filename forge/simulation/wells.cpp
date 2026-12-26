@@ -22,7 +22,7 @@ bool sound(const OilField& f) {
 }
 bool sound(const Well& w) {
   const auto between = [](double v, double lo, double hi) { return v >= lo && v <= hi; };
-  return between(w.bore.depth, 0, kDeepest) && between(w.bore.reach, 0, 1000) && between(w.bore.mud, Bore::kLight, Bore::kHeavy) && between(w.bore.oil, 0, 1) && between(w.bore.harm, 0, 1) && between(w.given, 0, 1e9) && between(w.put, 0, 1e9) && w.soiled.size() <= Well::kMostSoiled &&
+  return between(w.bore.depth, 0, kDeepest) && between(w.bore.reach, 0, 1000) && between(w.bore.mud, Bore::kLight, Bore::kHeavy) && between(w.bore.oil, 0, 1) && between(w.bore.harm, 0, 1) && between(w.given, 0, 1e9) && between(w.put, 0, 1e9) && w.soiled.size() <= Well::kMostSoiled && w.fire.size() <= w.soiled.size() && std::ranges::all_of(w.fire, [](Well::Fire f) { return f <= Well::Fire::Gone; }) &&
          between(w.spilled, 0, 1e9) && std::abs(length(w.turn.turn({1, 0, 0})) - 1) < 1e-3;
 }
 
@@ -162,24 +162,29 @@ void Simulation::World::heap(Land& in, entt::entity tank, double from, double to
   }
 }
 
+/// Where one of the places round a well is that oil soaks into.
+std::optional<DVec3> Simulation::World::soiledAt(const Land& in, DVec3 at, const std::array<int, 2>& c) const {
+  constexpr double kApart = 1.5;
+  if (!in.ground || (!c[0] && !c[1])) return at;
+  const Vec3 up = in.up(at), side = normalized(cross(std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}, up)), front = cross(up, side);
+  // Not in rows.
+  const double x = c[0] + 0.3 * std::sin(c[0] * 12.9898 + c[1] * 78.233), y = c[1] + 0.3 * std::sin(c[0] * 39.346 + c[1] * 11.135);
+  const DVec3 over = at + DVec3(side) * (x * kApart) + DVec3(front) * (y * kApart);
+  const Vec3 rise = in.up(over);
+  return in.ground->along(over + DVec3(rise) * 100.0, rise * -1.0f);
+}
+
 /// Oil runs to where the ground is lowest of all that it reached, and stands
 /// round the well as well. Every place soaks up its share.
 void Simulation::World::spill(Land& in, entt::entity e) {
-  constexpr double kApart = 1.5, kSoaks = 0.05;
+  constexpr double kSoaks = 0.05;
   Well& well = registry.get<Well>(e);
   const size_t wants = std::min(size_t(well.spilled / kSoaks) + 1, Well::kMostSoiled);
   if (well.soiled.size() >= wants || !in.ground) return;
   Slick& slick = registry.get_or_emplace<Slick>(e);
   const DVec3 at = registry.get<Plumbing>(e).spec.at;
-  const Vec3 up = in.up(at), side = normalized(cross(std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}, up)), front = cross(up, side);
   const std::set<std::array<int, 2>> have(well.soiled.begin(), well.soiled.end());
-  const auto place = [&](const std::array<int, 2>& c) -> std::optional<DVec3> {
-    // Not in rows.
-    const double x = c[0] + 0.3 * std::sin(c[0] * 12.9898 + c[1] * 78.233), y = c[1] + 0.3 * std::sin(c[0] * 39.346 + c[1] * 11.135);
-    const DVec3 over = at + DVec3(side) * (x * kApart) + DVec3(front) * (y * kApart);
-    const Vec3 rise = in.up(over);
-    return c[0] || c[1] ? in.ground->along(over + DVec3(rise) * 100.0, rise * -1.0f) : std::optional(at);
-  };
+  const auto place = [&](const std::array<int, 2>& c) { return soiledAt(in, at, c); };
   const auto high = [&](DVec3 p) { return in.settings.planetRadius > 0 ? length(p) : p.y; };
   const auto look = [&](const std::array<int, 2>& c) {
     for (int k = 0; k < 9; ++k) {
@@ -294,9 +299,11 @@ void Simulation::World::runWells(double seconds) {
     }
     const Bore::Out out = well.bore.run(well.bore.open() ? fieldAt(in, at) : nullptr, top, seconds);
     const bool kept = has.head != entt::null || has.injector != entt::null;
-    (kept ? well.given : well.spilled) += out.oil * seconds;
+    // What burns as it comes up soils nothing.
+    const bool burns = !kept && torch(e);
+    if (!burns) (kept ? well.given : well.spilled) += out.oil * seconds;
     if (has.head != entt::null) flows[has.head] = (out.oil + out.water) * seconds, waters[has.head] = out.water * seconds;
-    if (!kept && out.oil > 0) spill(in, e);
+    if (!kept && !burns && out.oil > 0) spill(in, e);
     const auto say = [&](MachineState& s) { s.flow = fine(out.flow, 1e4), s.pressure = fine(out.pressure / 1e5, 10); };
     say(machine.state);
     machine.state.head = fine(well.bore.depth, 10), machine.state.on = !kept && out.oil > 0, machine.state.level = fine(well.spilled, 10);

@@ -1,6 +1,7 @@
 #include "forge/client/screen_view.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -114,6 +115,88 @@ void core(Sheet& on, const Widget& w, const Reading& r, const Heights& all) {
     above = b.to;
   }
 }
+
+/// The layers under a thumper's line, as high as they lie. Cells that are alike
+/// are one box, from the top down.
+void section(Sheet& on, const Widget& w, const Reading& r) {
+  constexpr size_t kAcross = Section::kAcross, kDown = Section::kDown;
+  on.box(w.x, w.y, w.w, w.h, kCard, 6);
+  const float left = w.x + 40, top = w.y + 20, wide = w.w - 48, high = w.h - 40;
+  char text[64];
+  std::snprintf(text, sizeof text, r.is == Reading::Is::Good ? "BLOWS: %.0f OF 16" : "NO THUMPER", double(r.value));
+  on.words(text, w.x + 8, w.y + 2, 180, 16, 11, r.is == Reading::Is::Good ? kDim : kBad);
+  on.box(left, top, wide, high, rgb(16, 20, 28));
+  if (!r.section) return on.words("NOTHING HEARD YET", left, top + high / 2 - 12, wide, 24, 16, kDim, true);
+  const Section& s = *r.section;
+  const float down = high / float(kDown);
+  std::array<bool, kRocks> seen{};
+  for (const uint8_t r : s.rocks)
+    if (r < kRocks) seen[r] = true;
+  // Twice as fine as it is known, and the colours run into each other: it is no
+  // more than a blurred picture, and should look like one.
+  constexpr int kFine = 2, kWide = int(kAcross) * kFine, kHigh = int(kDown) * kFine;
+  // How much each cell round one counts, by where in its own cell that is.
+  static const auto kMuch = [] {
+    std::array<std::array<float, 16>, 4> out{};
+    for (int k = 0; k < 4; ++k)
+      for (int i = 0; i < 16; ++i) {
+        const float x = float(i / 4 - 1) - (k / 2 ? 0.25f : -0.25f + 1), y = float(i % 4 - 1) - (k % 2 ? 0.25f : -0.25f + 1);
+        out[size_t(k)][size_t(i)] = std::exp(-1.6f * (x * x / 2.25f + y * y / 1.21f));
+      }
+    return out;
+  }();
+  const auto color = [&](int c, int r) {
+    const auto& weights = kMuch[size_t(c % 2 * 2 + r % 2)];
+    const int left = (c - 1) >> 1, high = (r - 1) >> 1;
+    float sum = 0, red = 0, green = 0, blue = 0;
+    for (int dx = -1; dx <= 2; ++dx)
+      for (int dy = -1; dy <= 2; ++dy) {
+        const int at = left + dx, row = high + dy;
+        const float much = weights[size_t((dx + 1) * 4 + dy + 1)];
+        const uint8_t is = at < 0 || row < 0 || at >= int(kAcross) || row >= int(kDown) ? Section::kNothing : s.rocks[size_t(at) * kDown + size_t(row)];
+        // Past the sides it goes on as it was.
+        if (is >= kRocks && (at < 0 || at >= int(kAcross))) continue;
+        const uint32_t from = is < kRocks ? colorOf(Rock(is)) : rgb(16, 20, 28);
+        sum += much, red += much * float(from & 0xff), green += much * float(from >> 8 & 0xff), blue += much * float(from >> 16 & 0xff);
+      }
+    // In steps, so that more of them are alike.
+    const auto step = [&](float v) { return uint32_t(v / sum / 6 + 0.5f) * 6; };
+    return rgb(std::min(step(red), 255u), std::min(step(green), 255u), std::min(step(blue), 255u));
+  };
+  for (int c = 0; c < kWide; ++c) {
+    uint32_t next = color(c, 0);
+    for (int r = 0; r < kHigh;) {
+      const uint32_t is = next;
+      int end = r + 1;
+      while (end < kHigh && (next = color(c, end)) == is) ++end;
+      // A little over the next one, or lines would show between them.
+      if (is != rgb(18, 18, 30)) on.box(left + float(c) * wide / kWide, top + float(r) * high / kHigh, wide / kWide + 0.5f, float(end - r) * high / kHigh + 0.5f, is);
+      r = end;
+    }
+  }
+  // How far down, by the highest ground, and how far to each side.
+  for (const float deep : {0.0f, 50.0f, 100.0f, 150.0f, 200.0f}) {
+    const float y = top + deep / s.tall * down;
+    if (y > top + high) break;
+    std::snprintf(text, sizeof text, "%.0f m", double(deep));
+    on.words(text, w.x + 2, y - 7, 36, 14, 10, kDim, true), on.box(left - 4, y, 4, 1, kDim);
+  }
+  const float under = top + high + 3, whole = float(kAcross * Section::kApart);
+  for (const float at : {-200.0f, -100.0f, 0.0f, 100.0f, 200.0f}) {
+    const float x = left + wide * (0.5f + at / whole);
+    std::snprintf(text, sizeof text, "%.0f m", double(std::abs(at)));
+    on.box(x, top, 1, high, rgb(12, 14, 20)), on.words(at == 0 ? "HERE" : text, x - 25, under, 50, 14, 10, kDim, true);
+  }
+  on.box(left, under + 2, 10, 10, rgb(224, 60, 50), 5), on.box(left + wide - 10, under + 2, 10, 10, rgb(60, 200, 90), 5);
+  // What the colours are.
+  float x = w.x + 150;
+  for (size_t i = 0; i < kRocks; ++i) {
+    if (!seen[i]) continue;
+    const std::string name = nameOf(Rock(i));
+    on.box(x, w.y + 5, 9, 9, colorOf(Rock(i)), 2), on.words(name, x + 12, w.y + 2, 60, 16, 10, kDim);
+    x += 18 + 5.4f * float(name.size());
+  }
+}
 }  // namespace
 
 bool ScreenView::open(Panel& panel) {
@@ -193,9 +276,9 @@ void ScreenView::draw(const Panel& panel, const ScreenState& state) {
     const auto& all = state.layout.widgets;
     Heights heights;
     for (size_t i = 0; i < all.size() && i < state.readings.size(); ++i)
-      if (all[i].is == Widget::Is::Core) heights.add(state.readings[i]);
+      if (all[i].is == Widget::Is::Core && all[i].reads == Widget::Reads::Core) heights.add(state.readings[i]);
     for (size_t i = 0; i < all.size() && i < state.readings.size(); ++i)
-      if (all[i].is == Widget::Is::Core) core(on, all[i], state.readings[i], heights);
+      if (all[i].is == Widget::Is::Core) all[i].reads == Widget::Reads::Line ? section(on, all[i], state.readings[i]) : core(on, all[i], state.readings[i], heights);
     for (size_t i = 0; i < all.size(); ++i)
       widget(on, all[i], i < state.readings.size() ? state.readings[i] : Reading{0, Reading::Is::Nothing}, &all[i] == under, &all[i] == under && t.down);
     if (t.cursor)

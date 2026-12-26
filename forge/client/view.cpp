@@ -151,7 +151,7 @@ void View::clear() {
   for (auto& [id, wax] : waxes_) drop(wax);
   waxes_.clear(), played_.clear();
   panes_.clear(), shining_.clear(), files_.clear();
-  loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear(), wells_.clear();
+  loose_.clear(), people_.clear(), lamps_.clear(), wires_.clear(), wells_.clear(), fires_.clear();
   world_ = nullptr;
 }
 
@@ -789,8 +789,78 @@ void View::build(EntityId id, const PiecesSpec& spec, WorldId on) {
   if (!all.empty()) sides_[on].standing[id] = lf_renderer_add_group(renderer_, at, all.data(), uint32_t(all.size()));
 }
 
+void View::flame(Vec3 foot, const Quat& turn, float high, int puffs, double now, std::vector<LFInstance>& into) const {
+  for (int k = 0; k < puffs; ++k) {
+    // A large one takes its time.
+    const float t = float(std::fmod(now * 1.35 / std::max(1.0, std::sqrt(double(high))) + k * 0.618034, 1.0)), a = float(k) * 2.39996f;
+    // A large one is many tongues, each with its own colour, or it would be
+    // one flat shape.
+    const float large = std::clamp((high - 2) / 3, 0.0f, 1.0f), own = float((k * 29) % 17) / 16 - 0.5f;
+    const float wide = high * (0.46f - (0.22f - 0.12f * own) * large) * (t < 0.22f ? 0.55f + 2.05f * t : std::pow((1 - t) / 0.78f, 0.75f));
+    const float away = high * 0.2f * (0.3f + t) * (1 + large * (1.6f - 1.4f * t) * float((k * 11) % 13) / 8);
+    const float sway = high * t * t * (0.45f - 0.27f * large), rises = high * 2.7f * std::pow(t, 0.85f);
+    const Vec3 at = foot + turn.turn({away * std::cos(a) + sway * float(std::sin(now * 2.7 - t * 3)), rises, away * std::sin(a) + sway * float(std::cos(now * 2.1 - t * 2.4))});
+    LFInstance& puff = into.emplace_back();
+    puff = {};
+    std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide * 1.35f, 0, 0, 0, 0, wide, 0, at.x, at.y, at.z, 1}, puff.model);
+    puff.mesh = ball_, puff.roughness = 1;
+    const float cool = std::clamp(t * 1.15f + 0.45f * own * large, 0.0f, 1.0f);
+    puff.color[0] = 1, puff.color[1] = 0.62f * (1 - cool) * (1 - cool) + 0.1f, puff.color[2] = 0.2f * std::pow(1 - cool, 4.0f) + 0.008f, puff.color[3] = 1;
+    puff.emissive = (2.6f - 1.7f * cool) * (1 - 0.35f * large);
+  }
+}
+
+/// Black, and off with the wind.
+void View::smoke(Vec3 foot, const Quat& turn, float wide, float high, int puffs, double now, std::vector<LFInstance>& into) const {
+  for (int k = 0; k < puffs; ++k) {
+    const float t = float(std::fmod(now * 5 / double(high) + k * 0.618034, 1.0)), a = float(k) * 2.39996f;
+    const float is = wide * (0.5f + 1.5f * t) * (1 - std::pow(t, 5.0f)) * std::min(1.0f, t * 9), away = wide * (0.35f + 1.3f * t) * float((k * 5) % 7) / 6;
+    const Vec3 at = foot + turn.turn({away * std::cos(a) + high * 0.55f * t * t, high * t, away * std::sin(a) + high * 0.2f * t * t});
+    LFInstance& puff = into.emplace_back();
+    puff = {};
+    std::ranges::copy(Mat4{is, 0, 0, 0, 0, is * 0.85f, 0, 0, 0, 0, is, 0, at.x, at.y, at.z, 1}, puff.model);
+    puff.mesh = ball_, puff.roughness = 1;
+    const float pale = 0.012f + 0.07f * t + 0.05f * float((k * 7) % 11) / 10;
+    puff.color[0] = pale, puff.color[1] = pale * 0.95f, puff.color[2] = pale * 0.9f, puff.color[3] = 1;
+  }
+}
+
+void View::blaze(DVec3 eye, WorldId on, double now, std::vector<LFInstance>& into) {
+  constexpr double kGrows = 1.5;
+  if (world_)
+    for (const Fire& f : world_->fires(on)) {
+      const auto [it, fresh] = fires_.try_emplace({std::llround(f.at.x * 4), std::llround(f.at.y * 4), std::llround(f.at.z * 4), on}, FireLook{f.at, on, f.size, now, now});
+      it->second.seen = now;
+      // A gusher comes and goes with what feeds it.
+      it->second.size += (f.size - it->second.size) * 0.05f;
+    }
+  std::erase_if(fires_, [&](const auto& one) { return now - one.second.seen > kGrows || now < one.second.from; });
+  size_t n = 0, lit = 0;
+  for (const auto& [key, f] : fires_) {
+    ++n;
+    const double far = length(f.at - eye);
+    if (f.on != on || far > 6000) continue;
+    const float much = float(std::min((now - f.from) / kGrows, 1.0) * (1 - (now - f.seen) / kGrows));
+    if (!(much > 0.02f)) continue;
+    const Vec3 rise = up(f.at, on), side = normalized(cross(std::abs(rise.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}, rise));
+    const Quat turn = fromAxes(side, rise, cross(side, rise));
+    const Vec3 at(f.at - eye);
+    const double own = now + double(n) * 1.7;
+    if (f.size > 1.5f) {
+      const float high = f.size * 0.42f * much;
+      flame(at + rise * (high * 0.25f), turn, high, 260, now, into);
+      smoke(at + rise * (high * 2.0f), turn, high * 0.55f, 70 + 40 * much, 130, now, into);
+      flares_.push_back({f.at + DVec3(rise * high), on, high * 2.2f, 40 + 6 * high});
+      continue;
+    }
+    const float high = (0.42f + 0.3f * float((n * 7) % 5) / 4) * much;
+    flame(at, turn, high, far < 60 ? 14 : far < 250 ? 8 : 4, own, into);
+    if (n % 7 == 1 && lit < 14) flares_.push_back({f.at + DVec3(rise * 0.6f), on, high * 1.6f, 22}), ++lit;
+  }
+}
+
 /// A thick jet that falls apart into drops on its way down.
-void View::gush(const WellLook& well, float flow, double now, DVec3 eye, std::vector<LFInstance>& into) const {
+void View::gush(const WellLook& well, float flow, bool burns, double now, DVec3 eye, std::vector<LFInstance>& into) const {
   if (length(well.at - eye) > 6000) return;
   const Vec3 up = this->up(well.at, well.on);
   const Vec3 side = normalized(cross(std::abs(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 0, 1}, up)), front = cross(up, side);
@@ -814,6 +884,8 @@ void View::gush(const WellLook& well, float flow, double now, DVec3 eye, std::ve
       const float t = std::min(whole, whole * (float(i) + shift) / kSteps);
       const Vec3 at = from + way * (speed * t) - up * (4.905f * t * t);
       const float gone = t / whole;
+      // The rest of it is flame by then.
+      if (burns && gone > 0.16f) break;
       // Whole at first, and then drops, smaller the longer they fall.
       const float step = length(at - last), apart = std::clamp((gone - 0.3f) * 4, 0.0f, 1.0f), thick = 0.17f * (1 - gone) * (1 - 0.6f * float(k) / kStreams);
       if (step > 1e-3f && apart < 1) black(bar(last + (at - last) * (apart * 0.7f), at, 0.03f + thick));
@@ -847,6 +919,70 @@ float View::hoist(const PartRef& part, const MachineState& s, double now, float 
   const float down = float(std::fmod(r.depth, double(DrillLook::kPipe * kCell)));
   r.hangs = down < r.hangs ? std::max(down, r.hangs - kUp * passed) : down;
   return DrillLook::kRest * kCell + r.hangs;
+}
+
+float View::thump(const PartRef& part, const Pose& pose, const MachineState& s, WorldId on, DVec3 eye, double now, std::vector<LFInstance>& into) {
+  constexpr float kCell = 0.25f, kLifts = 2.1f;
+  Rotor& r = rotors_[{part.construct, part.part}];
+  const bool first = r.depth < 0;
+  if (!first && s.head > 0 && double(s.head) != r.depth) r.fell = now;
+  r.depth = s.head;
+  // As deep as the ground gave way (forge/simulation/seismic.cpp).
+  const float dent = s.head >= 7 ? 0.6f : s.head >= 3 ? 0.45f : s.head >= 1 ? 0.25f : 0;
+  const float far = ThumperLook::kFalls * kCell + dent, falls = std::sqrt(2 * far / 9.81f), t = float(std::min(now - r.fell, 60.0));
+  const float up = (t - falls - 0.5f) / kLifts;
+  const float down = t < falls ? 4.905f * t * t : up < 0 ? far : up < 1 ? far * (1 - up * up * (3 - 2 * up)) : 0;
+
+  // Clods fly up all round where it hits, and dust stays a moment.
+  const DVec3 foot = pose.at + DVec3(pose.turn.turn(Vec3{9.5f, 3.6f, 9.5f} * kCell));
+  if (const float since = t - falls; since > 0 && since < 1.6f)
+    for (int k = 0; k < 90; ++k) {
+      const bool dust = k % 3 == 0;
+      const float a = float(k) * 2.39996f, fast = 0.45f + 0.55f * float((k * 7) % 11) / 10, gone = since / 1.6f;
+      const float out = 1.15f + (dust ? 2.4f * fast * (1 - std::exp(-2.2f * since)) : 2.1f * fast * since);
+      const float high = dust ? 0.15f + 0.5f * fast * gone : 5.2f * fast * since - 4.905f * since * since;
+      if (high < 0) continue;
+      const float wide = dust ? 0.55f * fast * std::sqrt(gone) * (1 - gone * gone) : 0.035f + 0.05f * float((k * 5) % 7) / 6;
+      const Vec3 at = Vec3(foot - eye) + pose.turn.turn({out * std::cos(a), high, out * std::sin(a)});
+      LFInstance& puff = into.emplace_back();
+      puff = {};
+      std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide * (dust ? 0.55f : 0.8f), 0, 0, 0, 0, wide, 0, at.x, at.y, at.z, 1}, puff.model);
+      puff.mesh = ball_, puff.roughness = 1;
+      const Vec3 is = dust ? Vec3{0.36f, 0.27f, 0.2f} : Vec3{0.2f, 0.15f, 0.11f};
+      puff.color[0] = is.x, puff.color[1] = is.y, puff.color[2] = is.z, puff.color[3] = 1;
+    }
+
+  // A few at a time: each takes a ray to know how high it lies.
+  constexpr int kEars = 20;
+  constexpr float kApart = 24;
+  if (!s.on && s.head <= 0) r.ears.clear();
+  else
+    for (int k = 0; k < 2 && int(r.ears.size()) < kEars; ++k) {
+      const int n = int(r.ears.size()) / 2 + 1;
+      const DVec3 over = foot + DVec3(pose.turn.turn({r.ears.size() % 2 ? kApart * float(n) : -kApart * float(n), 0, 0}));
+      const Vec3 rise = this->up(over, on);
+      r.ears.push_back(world_->groundAlong(over + DVec3(rise) * 300.0, rise * -1.0f, on).value_or(over));
+    }
+  for (size_t k = 0; k < r.ears.size(); ++k) {
+    const Vec3 at(r.ears[k] - eye), rise = this->up(r.ears[k], on);
+    if (length(at) > 700) continue;
+    // It lights up as the blow goes by.
+    const float late = t - falls - kApart * float(k / 2 + 1) / 220;
+    const float glow = late > 0 && late < 0.7f ? 1 - late / 0.7f : 0;
+    const Vec3 color = k % 2 ? Vec3{0.12f, 0.75f, 0.25f} : Vec3{0.85f, 0.1f, 0.08f};
+    const auto paint = [&](LFInstance i, Vec3 c, float shine) {
+      i.color[0] = c.x, i.color[1] = c.y, i.color[2] = c.z, i.color[3] = 1, i.emissive = shine, i.roughness = 0.6f, i.metallic = 0;
+      into.push_back(i);
+    };
+    paint(bar(at - rise * 0.2f, at + rise * 1.15f, 0.045f), {0.8f, 0.8f, 0.78f}, 0);
+    const float wide = 0.19f + 0.1f * glow;
+    LFInstance head{};
+    const Vec3 p = at + rise * 1.25f;
+    std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide, 0, 0, 0, 0, wide, 0, p.x, p.y, p.z, 1}, head.model);
+    head.mesh = ball_;
+    paint(head, color, 0.25f + 3 * glow);
+  }
+  return ThumperLook::kRest * kCell - 0.6f * kCell + down;
 }
 
 /// What of the parts moves or shines, by how their machines are.
@@ -883,6 +1019,14 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
           const Quat turn = d.moves == Moves::String ? Camera::about({0, 1, 0}, rotors_[{w.part.construct, w.part.part}].angle) : Quat{};
           const Pose there{pose.at + DVec3(pose.turn.turn(d.pivot - Vec3{0, rope ? 0 : *hangs, 0})), pose.turn * turn};
           std::ranges::copy(placed(there, {1, rope ? *hangs / (0.25f * d.grow) : 1, 1}, eye), i.model);
+        } else if (d.moves == Moves::Weight || d.moves == Moves::Sling) {
+          const LFInstance made = i;
+          if (!hangs) into.pop_back(), hangs = thump(w.part, pose, s, on, eye, now, into), into.push_back(made);
+          LFInstance& to = into.back();
+          // The rope is made for its wheel, and is as long as a cell.
+          const bool rope = d.moves == Moves::Sling;
+          const Pose there{pose.at + DVec3(pose.turn.turn(d.pivot - Vec3{0, rope ? 0 : *hangs + 8.6f * 0.25f, 0})), pose.turn};
+          std::ranges::copy(placed(there, {1, rope ? *hangs / 0.25f : 1, 1}, eye), to.model);
         } else if (d.moves == Moves::Lever) {
           const Pose there{pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({1, 0, 0}, s.on || !machine ? 0.0f : 2.2f)};
           std::ranges::copy(placed(there, {1, 1, 1}, eye), i.model);
@@ -894,21 +1038,7 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
           const DVec3 foot = pose.at + DVec3(pose.turn.turn(d.pivot));
           const float high = std::clamp(0.45f + s.flow * 130, 0.45f, 1.3f);
           into.pop_back();
-          // Puffs that rise, swell and cool.
-          constexpr int kPuffs = 64;
-          for (int k = 0; k < kPuffs; ++k) {
-            const float t = float(std::fmod(now * 1.35 + k * 0.618034, 1.0)), a = float(k) * 2.39996f;
-            const float wide = high * 0.46f * (t < 0.22f ? 0.55f + 2.05f * t : std::pow((1 - t) / 0.78f, 0.75f)), away = high * 0.2f * (0.3f + t);
-            const float sway = high * t * t * 0.45f, rises = high * 2.7f * std::pow(t, 0.85f);
-            const Vec3 at = Vec3(foot - eye) + pose.turn.turn({away * std::cos(a) + sway * float(std::sin(now * 2.7 - t * 3)), rises, away * std::sin(a) + sway * float(std::cos(now * 2.1 - t * 2.4))});
-            LFInstance& puff = into.emplace_back();
-            puff = {};
-            std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide * 1.35f, 0, 0, 0, 0, wide, 0, at.x, at.y, at.z, 1}, puff.model);
-            puff.mesh = ball_, puff.roughness = 1;
-            const float cool = std::clamp(t * 1.15f, 0.0f, 1.0f);
-            puff.color[0] = 1, puff.color[1] = 0.62f * (1 - cool) * (1 - cool) + 0.1f, puff.color[2] = 0.2f * std::pow(1 - cool, 4.0f) + 0.008f, puff.color[3] = 1;
-            puff.emissive = 2.6f - 1.7f * cool;
-          }
+          flame(Vec3(foot - eye), pose.turn, high, 64, now, into);
           flares_.push_back({foot, on, high});
         } else if (d.moves == Moves::Mud) {
           // It never lies quite still while it goes round.
@@ -1266,6 +1396,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     if (glow > 0.05f) lit.push_back({length(bulb - eye), &lamp});
   }
   std::ranges::sort(lit, {}, &std::pair<double, const LampLook*>::first);
+  blaze(eye, on, now, instances);
   for (const Flare& f : flares_) {
     if (f.on != on || lights.size() == 64) continue;
     LFLight& l = lights.emplace_back();
@@ -1273,7 +1404,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     l.kind = LF_LIGHT_POINT;
     l.position[0] = at.x, l.position[1] = at.y, l.position[2] = at.z;
     l.direction[1] = -1;
-    l.range = 30, l.radius = 0.4f, l.intensity = 40 * f.high * (1 + 0.12f * float(std::sin(now * 11) + std::sin(now * 17.3)));
+    l.range = f.reach, l.radius = 0.4f, l.intensity = 40 * f.high * (1 + 0.12f * float(std::sin(now * 11) + std::sin(now * 17.3)));
     l.color[0] = 1, l.color[1] = 0.5f, l.color[2] = 0.16f;
   }
   for (const auto& [far, lamp] : lit) {
@@ -1290,7 +1421,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     if (wire.on == on) hang(wire, eye, pixel, instances);
   if (world_)
     for (const auto& [id, well] : wells_)
-      if (const auto state = well.on == on ? world_->machine(id) : std::nullopt; state && state->on) gush(well, state->flow, now, eye, instances);
+      if (const auto state = well.on == on ? world_->machine(id) : std::nullopt; state && state->on) gush(well, state->flow, std::ranges::any_of(fires_, [&](const auto& f) { return f.second.size > 1.5f && length(f.second.at - well.at) < 1; }), now, eye, instances);
   if (world_)
     for (const Jet& jet : world_->jets(on))
       for (size_t i = 0; i + 1 < jet.points.size(); ++i) {

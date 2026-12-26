@@ -26,7 +26,7 @@ struct Path {
 };
 struct Binding {
   std::optional<Nothing> powerMadeKw, powerUsedKw, gridHz;
-  std::optional<Of> turbineHead, turbineFlow, gateOpen, core, wellPressure, wellFlow, mudWeight, partPower, partShare;
+  std::optional<Of> turbineHead, turbineFlow, gateOpen, core, wellPressure, wellFlow, mudWeight, partPower, partShare, line;
   std::optional<Path> plcSignal;
 };
 struct SetGate {
@@ -99,6 +99,7 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
       else if (b->mudWeight) to.reads = Reads::Mud, to.shows = ref(b->mudWeight->part);
       else if (b->partPower) to.reads = Reads::Power, to.shows = ref(b->partPower->part);
       else if (b->partShare) to.reads = Reads::Share, to.shows = ref(b->partShare->part);
+      else if (b->line) to.reads = Reads::Line, to.shows = ref(b->line->part);
       else if (b->plcSignal) to.reads = Reads::Signal, to.path = b->plcSignal->path;
     }
     if (const auto& a = w.action) {
@@ -139,6 +140,7 @@ std::string ScreenLayout::written() const {
       case Reads::Mud: b.mudWeight = {shows}; break;
       case Reads::Power: b.partPower = {shows}; break;
       case Reads::Share: b.partShare = {shows}; break;
+      case Reads::Line: b.line = {shows}; break;
     }
     if (w.reads != Reads::Nothing) to.binding = std::move(b);
     screenfile::Action a;
@@ -164,7 +166,7 @@ std::string ScreenLayout::written() const {
 bool ScreenLayout::sound() const {
   return title.size() <= kLongest && widgets.size() <= kMost && std::ranges::all_of(widgets, [](const Widget& w) {
     const auto real = [](std::initializer_list<float> all) { return std::ranges::all_of(all, [](float v) { return std::isfinite(v); }); };
-    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Share && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
+    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Line && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
            std::max({w.id.size(), w.title.size(), w.path.size(), w.unit.size()}) <= kLongest;
   });
 }
@@ -299,6 +301,14 @@ ScreenLayout ScreenLayout::waterWell(PartRef well) {
   return out;
 }
 
+ScreenLayout ScreenLayout::thumper(PartRef thumper) {
+  using Is = Widget::Is;
+  ScreenLayout out{"SEISMIC LINE #" + named(thumper), {edit()}};
+  out.widgets.push_back({.id = "line", .is = Is::Core, .x = 12, .y = 56, .w = 488, .h = 268, .title = "LAYERS UNDER THE LINE", .reads = Widget::Reads::Line, .shows = thumper, .unit = "m"});
+  out.widgets.push_back({.id = "btn-thump", .is = Is::Button, .x = 12, .y = 332, .w = 488, .h = 42, .title = "THUMP / STOP", .does = Widget::Does::Pump, .works = thumper, .color = rgb(0x2E8B57)});
+  return out;
+}
+
 ScreenLayout ScreenLayout::generator(PartRef generator) {
   using Is = Widget::Is;
   using Reads = Widget::Reads;
@@ -344,7 +354,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       if (registry.any_of<Drill>(c.a)) drilled.insert(c.b);
       if (registry.any_of<Drill>(c.b)) drilled.insert(c.a);
       for (const auto& [screen, other] : {std::pair{c.a, c.b}, {c.b, c.a}})
-        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::WaterWell || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
+        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::WaterWell || p->spec.is == PlumbingSpec::Is::Thumper || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
     }
   /// The nearest ones, in the order of their numbers.
   const auto coresFor = [&](const Machine& of, WorldId where) {
@@ -372,7 +382,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       for (const auto [p, plumbing, machine, is] : registry.view<Plumbing, Machine, On>().each())
         if (plumbing.spec.is == PlumbingSpec::Is::Preventer && is.on == in.id && length(machine.at - m.at) < near) near = length(machine.at - m.at), preventer = machine.part;
         else if (const Plumbing* w = registry.try_get<Plumbing>(find(tied->second)->machine); plumbing.spec.is == PlumbingSpec::Is::MudTank && is.on == in.id && length(plumbing.spec.at - w->spec.at) < nearMud) nearMud = length(plumbing.spec.at - w->spec.at), mud = machine.part;
-      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer, mud) : what == PlumbingSpec::Is::Injector ? ScreenLayout::injector(tied->second) : what == PlumbingSpec::Is::WaterWell ? ScreenLayout::waterWell(tied->second) : ScreenLayout::wellhead(tied->second);
+      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer, mud) : what == PlumbingSpec::Is::Injector ? ScreenLayout::injector(tied->second) : what == PlumbingSpec::Is::WaterWell ? ScreenLayout::waterWell(tied->second) : what == PlumbingSpec::Is::Thumper ? ScreenLayout::thumper(tied->second) : ScreenLayout::wellhead(tied->second);
       if (screen.layout != wanted) screen.layout = std::move(wanted), fresh = true;
       // Whatever it shows after that is another.
       screen.gate = tied->second, screen.turbine = tied->second;
@@ -419,6 +429,12 @@ void Simulation::World::readScreens(const Signals& signals) {
             r.top = float(geology(*lands[in.id]).height(registry.get<Plumbing>(part->machine).spec.at));
             for (const Bed& b : d->beds)
               if (r.beds.empty() || r.beds.back().to < r.value) r.beds.push_back({b.is, std::min(b.to, r.value)});
+          } else r.is = Reading::Is::Nothing;
+          break;
+        case Reads::Line:
+          if (const Thumper* t = part && part->machine != entt::null ? registry.try_get<Thumper>(part->machine) : nullptr) {
+            r.value = float(t->thumps);
+            if (!t->is.rocks.empty()) r.section = t->is;
           } else r.is = Reading::Is::Nothing;
           break;
         case Reads::Signal:
