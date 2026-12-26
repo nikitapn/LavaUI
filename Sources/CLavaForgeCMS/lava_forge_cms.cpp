@@ -1747,6 +1747,7 @@ static void makeHybrid(LFCmsFlood& flood, double spacing, bool gpu) {
   }
   const cms::ComputeContext* ctx = (gpu && vol->compute) ? &*vol->compute : nullptr;
   flood.hybrid = std::make_unique<cms::HybridWater>([vol](const vec3& p) { return vol->field.sample(p); }, hs, ctx);
+  flood.hybrid->swe().setEdited([vol](const vec3& lo, const vec3& hi) { return vol->field.editedIn(lo, hi); });
   flood.hybrid->setSolids(vol->solids);
   std::fprintf(stderr,
                "[cms] hybrid water v2 active (2.5D SWE + Bounded MLS-MPM, spacing=%.2f m, %s, %s R=%.0f)\n",

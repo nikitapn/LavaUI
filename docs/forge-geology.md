@@ -1,6 +1,6 @@
 # Forge geology: rock, ore, oil and groundwater
 
-**Status: agreed. Steps 0 to 5 are built, the rest is not.** Numbers marked
+**Status: agreed. Steps 0 to 6 are built, the rest is not.** Numbers marked
 *guess* are to be tuned by playing. What was [decided](#decisions) is at the end.
 
 **Recommendation.** Compute what the ground was made like from a seed, and save
@@ -238,23 +238,45 @@ guest the shape of a dome, so they wait until that is thought through.
 
 ## Groundwater
 
-Today ground is either open or tight: a pit beside a river stays dry until its wall
-is broken. Real flow through soil in 3D is far too much work. Instead:
+Real flow through soil in 3D is far too much work. Instead
+([groundwater.cpp](../forge/simulation/groundwater.cpp)):
 
-1. **A level.** At every place the groundwater stands at a height that comes from
-   the rivers and lakes around, lower the farther away they are.
-2. **Seeping.** Where players dug below that level, water comes in like a weak
-   spring: more of it with depth, and by the rock there. Clay and shale are nearly
-   tight, sandstone is not. The water already takes springs.
-3. **Drawdown.** Each pit remembers how much was pumped out of it, and the level
-   around it sinks. A pump that runs for long has less and less to do, and when it
-   stops the water comes back.
+1. **A level.** At every place the groundwater stands as high as the open water
+   within 160 m, less 4 cm for each metre to it, and never over the ground.
+   Farther away it is 35 m down, on worlds with air. Rivers, lakes, dammed water
+   and flooded pits all count, if they are over 30 cm deep.
+2. **Seeping.** Where somebody dug below that level water comes in, by how far
+   below it is and by the rock:
 
-Only dug places are asked, a bounded number for each step. The water a pit gets is
-counted as added, so the books still balance.
+   | Rock | Litres a second for each metre |
+   |---|---:|
+   | Sandstone | 48 |
+   | Soil | 36 |
+   | Limestone | 30 |
+   | Clay | 9 |
+   | Granite | 4 |
+   | Shale | 2.5 |
 
-With pumps of 50 litres a second, a pit that takes in 30 needs one, and one that
-takes in 120 needs three, started one after the other or the grid trips.
+   A pit takes in 150 l/s at most, and less the fuller it is.
+3. **Drawdown.** 12 m³ taken out lower the level there by a metre, and with a third
+   of that 25 m away. Most of it is back after five minutes.
+
+What was dug within 5 m is one pit, known by its deepest place, and a world has 200
+at most. One place a second looks round for open water, a few rays each tick.
+A pit that is filled is none any more. Holes of drills are cased and stay dry. The water
+counts as added, so the books still balance: no river has less for it.
+
+Pumps lift 50 litres a second, so a pit in clay needs one, and one in
+sandstone two or three, started one after the other or the grid trips.
+
+### The water well
+
+A part (`well.water`, 400 V, 8 kW) that drills by itself at 0.5 m/s until it is 10 m in
+the water, 60 m down at most, and pumps from then on: up to 50 l/s, into a
+tank that presses it 12 m high into its pipe. In tight rock it gives less. It lowers
+the level around it as a pit does, so a few of them round a pit keep much of
+the water out. With its pipe shut it waits. `SET_PUMP` switches it, and a
+touchscreen tied to it shows what it gives and how deep the water stands.
 
 ### Float switches
 
@@ -274,7 +296,7 @@ Each one can be played before the next is begun.
 | 3, built | Separator, oil in pipes, diesel generator | A dark grid is started without its dam |
 | 4, built | Injection well, share of water | A tired field gives at least twice as much as it did by itself |
 | 5, built | Ore veins | One vein is followed 30 m into a hill |
-| 6 | Groundwater, drawdown | A pit by the river drowns without pumps, and not with them |
+| 6, built | Groundwater, drawdown, water well | A pit by the river drowns without pumps, and not with them |
 | 7 | Seismic thumper, fire | |
 
 The thumper gives the same layers as a core, blurred, for a whole line of places

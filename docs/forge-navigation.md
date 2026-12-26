@@ -1,0 +1,189 @@
+# Forge navigation, surveying and diegetic maps
+
+**Status: proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
+in [forge-cpp-rewrite.md](forge-cpp-rewrite.md). Numbers marked *guess* are to
+be tuned by playing.
+
+**Design rule — earn your HUD.** The game has **no screen-space HUD** (no
+minimap, no compass bar, no GPS coordinates, no floating waypoints) in the
+early and mid game. All navigation is **diegetic**: physical 3D instruments held
+in the player's hands or mounted in the world. A visor HUD is unlocked only
+later by crafting a **Space Suit Helmet**, and live GPS only after launching
+**Navigation Satellites** fueled by the oil industry you built.
+
+---
+
+## The prospecting loop
+
+```text
+  1. Build 2–3 VOR radio beacons on high ground (DAM, PK1, RVR)
+  2. Walk out with 3D Compass + VOR receiver + Paper Clipboard
+  3. Read bearings to 2 beacons -> draw two protractor rays on the map
+     -> where the rays cross is your position
+  4. Place a cheap Exploration Well (with downhole strata sensor)
+     -> pin your position and write down the shale/sandstone elevation
+  5. Repeat 3–5 times -> walk up the anticline dome on your paper map
+  6. Once an Exploration Well hits OIL, haul out the heavy Production Rig
+     (no strata sensor) + Mud Tank + Blowout Preventer to tap the field
+```
+
+---
+
+## 1. Exploration Well vs. Production Rig
+
+Split prospecting from extraction so finding oil is affordable and drilling a
+production well feels like a major expedition:
+
+| Part | Cost / Power | Strata Sensor | Role |
+|---|---:|---|---|
+| **Exploration Well (`drill.explore`)** *(replaces/refines `drill.core`)* | Cheap, `1.5–3 kW` @ `400 V` | **Yes** (logs rock beds + ore + oil; ties to `logic.hmi` 6-core strata graph) | Slim-hole survey drill (`0.5–1.0 m/s`, max `150 m`). Stops `1 m` into oil. Hole is too narrow for `well.head` or `well.injector`. |
+| **Production Oil Rig (`drill.oil`)** | Expensive, `8 kW` @ `400 V` | **No** (no core logs, no strata graph) | Full-bore rotary rig (`200 m`). Requires `drill.mud` + `well.preventer`. Only reports depth, mud weight, standpipe pressure, and kick flow. |
+
+*Rule:* Removing an Exploration Well leaves a narrow survey bore (capped, never
+produces oil). Removing a Production Rig leaves the cased production `Well`
+entity ready for `well.head` or `well.injector`.
+
+---
+
+## 2. Handheld 3D Compass & VOR Receiver
+
+A single physical 3D tool (Blender mesh held in first-person view, no 2D HUD):
+
+- **Magnetic / True Compass:** Physical needle damped with spring physics,
+  pointing to planet North (the tangent projection of the planet's spin axis
+  `+Y` at the player's position).
+- **VOR Receiver Dial:**
+  - Cycles through active `nav.vor` beacons in range (scroll wheel or button).
+  - Displays the station's **3-letter callsign** (e.g. `DAM`), **bearing
+    (`000°–359°`)** from the station (radial) or to the station, and a physical
+    **signal strength needle (`0–100%`)**.
+  - Optional mid-game **VOR/DME** upgrade adds a slant-range distance readout
+    (`km`), allowing a position fix from a single hilltop beacon.
+
+---
+
+## 3. VOR Radio Beacons (`nav.vor`)
+
+A buildable hilltop radio mast (`Power › Navigation`):
+
+- **Power:** `400 V / 25 W` (or internal small battery/solar trickle for remote
+  peaks, *guess*).
+- **Identity:** Player-editable 3-letter callsign (`DAM`, `PK1`, `NTH`, …),
+  defaulting to a generated 3-letter code.
+- **Range & Radio Horizon:**
+  - Nominal range `8000 m` (*guess*).
+  - On a planet of radius $R$ (`10,000 m` on River Planet), radio horizon is
+    $d_{\text{horizon}} = \sqrt{2 R h_{\text{beacon}}} + \sqrt{2 R h_{\text{player}}}$.
+  - A quick terrain ray check (`groundAlong`) attenuates signal strength when a
+    ridge blocks line-of-sight—naturally rewarding players for climbing hills to
+    site beacons.
+- **Server authority:** Beacons are ordinary world entities synced to clients;
+  bearing and attenuation are computed purely from world positions and terrain,
+  with zero hidden seed exposure.
+
+---
+
+## 4. Modifiable Diegetic Map (`MapSheet`)
+
+The map exists as **two physical 3D objects** sharing the exact same underlying
+data, rendered onto a `1024×1024` `Canvas` GPU texture (using the same
+`CLavaForgeRender` Canvas bridge as `logic.hmi`):
+
+1. **Field Clipboard / Folding Map:** Held in the player's hands while walking.
+   Starts as a **blank blueprint grid** with a compass rose and scale bar—**no
+   live player dot**.
+2. **Wall Survey Board (`prop.map_board`, `2.0 × 1.5 m`):** Buildable drafting
+   board for your control room or shack. In multiplayer, players standing at
+   the same board see each other's pins, bearing lines, and sketches update
+   live.
+
+### Survey Tools on the Map
+Focused, tactile tools designed for triangulation—not a bloated paint program:
+
+| Tool | How it works |
+|---|---|
+| **Pin** | Click on the sheet to drop a symbol (`Base`, `VOR`, `Core`, `Oil`, `Ore`, `Mark`) with a short text label (e.g. `VOR-DAM`, `C4 +28m`). |
+| **Protractor / Bearing Ray** | Click any existing pin (such as a `VOR` beacon), dial in the angle (`000°–359°`) from your 3D compass/VOR receiver, and snap a straight pencil ray across the sheet. Two rays from two beacons intersect at your exact position. |
+| **Pencil** | Short freehand polylines to sketch rivers, coastlines, ridges, or dome contours. |
+| **Ruler / Dividers** | Measure ground distance (m) between any two points on the sheet (useful for planning 160 m pylon spans or >80 m waterflood well spacing). |
+| **Eraser** | Remove old construction rays or mistakes. |
+
+### Optional "Surveyed Contours" Layer
+To keep large continents navigable without giving away the planet:
+- The map starts completely blank except for the coordinate grid and scale bar.
+- As the player walks (or places beacons), faint topographic contour lines can
+  optionally be penciled in within a small radius (`~150 m`, *guess*) of where
+  they have physically been—never showing a live player arrow.
+
+### Vector Data Model (Saves & Multiplayer)
+Do **not** store a raster bitmap. Store a compact vector `MapSheet` (a few KB
+in `world.json` / `scene.json`) and rasterize on demand when edited:
+
+```cpp
+struct MapPin {
+  uint32_t id = 0;
+  float x = 0, y = 0;         ///< metres in sheet tangent plane
+  uint8_t kind = 0;           ///< Base, Vor, Core, Oil, Ore, Mark
+  std::string label;          ///< <= 24 chars
+};
+
+struct MapRay {
+  uint32_t id = 0;
+  float x = 0, y = 0;         ///< origin in sheet metres
+  float bearingDeg = 0;       ///< 0 = North, 90 = East
+  float length = 4000;        ///< metres
+  uint32_t color = 0;
+};
+
+struct MapStroke {
+  uint32_t id = 0;
+  std::vector<Vec2> points;   ///< sheet metres, simplified
+  uint32_t color = 0;
+};
+
+struct MapSheet {
+  uint32_t id = 0;
+  WorldId world = 0;
+  DVec3 origin;               ///< tangent-plane anchor on the planet
+  float spanMetres = 6000;    ///< width of the sheet, m
+  std::vector<MapPin> pins;
+  std::vector<MapRay> rays;
+  std::vector<MapStroke> strokes;
+};
+```
+
+- **Multiplayer:** Map edits (`AddPin`, `AddRay`, `AddStroke`, `RemoveMark`) go
+  through the same reliable `Request` channel as building and HMI edits, with
+  bounded counts per sheet (`<= 256` pins, `<= 128` rays, `<= 256` strokes).
+- **Planet projection:** A sheet is anchored at `origin` (e.g. the first
+  Survey Board or landing site) with local tangent axes `(EAST, NORTH)`. At
+  `6 km` span on a `10 km` radius planet, tangent distortion is small enough
+  for field triangulation; players exploring another continent simply start a
+  new `MapSheet` anchored there.
+
+---
+
+## 5. Late-Game Progression: Space Suit HUD & Orbital GPS
+
+Once the player has found oil, refined fuel, and reached spaceflight:
+
+1. **Space Suit Helmet:** Unlocks the first true **screen-space HUD** (visor
+   compass tape, suit power/oxygen, tuned VOR readouts without pulling out the
+   handheld tool).
+2. **Navigation Satellites:** Launching a constellation of satellites into
+   orbit upgrades the helmet visor and Survey Boards with:
+   - Live **GPS position dot** on the map.
+   - **Orbital topographic elevation layer** across the planet.
+   - Automatic beacon & wellhead registration.
+
+---
+
+## 6. Phased Implementation Plan
+
+| Phase | Deliverable | Verification |
+|---|---|---|
+| **1. VOR beacons (`nav.vor`)** | Add `nav.vor` to `parts.json`, bearing + horizon/terrain attenuation math in `forge/simulation`, unit tests on a `10 km` sphere. | Two beacons at known hilltop positions yield bearings whose intersection recovers the player's position within `< 10 m`. |
+| **2. `MapSheet` data & `Canvas` renderer** | Add `MapSheet` to `ForgeModel` + `checkpoint.cpp` + `net/wire.hpp`; render grid, pins, protractor rays, and strokes via `Canvas` onto `prop.map_board`. | Place two pins + two bearing rays on a Survey Board, reload save, verify exact intersection and multiplayer sync. |
+| **3. Exploration vs. Production split** | Separate `drill.explore` (cheap, with strata sensor, slim-bore) from `drill.oil` (no strata sensor, full-bore). | Core logs appear only on `drill.explore`; `well.head` snaps only to `drill.oil` holes. |
+| **4. Handheld 3D Compass + Clipboard** | Blender models for compass (animated needle + VOR dial) and folding clipboard; remove default debug HUD overlays in survival/play mode. | Triangulate an oil dome in `ForgeRivers` with zero HUD overlays using only compass, 2 VOR beacons, clipboard, and exploration wells. |
+| **5. Space Suit Helmet & Nav Satellites** | Visor HUD gated on equipped helmet; GPS dot gated on orbital satellites. | Helmet without satellites shows compass/VOR visor only; launching satellites unlocks live GPS dot. |

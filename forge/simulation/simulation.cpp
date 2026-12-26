@@ -296,8 +296,12 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   for (const Request& r : requests) answer(r);
   if (!stale.empty()) putUp();
   moveGates();
-  if (tick % kTickRate == 0) lookForOre();
-  if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), drill(kPowerEvery * double(kTickSeconds)), openLines(kPowerEvery * double(kTickSeconds)), runWells(kPowerEvery * double(kTickSeconds)), fillTanks(kPowerEvery * double(kTickSeconds)), scan();
+  if (tick % kTickRate == 0) {
+    lookForOre();
+    for (auto& in : lands) seep(*in);
+  }
+  for (auto& in : lands) lookOn(*in);
+  if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), drill(kPowerEvery * double(kTickSeconds)), openLines(kPowerEvery * double(kTickSeconds)), runWells(kPowerEvery * double(kTickSeconds)), fillTanks(kPowerEvery * double(kTickSeconds)), pumpWells(kPowerEvery * double(kTickSeconds)), scan();
   if (tick % kWaterEvery == 0) {
     for (auto& in : lands) in->eyes.clear();
     for (const entt::entity e : players) on(e).eyes.push_back(registry.get<Player>(e).walk.at());

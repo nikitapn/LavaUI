@@ -324,6 +324,11 @@ public:
   };
   void forEachTile(const std::function<void(u32 id, const MeshTileView&)>& fn, bool syncAll = true) const;
 
+  // Whether ground was dug or filled in a box: there the density is no safe
+  // step for a scan.
+  using EditedFn = std::function<bool(const vec3& lo, const vec3& hi)>;
+  void setEdited(EditedFn edited) { edited_ = std::move(edited); }
+
   // Re-extract columns overlapping edit box(es) after terrain edits, preserving water.
   void setDensity(DensityFn density, const std::array<double, 3>& lo, const std::array<double, 3>& hi);
   void setDensity(DensityFn density, const std::vector<std::array<double, 6>>& regions);
@@ -502,6 +507,7 @@ private:
   };
 
   DensityFn density_;
+  EditedFn edited_;
   std::shared_ptr<const Solids> solids_;
   ColumnFn  columnFn_;
   Reservoir3DFn reservoir3D_;
@@ -538,7 +544,8 @@ private:
   u32 ensureTile(const TileKey& k, bool extractNow = true,
                  double hintLo = -1e30, double hintHi = 1e30);
   void linkNeighbors(u32 id);
-  void extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi);
+  void extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi, bool edited);
+  bool editedNear(const Tile& t, double yLo, double yHi) const;
   void extractColumns(Tile& t, double yLo = -1e30, double yHi = 1e30);
   void updateTileBounds(Tile& t);
   // The ways left open between two columns through [sill, lintel] by the

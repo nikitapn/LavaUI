@@ -151,6 +151,7 @@ struct Saved {
   std::optional<uint32_t> geology;
   std::optional<std::vector<Of<OilField>>> fields;
   std::optional<std::vector<Of<Lode>>> veins;
+  std::optional<std::vector<Of<Seep>>> seeps;
   std::optional<std::vector<Of<Hole>>> wells;
   std::vector<Town> constructs;
   struct Called {
@@ -384,6 +385,10 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
   out.surrounding = from(folder, surrounding);
   out.lastConstruct = lastConstruct, out.geology = geologySeed;
   for (const auto& in : lands) {
+    for (const Seep& s : in->seeps) {
+      if (!out.seeps) out.seeps.emplace();
+      out.seeps->push_back({{}, in->id, s});
+    }
     for (const Lode& l : in->veins) {
       if (!out.veins) out.veins.emplace();
       out.veins->push_back({{}, in->id, l});
@@ -402,6 +407,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       one.machine = id(part.machine), one.running = s.on, one.open = s.open, one.set = s.set;
       if (const Plumbing* p = registry.try_get<Plumbing>(part.machine)) one.head = p->spec.head, one.oneWay = p->spec.oneWay;
       if (const Drill* d = registry.try_get<Drill>(part.machine)) one.drilled = d->depth;
+      if (const WaterWell* d = registry.try_get<WaterWell>(part.machine)) one.drilled = d->depth;
       if (const OilIn* has = registry.try_get<OilIn>(part.machine)) one.oil = has->held;
       if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
       if (const Touchscreen* t = registry.try_get<Touchscreen>(part.machine)) {
@@ -496,6 +502,9 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
     return "world.json: something is in a world that is not there";
   if ((in.fields && !there(*in.fields)) || (in.wells && !there(*in.wells))) return "world.json: an oil field is in a world that is not there";
   if (in.veins && !there(*in.veins)) return "world.json: a vein is in a world that is not there";
+  if (in.seeps && !there(*in.seeps)) return "world.json: a pit is in a world that is not there";
+  if (in.seeps)
+    for (const auto& s : *in.seeps) good &= sound(s.is), lands[s.on]->seeps.push_back(s.is), lands[s.on]->springsChanged = true;
   if (in.veins)
     for (const auto& s : *in.veins) good &= sound(s.is), lands[s.on]->veins.push_back(s.is);
   if (in.fields)

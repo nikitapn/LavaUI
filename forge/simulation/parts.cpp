@@ -162,7 +162,7 @@ std::shared_ptr<const Parts> readParts(const std::filesystem::path& file, std::s
     d.controller = p.id == "logic.plc", d.screen = p.id == "logic.hmi", d.floats = p.id == "logic.float", d.drill = p.id == "drill.core";
     d.oil = p.id == "drill.oil" ? PartDef::Oil::Rig : p.id == "well.head" ? PartDef::Oil::Head : p.id == "well.preventer" ? PartDef::Oil::Preventer
             : p.id == "oil.separator" ? PartDef::Oil::Separator : p.id == "power.generator" ? PartDef::Oil::Generator
-            : p.id == "well.injector" ? PartDef::Oil::Injector : p.id == "drill.mud" ? PartDef::Oil::Mud : PartDef::Oil::No;
+            : p.id == "well.injector" ? PartDef::Oil::Injector : p.id == "drill.mud" ? PartDef::Oil::Mud : p.id == "well.water" ? PartDef::Oil::Water : PartDef::Oil::No;
     if (p.power) {
       const auto& role = p.power->role;
       if (role.turbine && p.hydraulic && p.hydraulic->turbine)

@@ -1671,6 +1671,24 @@ std::vector<BrickField::Bounds> BrickField::editedRegions() const {
   return out;
 }
 
+bool BrickField::editedIn(const vec3& lo, const vec3& hi) const {
+  if (!generated() || !hasEdits()) return false;
+  // In whole cells: a scan of water columns asks this at every step.
+  const LatticeIndex a = cellIndexOf(lo), b = cellIndexOf(hi);
+  const auto look = [&](auto&& self, u32 i) -> bool {
+    const FieldNode& n = nodes_[i];
+    if (!n.edited && !n.editsBelow) return false;
+    const int shift = cellDepth() - int(n.depth);
+    for (int k = 0; k < 3; ++k)
+      if ((b[k] >> shift) < n.index[k] || (a[k] >> shift) > n.index[k]) return false;
+    if (n.edited || n.isLeaf()) return true;
+    for (u32 c = 0; c < 8; ++c)
+      if (self(self, n.child0 + c)) return true;
+    return false;
+  };
+  return look(look, 0);
+}
+
 void BrickField::nodeBounds(u32 node, vec3& lo, vec3& hi) const {
   const FieldNode& n = nodes_[node];
   const int shift = cellDepth() - int(n.depth);

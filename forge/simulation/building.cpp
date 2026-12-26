@@ -71,6 +71,8 @@ static std::optional<Standpipe> standpipe(const PartDef& def) {
     case PartDef::Oil::Injector: return Standpipe{Bore::kStandpipe, 1.2};
     case PartDef::Oil::Separator: return Standpipe{1.5, 1};
     case PartDef::Oil::Mud: return Standpipe{2, 1};
+    // Pressed as if it stood so high.
+    case PartDef::Oil::Water: return Standpipe{12, 1.2};
     default: return std::nullopt;
   }
 }
@@ -159,7 +161,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (std::holds_alternative<PartDef::Tank>(def.plumbing)) is = Is::Tank;
     else if (def.floats) is = Is::Float;
     else if (def.drill) is = Is::Drill;
-    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : def.oil == PartDef::Oil::Injector ? Is::Injector : def.oil == PartDef::Oil::Mud ? Is::MudTank : Is::Preventer;
+    else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : def.oil == PartDef::Oil::Injector ? Is::Injector : def.oil == PartDef::Oil::Mud ? Is::MudTank : def.oil == PartDef::Oil::Water ? Is::WaterWell : Is::Preventer;
     if (is) {
       const DVec3 at = def.floats || def.drill || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
@@ -181,6 +183,11 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
       if (made && *is == Is::Separator) registry.emplace<Sump>(directory.find(made), 0.0, 0.05, true);
       if (made && *is == Is::Injector) registry.emplace<Sump>(directory.find(made), 0.0, 0.01, false);
       if (made && *is == Is::MudTank) registry.emplace<Sump>(directory.find(made), 0.0, 0.05, false);
+      if (made && *is == Is::WaterWell) {
+        const entt::entity e = directory.find(made);
+        registry.emplace<Sump>(e, 0.0, 0.05, true);
+        registry.emplace<WaterWell>(e, was.drilled, foot.turn, Seep{.at = at - DVec3(land.up(at)) * 60, .from = {}});
+      }
       // A mud tank is brought full, and it is mud that it has.
       if (made && (*is == Is::MudTank || (was.oil.value_or(0) > 0 && (*is == Is::Tank || *is == Is::Generator)))) {
         const auto* tank = std::get_if<PartDef::Tank>(&def.plumbing);
@@ -330,6 +337,7 @@ void Simulation::World::putAside(PartRef ref, const Construct::Part& part) {
   if (registry.any_of<Gate>(e)) is.was.open = m.state.open, is.was.set = m.state.set;
   if (const Plumbing* p = registry.try_get<Plumbing>(e)) is.was.set = m.state.set, is.was.head = p->spec.head, is.was.oneWay = p->spec.oneWay;
   if (const Drill* d = registry.try_get<Drill>(e)) is.was.drilled = d->depth;
+  if (const WaterWell* d = registry.try_get<WaterWell>(e)) is.was.drilled = d->depth;
   if (const OilIn* has = registry.try_get<OilIn>(e)) is.was.oil = has->held;
   if (const Controller* c = registry.try_get<Controller>(e)) is.name = c->name, is.program = c->keep();
   if (const Touchscreen* s = registry.try_get<Touchscreen>(e); s && s->own) is.screen = s->layout;

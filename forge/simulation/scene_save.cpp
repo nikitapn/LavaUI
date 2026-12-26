@@ -244,7 +244,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       if (pulls == usual) drop(*v, "gravity");
       else (*v)["gravity"] = number(pulls);
     }
-    drop(*v, "oilFields"), drop(*v, "wells"), drop(*v, "veins");
+    drop(*v, "oilFields"), drop(*v, "wells"), drop(*v, "veins"), drop(*v, "seeps");
     const auto put = [&](const char* list, const auto& is) {
       std::string written;
       Json j;
@@ -252,6 +252,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
       all(*v, list).push_back(std::move(j));
     };
     for (const OilField& f : in.fields) put("oilFields", f);
+    for (const Seep& s : in.seeps) put("seeps", s);
     // Nobody found any: then it is as if nobody had looked.
     if (std::ranges::any_of(in.veins, &Lode::known))
       for (const Lode& l : in.veins) put("veins", l);
@@ -464,6 +465,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
           }
           if (const OilIn* has = registry.try_get<OilIn>(is.machine)) say("oil", !(has->held > 0) && !registry.all_of<Sump>(is.machine), number(float(has->held)));
           if (const Drill* d = registry.try_get<Drill>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
+          if (const WaterWell* d = registry.try_get<WaterWell>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
           if (const Touchscreen* screen = registry.try_get<Touchscreen>(is.machine)) {
             Json layout;
             if (screen->own && glz::read_json(layout, screen->layout.written())) return undo("a touchscreen cannot be written down");
@@ -495,7 +497,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
   // MARK: The rest
   // Whoever has the file can work out where the oil is. Without it what the
   // drills found would be something else the next time.
-  if (!registry.storage<Drill>().empty() || std::ranges::any_of(lands, [](const auto& in) { return !in->fields.empty() || std::ranges::any_of(in->veins, &Lode::known); }) || !registry.storage<Well>().empty()) scene["geology"]["seed"] = int64_t(geologySeed);
+  if (!registry.storage<Drill>().empty() || std::ranges::any_of(lands, [](const auto& in) { return !in->fields.empty() || !in->seeps.empty() || std::ranges::any_of(in->veins, &Lode::known); }) || !registry.storage<Well>().empty()) scene["geology"]["seed"] = int64_t(geologySeed);
   if (surrounding.empty()) drop(scene, "environment");
   else if (const std::string old = text(under(scene, "environment")); old.empty() || (authored.folder / old).lexically_normal() != fs::path(surrounding) || (folder != authored.folder && fs::path(old).is_relative()))
     scene["environment"] = fs::proximate(surrounding, folder, failed).string();
@@ -640,7 +642,7 @@ std::string reworld(const std::filesystem::path& file, const Reworld& how, int32
     const Json* sea = under(v, "seaLevel");
     const std::optional<double> stood = sea && !sea->holds<std::nullptr_t>() ? std::optional(sea->as<double>()) : std::nullopt;
     if (other)
-      for (const char* key : {"file", "springs", "oilFields", "wells", "veins"}) drop(v, key);
+      for (const char* key : {"file", "springs", "oilFields", "wells", "veins", "seeps"}) drop(v, key);
     if (other || (how.sea && *how.sea != stood))
       for (const char* key : {"waterFile", "waterEnd", "waterHeldCells", "waterHeldVolumes", "waterRivers"}) drop(v, key);
     if (how.gravity) v["gravity"] = number(*how.gravity);

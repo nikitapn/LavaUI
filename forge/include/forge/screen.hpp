@@ -72,6 +72,7 @@ struct ScreenLayout {
   static ScreenLayout rig(PartRef rig, PartRef preventer, PartRef mud);
   static ScreenLayout wellhead(PartRef head);
   static ScreenLayout injector(PartRef injector);
+  static ScreenLayout waterWell(PartRef well);
   static ScreenLayout generator(PartRef generator);
 
   /// As the editor keeps it (Sources/LavaForgeCore/HMILayout.swift).

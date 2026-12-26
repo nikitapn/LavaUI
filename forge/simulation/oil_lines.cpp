@@ -84,7 +84,7 @@ std::vector<Fluid> Simulation::World::fluids(std::span<const Laid> parts, int* m
     Fluid is = Fluid::Any;
     if (p.def->oil == Oil::Head) is = Fluid::Raw;
     else if (p.def->oil == Oil::Separator) is = all.ends[i].port->id == 0 ? Fluid::Raw : all.ends[i].port->id == PartDef::kWaterEnd ? Fluid::Water : Fluid::Oil;
-    else if (p.def->oil == Oil::Injector || p.def->oil == Oil::Mud) is = Fluid::Water;
+    else if (p.def->oil == Oil::Injector || p.def->oil == Oil::Mud || p.def->oil == Oil::Water) is = Fluid::Water;
     else if (p.def->oil == Oil::Generator) is = Fluid::Oil;
     else if (std::holds_alternative<PartDef::Intake>(p.def->plumbing) || std::holds_alternative<PartDef::Outlet>(p.def->plumbing)) is = Fluid::Water;
     else if (std::holds_alternative<PartDef::Tank>(p.def->plumbing) && p.machine != entt::null) {

@@ -93,7 +93,7 @@ endif
 # EnTT is the simulation's own business: nobody else gets its headers.
 forge_simulation_lib = static_library(
   'forge_simulation',
-  'simulation/building.cpp', 'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/flying.cpp', 'simulation/geology.cpp', 'simulation/oil.cpp', 'simulation/oil_lines.cpp', 'simulation/ore.cpp', 'simulation/wells.cpp', 'simulation/ground.cpp', 'simulation/glb.cpp', 'simulation/items.cpp', 'simulation/wax.cpp', 'simulation/lakes.cpp', 'simulation/lay.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp', 'simulation/ships.cpp',
+  'simulation/building.cpp', 'simulation/checkpoint.cpp', 'simulation/flow.cpp', 'simulation/flying.cpp', 'simulation/geology.cpp', 'simulation/oil.cpp', 'simulation/oil_lines.cpp', 'simulation/ore.cpp', 'simulation/groundwater.cpp', 'simulation/wells.cpp', 'simulation/ground.cpp', 'simulation/glb.cpp', 'simulation/items.cpp', 'simulation/wax.cpp', 'simulation/lakes.cpp', 'simulation/lay.cpp', 'simulation/levels.cpp', 'simulation/sky.cpp', 'simulation/loose.cpp', 'simulation/ships.cpp',
   'simulation/controller.cpp', 'simulation/players.cpp', 'simulation/programs.cpp', 'simulation/snap.cpp', 'simulation/power.cpp', 'simulation/parts.cpp', 'simulation/scene.cpp', 'simulation/scene_save.cpp', 'simulation/screens.cpp',
   'simulation/simulation.cpp', 'simulation/water.cpp',
   cpp_args: ['-isystem', forge_root / 'third-party/entt/src', '-isystem', forge_root / 'third-party/glaze/include',
@@ -234,7 +234,7 @@ if forge_gtest_dep.found()
     override_options: ['warning_level=3'],
   ), timeout: 300)
   test('forge_simulation_tests', executable(
-    'forge_simulation_tests', 'tests/test_building.cpp', 'tests/test_geology.cpp', 'tests/test_wells.cpp', 'tests/test_ore.cpp', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp',
+    'forge_simulation_tests', 'tests/test_building.cpp', 'tests/test_geology.cpp', 'tests/test_wells.cpp', 'tests/test_ore.cpp', 'tests/test_groundwater.cpp', 'tests/test_lakes.cpp', 'tests/test_players.cpp', 'tests/test_power.cpp',
     'tests/test_scene.cpp', 'tests/test_ships.cpp', 'tests/test_sky.cpp', 'tests/test_world.cpp', 'tests/test_worlds.cpp',
     # To bake small planets.
     cpp_args: ['-DFORGE_EXAMPLES="' + (forge_root / 'Examples') + '"',

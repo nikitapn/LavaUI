@@ -148,6 +148,10 @@ struct AgentNode {
   std::string name, kind, thing;
   uint32_t world = 0;
 };
+struct AgentPit {
+  Point at{};
+  double flow = 0, table = 0, drawn = 0;  ///< m3/s; m over the datum; m
+};
 struct AgentVein {
   std::string is;
   Point at{}, along{}, across{};
@@ -167,6 +171,7 @@ struct AgentReply {
   std::optional<std::vector<AgentReading>> readings;
   std::optional<std::vector<AgentOil>> oil;
   std::optional<std::vector<AgentVein>> veins;
+  std::optional<std::vector<AgentPit>> pits;
   /// What the middle of the picture is on, and where on a touchscreen.
   std::optional<uint32_t> aimed;
   std::optional<float> x, y;
@@ -329,7 +334,7 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
     is("gate", g->pose.at);
   } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well", "separator", "generator", "injector", "mudtank"};
+    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well", "separator", "generator", "injector", "mudtank", "waterwell"};
     is(kNames[size_t(p->is)], p->at);
   } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));
@@ -528,6 +533,8 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (ask.seed) w.setGeology(uint32_t(*ask.seed));
       reply.oil.emplace();
       for (const OilSpot& s : w.prospect(ask.near ? place(*ask.near) : engine_.camera().eye(), on())) reply.oil->push_back({{s.at.x, s.at.y, s.at.z}, s.wide, s.deep, s.pressure / 1e5, s.oil});
+      reply.pits.emplace();
+      for (const Seep& s : w.seeps(on())) reply.pits->push_back({{s.at.x, s.at.y, s.at.z}, s.flow, s.table, s.drawn});
       reply.veins.emplace();
       for (const OreSpot& s : w.lodes(ask.near ? place(*ask.near) : engine_.camera().eye(), on())) {
         const Vein& v = s.vein;

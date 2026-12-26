@@ -233,6 +233,16 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          b.box({13.2f, 4.4f, 2.2f}, {16, 10.5f, 4.8f});
          b.box({2.5f, 2, 14}, {16.5f, 7, 17.5f}), b.tube({kM, 6, 14.2f}, {kM, 6, 11.5f}, 0.45f, {}, 12);
        }},
+      // What a water well presses its water into the pipes from.
+      {"well.water.tank",
+       [](Builder& b, const PartDef&) {
+         b.tube({15.5f, 3, 9.5f}, {15.5f, 4.4f, 9.5f}, 2.1f, {}, 24), b.tube({15.5f, 4.4f, 9.5f}, {15.5f, 12.5f, 9.5f}, 1.8f, {}, 24);
+         b.tube({15.5f, 12.5f, 9.5f}, {15.5f, 13.6f, 9.5f}, 1.8f, 0.7f, 24), b.tube({15.5f, 13.6f, 9.5f}, {15.5f, 14.4f, 9.5f}, 0.3f, {}, 10);
+         for (const float y : {5.6f, 11.4f}) b.tube({15.5f, y, 9.5f}, {15.5f, y + 0.35f, 9.5f}, 1.95f, {}, 24);
+         // From the hole, and out at the side.
+         b.tube({11.5f, 6.6f, 9.5f}, {15.5f, 6.6f, 9.5f}, 0.45f, {}, 12), b.tube({15.5f, 5.5f, 9.5f}, {20, 5.5f, 9.5f}, 0.45f, {}, 12);
+         b.tube({19.3f, 5.5f, 9.5f}, {20, 5.5f, 9.5f}, 0.75f, {}, 16);
+       }},
       // These hang on the rope, `y` 0 where that holds them.
       {"drill.core.head",
        [](Builder& b, const PartDef&) {
@@ -441,13 +451,14 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
     else add(look.mesh, Moves::No, look.defaultColor, look.metallic, look.roughness);
     if (look.panel) add(look.panel->mesh, Moves::Panel, look.panel->color, look.panel->metallic, look.panel->roughness);
     if (def->controller) add({.procedural = {{"logic.plc.led"}}, .model = {}}, Moves::Status, {0.15f, 0.15f, 0.18f, 1}, 0.1f, 0.2f);
-    if (def->drill || def->oil == PartDef::Oil::Rig) {
+    if (def->drill || def->oil == PartDef::Oil::Rig || def->oil == PartDef::Oil::Water) {
       const auto piece = [&](const char* name, Moves how, const std::array<float, 4>& color) {
         add({.procedural = {{name}}, .model = {}}, how, color, 0.6f, 0.4f, how == Moves::No ? Vec3{} : (Vec3{9.5f, DrillLook::kTop, 9.5f} * grow + Vec3{1, 1, 1} * ((grow - 1) / 2)) * kCell);
       };
       piece("drill.core.skid", Moves::No, {0.24f, 0.27f, 0.31f, 1}), piece("drill.core.rope", Moves::Rope, {0.12f, 0.12f, 0.13f, 1});
       piece("drill.core.head", Moves::Hoist, {0.95f, 0.75f, 0.12f, 1}), piece("drill.core.string", Moves::String, {0.55f, 0.57f, 0.6f, 1});
     }
+    if (def->oil == PartDef::Oil::Water) add({.procedural = {{"well.water.tank"}}, .model = {}}, Moves::No, {0.82f, 0.86f, 0.9f, 1}, 0.55f, 0.35f);
     if (def->oil == PartDef::Oil::Separator) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::Flame, {1, 0.42f, 0.08f, 1}, 0, 1, Vec3{5, 40.6f, 3} * kCell);
     if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.frame"}}, .model = {}}, Moves::No, {0.1f, 0.11f, 0.125f, 1}, 0.5f, 0.45f);
     if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.fan"}}, .model = {}}, Moves::Fan, {0.5f, 0.52f, 0.55f, 1}, 0.4f, 0.5f, Vec3{15.7f, 4.4f, 3.5f} * kCell);

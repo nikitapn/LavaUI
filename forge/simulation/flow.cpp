@@ -80,11 +80,14 @@ void Simulation::World::dig(Land& in) {
   for (Cut cut : std::exchange(in.cuts, {})) {
     // No undo puts ore back that lies about already.
     const auto ore = mine(in, cut);
+    // What a drill cuts is cased, and the water stays out.
+    const bool open = !cut.keep;
     const bool mined = !cut.keep && ore[0] + ore[1] > 0;
     cut.keep |= mined;
     const auto box = in.ground->cut(cut);
     next.cuts.push_back(cut);
     if (!box) continue;
+    if (open) pitAt(in, cut);
     rouseIn(in, *box);
     if (in.water) in.water->disturbed(), in.water->opened(*box);
     in.unfollowed = true;
@@ -99,6 +102,8 @@ void Simulation::World::tradeWater(Land& in) {
     const uint32_t node = pipeOf(machine.part);
     const auto [moved, full] = in.water->trade(node, wet.gives ? wet.held : wet.held - wet.holds);
     wet.held -= moved, wet.level = full;
+    // Water at rest looks after its pipes only now and then.
+    if (std::abs(moved) > 1e-6) in.water->disturbed();
   }
 }
 
@@ -121,6 +126,8 @@ void Simulation::World::giveWater(Land& in) {
     std::vector<LFCmsSpring> springs;
     for (const auto [e, s, on] : registry.view<Spring, On>().each())
       if (on.on == in.id) springs.push_back({float(s.at.x), float(s.at.y), float(s.at.z), s.flow});
+    for (const Seep& s : in.seeps)
+      if (s.flow > 0) springs.push_back({float(s.at.x), float(s.at.y), float(s.at.z), float(s.flow)});
     in.water->setSprings(springs);
   }
   for (const uint32_t tank : std::exchange(in.emptied, {})) in.water->empty(tank);
@@ -134,6 +141,10 @@ void Simulation::World::giveWater(Land& in) {
     if (registry.valid(e) && !registry.all_of<Awake>(e)) eyes.push_back(registry.get<Loose>(e).middle);
   for (const auto [e, p, on] : registry.view<Plumbing, On>().each())
     if (on.on == in.id && p.spec.is == PlumbingSpec::Is::Float) eyes.push_back(p.spec.at);
+  if (in.around)
+    for (const auto& [top, far] : in.around->tops) eyes.push_back(top);
+  for (const Seep& s : in.seeps)
+    if (stands(in, s) > height(in, s.at)) eyes.push_back(s.at);
   in.water->watch(eyes);
   in.water->share(in.sharedRound, sharedReach);
   in.water->launch();

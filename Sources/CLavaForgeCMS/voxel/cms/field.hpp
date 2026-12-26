@@ -341,6 +341,9 @@ public:
   // The regions edits own: each edited storage node's box, coarsest first
   // (an edited node's descendants are inside it).
   std::vector<Bounds> editedRegions() const;
+  // Whether anybody edited ground in the box. Beside such ground the field is
+  // still the distance to what was there before, and no step to trust.
+  bool editedIn(const vec3& lo, const vec3& hi) const;
   u32       editCount() const { return static_cast<u32>(journal_.size()); }
 
   // V5 edit overlay (load requires a seekable input stream). Only generated

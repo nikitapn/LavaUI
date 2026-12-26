@@ -297,7 +297,27 @@ void LayeredFlow::linkNeighbors(u32 id) {
   }
 }
 
-void LayeredFlow::extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi) {
+// For all of a tile's columns at once: most have no edits anywhere.
+bool LayeredFlow::editedNear(const Tile& t, double yLo, double yHi) const {
+  if (!edited_) return false;
+  // Scans look for rock and sky past their band.
+  constexpr double kPast = 256.0;
+  const double lo = std::max(yLo - kPast, set_.scanMinY), hi = std::min(yHi + kPast, set_.scanMaxY);
+  vec3 a(1e30f), b(-1e30f);
+  for (const double x : {0.0, double(kTileSide)})
+    for (const double z : {0.0, double(kTileSide)}) {
+      vec3 datum, up;
+      columnRay(t.key, x, z, datum, up);
+      for (const double y : {lo, hi}) {
+        const vec3 p = datum + up * float(y);
+        a = hlslpp::min(a, p), b = hlslpp::max(b, p);
+      }
+    }
+  const vec3 slack(float(t.spacing));
+  return edited_(a - slack, b + slack);
+}
+
+void LayeredFlow::extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi, bool edited) {
   const u32 c = colIdx(lx, lz);
   Interval ivs[kMaxLayers];
   u32 count = 0;
@@ -353,13 +373,34 @@ void LayeredFlow::extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi)
       }
     }
 
+    // Rock beside a pit says how far it was to the surface before anybody dug,
+    // and a step as long as that goes past the pit's floor. So none longer than
+    // this goes through ground that was edited.
+    const double careful = std::max(step, 1.0);
+    const auto touched = [&](double from, double to) {
+      const vec3 a = datumPos + upDir * float(from), b = datumPos + upDir * float(to), slack(0.01f);
+      return edited_(hlslpp::min(a, b) - slack, hlslpp::max(a, b) + slack);
+    };
+    // One question for a long way ahead: there are hundreds of steps.
+    double clearTo = edited ? lo : 1e30;
+    const auto safe = [&](double from, double jump) {
+      if (jump <= careful || from + jump <= clearTo) return jump;
+      const double ahead = std::max(32.0, jump);
+      if (!touched(from, from + ahead)) {
+        clearTo = from + ahead;
+        return jump;
+      }
+      while (jump > careful && touched(from, from + jump)) jump = std::max(careful, jump * 0.5);
+      return jump;
+    };
+
     double y = lo;
     float prevD = dLo;
     bool inOpen = prevD > 0.0f;
     float curFloor = float(y);
 
     while (y < hi) {
-      const double jump = std::max(step, std::min(double(std::abs(prevD)) * 0.85, marchJump));
+      const double jump = safe(y, std::max(step, std::min(double(std::abs(prevD)) * 0.85, marchJump)));
       const double ny = std::min(y + jump, hi);
       const float curD = sampleAt(ny);
 
@@ -447,9 +488,10 @@ void LayeredFlow::updateTileBounds(Tile& t) {
 }
 
 void LayeredFlow::extractColumns(Tile& t, double yLo, double yHi) {
+  const bool edited = editedNear(t, yLo, yHi);
   for (i32 lz = 0; lz < kTileSide; ++lz)
     for (i32 lx = 0; lx < kTileSide; ++lx)
-      extractColumn(t, lx, lz, yLo, yHi);
+      extractColumn(t, lx, lz, yLo, yHi, edited);
   updateTileBounds(t);
   t.dirtyGeo = true;
   t.dirtyState = true;
@@ -1645,7 +1687,7 @@ void LayeredFlow::setDensity(DensityFn density, const std::vector<std::array<dou
             else colHi = std::max(colHi, double(L.floorY) + 4.0);
           }
         }
-        extractColumn(t, lx, lz, colLo - 8.0, colHi + 8.0);
+        extractColumn(t, lx, lz, colLo - 8.0, colHi + 8.0, bool(edited_));
       }
     }
 

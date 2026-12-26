@@ -201,7 +201,9 @@ TEST_P(Dam, ItCanBeSavedAndGoesOn) {
       EXPECT_LT(length(a->pose.at - b->pose.at), metres) << e.index;
     }
     EXPECT_NEAR(sim->machine(turbine)->flow, again->machine(turbine)->flow, flow);
-    EXPECT_NEAR(sim->water().stored, again->water().stored, 1e-9);
+    // Groundwater comes into what was dug, and the bit of a quantum that its
+    // spring still owes is not saved.
+    EXPECT_NEAR(sim->water().stored, again->water().stored, 2.0 / 65536);
     EXPECT_NEAR(again->water().error, 0, 1e-6);
     EXPECT_EQ(sim->water().steps, again->water().steps);
   };

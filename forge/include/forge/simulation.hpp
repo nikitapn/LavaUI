@@ -67,6 +67,17 @@ struct OilSpot {
   double oil = 0;       ///< m3
 };
 
+/// The deepest place of what somebody dug, and what water comes in there.
+struct Seep {
+  DVec3 at;
+  double drawn = 0;    ///< so much lower the groundwater is for what it gave, m
+  double table = 0;    ///< and stood without that, m over the datum
+  DVec3 from;          ///< by the water there
+  double through = 0;  ///< what the rock lets in, m3/s for each metre
+  double flow = 0;     ///< m3/s
+  bool looked = false;
+};
+
 /// And of a vein, also of one nobody found yet.
 struct OreSpot {
   Vein vein;
@@ -231,7 +242,7 @@ struct PlumbingSpec {
   /// near. A separator takes what comes from it and gives oil, which a
   /// generator burns. An injector presses water into a well, and a mud tank
   /// is what a rig cannot do without.
-  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator, Injector, MudTank };
+  enum class Is : uint8_t { Pump, Valve, Tank, Float, Drill, Rig, Wellhead, Preventer, Well, Separator, Generator, Injector, MudTank, WaterWell };
   Is is = Is::Pump;
   DVec3 at;
   /// How high a pump lifts, m, and whether a valve lets water through one way
@@ -640,6 +651,7 @@ class Simulation : public Shown {
   /// The nearest traps, by looking them up.
   std::vector<OilSpot> prospect(DVec3 round, WorldId on = 0);
   std::vector<OreSpot> lodes(DVec3 round, WorldId on = 0);
+  std::vector<Seep> seeps(WorldId on = 0) const;
 
   /// What a player holds down from the next tick on. Older than what is known
   /// already, it is left out.

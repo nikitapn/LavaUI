@@ -158,6 +158,13 @@ struct Sump {
   bool gives = false;  ///< to the pipes
   float level = 0;     ///< of the tank the pipes know it by, 0 to 1
 };
+/// A hole for water. What it takes is felt round about.
+struct WaterWell {
+  double depth = 0;  ///< m
+  Quat turn{};
+  Seep round;
+  double gives = 0;  ///< m3/s, as it is shown
+};
 /// And where it is, as it is written down.
 struct Hole {
   DVec3 at;
@@ -171,6 +178,13 @@ struct Lode {
   bool known = false;  ///< and guests are told of it
 };
 bool sound(const Lode& lode);
+bool sound(const Seep& s);
+/// The ground round a place, and how far off each point is.
+struct Around {
+  DVec3 at;
+  std::vector<DVec3> asked;  ///< still to look at, from there
+  std::vector<std::pair<DVec3, double>> tops;
+};
 /// What a tank or a generator has of oil, and can have, m3.
 struct OilIn {
   double held = 0, holds = 0;
@@ -266,6 +280,9 @@ struct Land {
   std::vector<OilField> fields;
   /// Of ore, those somebody came near to.
   std::vector<Lode> veins;
+  /// Where groundwater comes in.
+  std::vector<Seep> seeps;
+  std::optional<Around> around;
   std::optional<DVec3> watched;  ///< from there, by who has no player
   /// Dug out and not lying about yet, m3: iron and copper.
   std::array<double, 2> crumbs{};
@@ -566,6 +583,15 @@ struct Simulation::World {
   double wetOf(entt::entity head);
   void mixMud();
   void survey(Land& in, DVec3 place);
+  double height(const Land& in, DVec3 p) const;
+  void lookRound(Land& in, const Seep& s);
+  void lookOn(Land& in);
+  void soak(Land& in, const Around& round, Seep& s);
+  double stands(const Land& in, const Seep& s) const;
+  static void drain(Seep& s, double seconds);
+  void pitAt(Land& in, const Cut& cut);
+  void seep(Land& in);
+  void pumpWells(double seconds);
   void find(Land& in, Lode& lode);
   void lookForOre();
   /// What of it was ore, m3: iron and copper.

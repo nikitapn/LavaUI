@@ -442,7 +442,7 @@ TEST_F(Net, AGuestSeesDeepCores) {
   // A drill that runs by itself.
   std::ifstream in(FORGE_PARTS);
   std::string parts(std::istreambuf_iterator<char>(in), {}), error;
-  const size_t drills = parts.find("\"power\"", parts.find("\"drill.core\""));
+  const size_t drills = parts.find("\"power\"", parts.find("\"id\": \"drill.core\""));
   parts.erase(drills, parts.find('\n', drills) - drills);
   const auto folder = std::filesystem::temp_directory_path() / ("forge-drills-" + std::to_string(getpid()));
   std::filesystem::create_directories(folder);

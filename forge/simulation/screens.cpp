@@ -287,6 +287,18 @@ ScreenLayout ScreenLayout::injector(PartRef injector) {
   return out;
 }
 
+ScreenLayout ScreenLayout::waterWell(PartRef well) {
+  using Is = Widget::Is;
+  using Reads = Widget::Reads;
+  ScreenLayout out{"WATER WELL #" + named(well), {edit()}};
+  auto& w = out.widgets;
+  w.push_back({.id = "flow", .is = Is::Gauge, .x = 16, .y = 60, .w = 234, .h = 100, .title = "GIVES", .reads = Reads::Litres, .shows = well, .hi = 50, .unit = "l/s", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "power", .is = Is::Gauge, .x = 262, .y = 60, .w = 234, .h = 100, .title = "USES", .reads = Reads::Power, .shows = well, .hi = 10, .unit = "kW", .color = rgb(0xF2A33A)});
+  w.push_back({.id = "water", .is = Is::Readout, .x = 16, .y = 172, .w = 234, .h = 100, .title = "WATER STANDS UNDER HERE", .reads = Reads::Pressure, .shows = well, .unit = "m", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "depth", .is = Is::Readout, .x = 262, .y = 172, .w = 234, .h = 100, .title = "DRILLED", .reads = Reads::Head, .shows = well, .unit = "m", .color = rgb(0x36D37C)});
+  return out;
+}
+
 ScreenLayout ScreenLayout::generator(PartRef generator) {
   using Is = Widget::Is;
   using Reads = Widget::Reads;
@@ -332,7 +344,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       if (registry.any_of<Drill>(c.a)) drilled.insert(c.b);
       if (registry.any_of<Drill>(c.b)) drilled.insert(c.a);
       for (const auto& [screen, other] : {std::pair{c.a, c.b}, {c.b, c.a}})
-        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
+        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::WaterWell || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
     }
   /// The nearest ones, in the order of their numbers.
   const auto coresFor = [&](const Machine& of, WorldId where) {
@@ -360,7 +372,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       for (const auto [p, plumbing, machine, is] : registry.view<Plumbing, Machine, On>().each())
         if (plumbing.spec.is == PlumbingSpec::Is::Preventer && is.on == in.id && length(machine.at - m.at) < near) near = length(machine.at - m.at), preventer = machine.part;
         else if (const Plumbing* w = registry.try_get<Plumbing>(find(tied->second)->machine); plumbing.spec.is == PlumbingSpec::Is::MudTank && is.on == in.id && length(plumbing.spec.at - w->spec.at) < nearMud) nearMud = length(plumbing.spec.at - w->spec.at), mud = machine.part;
-      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer, mud) : what == PlumbingSpec::Is::Injector ? ScreenLayout::injector(tied->second) : ScreenLayout::wellhead(tied->second);
+      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer, mud) : what == PlumbingSpec::Is::Injector ? ScreenLayout::injector(tied->second) : what == PlumbingSpec::Is::WaterWell ? ScreenLayout::waterWell(tied->second) : ScreenLayout::wellhead(tied->second);
       if (screen.layout != wanted) screen.layout = std::move(wanted), fresh = true;
       // Whatever it shows after that is another.
       screen.gate = tied->second, screen.turbine = tied->second;
