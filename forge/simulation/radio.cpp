@@ -88,6 +88,52 @@ void Simulation::World::listenRound() {
   else ear.hears[sender.part] = {bearing(of.top, ear.top, in.settings.planetRadius), signal};
 }
 
+/// What the receivers of players have. Each tries all beacons in a quarter of a
+/// second, and hears of what changed after that.
+void Simulation::World::receivers() {
+  constexpr Tick kRound = 15;
+  for (const entt::entity e : players) {
+    Player& p = registry.get<Player>(e);
+    if (!p.listens) {
+      if (std::exchange(p.news, false)) next.heard.push_back(id(e));
+      continue;
+    }
+    const Land& in = on(e);
+    std::vector<entt::entity> all;
+    for (const auto [mast, radio, is] : registry.view<Mast, On>().each())
+      if (is.on == in.id) all.push_back(mast);
+    const DVec3 ear = p.walk.head();
+    for (size_t k = 0; k < (all.size() + kRound - 1) / kRound; ++k) {
+      const entt::entity mast = all[p.tries++ % all.size()];
+      const Mast& of = registry.get<Mast>(mast);
+      const Machine& sender = registry.get<Machine>(mast);
+      double signal = 0;
+      if (sender.state.on && sender.state.level >= kEnough && in.ground)
+        signal = radioSignal(of.top, ear, in.settings.planetRadius, [&](DVec3 from, Vec3 way) { return in.ground->along(from, way); });
+      if (signal < kRadioLeast) {
+        p.news |= p.hears.erase(sender.part) > 0;
+        continue;
+      }
+      // As fine as anybody can read it.
+      const Station now{sender.part, of.call, float(std::round(bearing(of.top, ear, in.settings.planetRadius) * 10) / 10), float(std::round(signal * 100) / 100)};
+      if (Station& was = p.hears[sender.part]; was != now) was = now, p.news = true;
+    }
+    if (tick % kRound) continue;
+    // What is not there any more, or not in this world.
+    p.news |= std::erase_if(p.hears, [&](const auto& h) {
+      return std::ranges::none_of(all, [&](entt::entity m) { return registry.get<Machine>(m).part == h.first; });
+    }) > 0;
+    if (std::exchange(p.news, false)) next.heard.push_back(id(e));
+  }
+}
+
+std::vector<Station> Simulation::stations(EntityId player) const {
+  std::vector<Station> out;
+  if (const Player* p = world_->find<Player>(player))
+    for (const auto& [part, s] : p->hears) out.push_back(s);
+  return out;
+}
+
 std::vector<Beacon> Simulation::beacons(WorldId on) const { return world_->beacons(on); }
 
 std::optional<Simulation::HeardRadio> Simulation::hear(PartRef beacon, DVec3 ear, WorldId on) const {

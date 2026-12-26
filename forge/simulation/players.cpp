@@ -109,10 +109,23 @@ Outcome Simulation::World::act(entt::entity player, const Design& how) {
 }
 
 Outcome Simulation::World::act(entt::entity player, const Draw& how) {
+  // In their hands, wherever they are.
+  if (!how.board) return draw(on(player), how.sheet, how.edit);
   const Machine* machine = find<Machine>(how.board);
   if (!machine) return Outcome::NoSuchThing;
   if (registry.get<On>(directory.find(how.board)).on != registry.get<On>(player).on || !within(player, machine->at, kArmsReach + 2 + wide(*machine))) return Outcome::TooFar;
   return draw(how);
+}
+
+Outcome Simulation::World::act(entt::entity player, const Unfold&) {
+  sheetFor(on(player), registry.get<Player>(player).walk.at(), "START");
+  return Outcome::Done;
+}
+
+Outcome Simulation::World::act(entt::entity player, const Listen& how) {
+  Player& p = registry.get<Player>(player);
+  if (std::exchange(p.listens, how.on) && !how.on) p.hears.clear(), p.news = true;
+  return Outcome::Done;
 }
 
 /// How far off something can be put up, taken down or tied, m.

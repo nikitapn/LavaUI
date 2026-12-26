@@ -458,6 +458,8 @@ void Remote::sure(const Bytes& bytes) {
       const bool had = s.id == mark->sheet && std::visit([&](const auto& e) { return !std::is_same_v<std::decay_t<decltype(e)>, MapErase> && e.id < s.next; }, mark->edit);
       if (s.id == mark->sheet && !had && s.apply(mark->edit)) next_.sheets.push_back({mark->on, s.id, std::move(mark->edit)});
     }
+  } else if (auto* tuned = std::get_if<Tuned>(&*message)) {
+    stations_ = std::move(tuned->stations);
   } else if (auto* now = std::get_if<Fires>(&*message)) {
     if (now->on >= copies_.size()) return fail(kNowhere);
     fires_.resize(copies_.size());

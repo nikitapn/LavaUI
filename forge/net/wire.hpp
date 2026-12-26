@@ -466,7 +466,13 @@ void io(A& a, MapErase& e) { io(a, e.id); }
 template <class A>
 void io(A& a, MapSheet& s) { io(a, s.id), io(a, s.next), io(a, s.origin), io(a, s.span), io(a, s.pins), io(a, s.rays), io(a, s.strokes), needs(a, s.sound()); }
 template <class A>
-void io(A& a, Draw& d) { io(a, d.board), io(a, d.edit); }
+void io(A& a, Draw& d) { io(a, d.board), io(a, d.edit), io(a, d.sheet); }
+template <class A>
+void io(A&, Unfold&) {}
+template <class A>
+void io(A& a, Listen& l) { io(a, l.on); }
+template <class A>
+void io(A& a, Station& s) { io(a, s.part), io(a, s.call), io(a, s.bearing), io(a, s.signal); }
 template <class A>
 void io(A& a, Design& d) { io(a, d.machine), io(a, d.layout); }
 template <class A>

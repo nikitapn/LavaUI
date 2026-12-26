@@ -486,23 +486,26 @@ void Agent::handle(const std::string& line, Answer answer) {
     return {controller(), std::move(layout)};
   };
   const auto drawing = [&]() -> Draw {
-    const EntityId id = controller();
-    const MapSheet* sheet = sheetOf(shown(), id);
-    if (!sheet) throw std::runtime_error("that is no survey board");
+    // Without a part it is the map in the hands of whoever walks here.
+    const bool ours = !ask.part && !ask.thing;
+    const EntityId id = ours ? EntityId{} : controller();
+    const uint32_t held = ours ? engine_.held().sheet : 0;
+    const MapSheet* sheet = ours ? shown().sheet(engine_.held().on, held) : sheetOf(shown(), id);
+    if (!sheet) throw std::runtime_error(ours ? "nobody has a map here" : "that is no survey board");
     const std::string& what = need(ask.kind, "kind");
-    if (what == "erase") return {id, MapErase{need(ask.mark, "mark")}};
-    if (what == "line") return {id, MapStroke{.color = uint8_t(ask.material.value_or(0)), .points = need(ask.points, "points")}};
+    if (what == "erase") return {id, MapErase{need(ask.mark, "mark")}, held};
+    if (what == "line") return {id, MapStroke{.color = uint8_t(ask.material.value_or(0)), .points = need(ask.points, "points")}, held};
     MapPoint at{ask.x.value_or(0), ask.y.value_or(0)};
     if (ask.mark) {
       const auto pin = std::ranges::find(sheet->pins, *ask.mark, &MapPin::id);
       if (pin == sheet->pins.end()) throw std::runtime_error("there is no such pin");
       at = pin->at;
     }
-    if (what == "bearing") return {id, MapRay{.at = at, .bearing = need(ask.bearing, "bearing")}};
+    if (what == "bearing") return {id, MapRay{.at = at, .bearing = need(ask.bearing, "bearing")}, held};
     static constexpr std::array<const char*, MapPin::kKinds> kPins{"base", "vor", "core", "oil", "ore", "mark"};
     const auto is = std::ranges::find(kPins, what, [](const char* s) { return std::string(s); });
     if (is == kPins.end()) throw std::runtime_error("a kind is base, vor, core, oil, ore, mark, bearing, line or erase");
-    return {id, MapPin{.at = at, .is = MapPin::Is(is - kPins.begin()), .label = ask.name.value_or("")}};
+    return {id, MapPin{.at = at, .is = MapPin::Is(is - kPins.begin()), .label = ask.name.value_or("")}, held};
   };
   const auto later = [answer](const std::string& error) {
     AgentReply out;
@@ -710,7 +713,7 @@ void Agent::handle(const std::string& line, Answer answer) {
     } else if (cmd == "draw") {
       if (const Outcome o = world().draw(drawing()); o != Outcome::Done) throw std::runtime_error(said(o));
     } else if (cmd == "map") {
-      const MapSheet* sheet = sheetOf(shown(), controller());
+      const MapSheet* sheet = ask.part || ask.thing ? sheetOf(shown(), controller()) : shown().sheet(engine_.held().on, engine_.held().sheet);
       if (!sheet) throw std::runtime_error("that is no survey board");
       reply.map = *sheet;
     } else if (cmd == "get_screen") {
@@ -931,11 +934,28 @@ void Agent::handle(const std::string& line, Answer answer) {
       if (!engine_.walking()) throw std::runtime_error("nobody walks here");
       if (ask.hold) engine_.setAiming(*ask.hold);
       if (ask.dx || ask.dy) engine_.look(ask.dx.value_or(0), ask.dy.value_or(0));
+      if (ask.step) engine_.zoom(float(*ask.step));
       // A click, or only one half of it, for something to be drawn between.
       if (ask.button && ask.on.value_or(true)) engine_.button(uint8_t(*ask.button), true);
       if (ask.button && !ask.on.value_or(false)) engine_.button(uint8_t(*ask.button), false);
       reply.aimed = engine_.aimedAt();
       if (const auto& t = engine_.touch(); t.screen) reply.thing = name(t.screen), reply.x = t.x, reply.y = t.y, reply.cursor = t.cursor;
+      if (engine_.held().touch.cursor && engine_.held().what == Held::What::Map) reply.x = engine_.held().touch.x, reply.y = engine_.held().touch.y, reply.cursor = true;
+    } else if (cmd == "hold") {
+      // What whoever walks here has in their hands, or takes out now.
+      if (!engine_.walking()) throw std::runtime_error("nobody walks here");
+      using What = Held::What;
+      if (ask.kind) {
+        const What what = *ask.kind == "receiver" ? What::Receiver : *ask.kind == "map" ? What::Map : *ask.kind == "none" ? What::None : throw std::runtime_error("a kind is receiver, map or none");
+        if (what != engine_.held().what) engine_.hold(what == What::None ? engine_.held().what : what);
+      }
+      if (ask.step) engine_.nextStation(*ask.step);
+      const Held& h = engine_.held();
+      reply.state = h.what == What::Receiver ? "receiver" : h.what == What::Map ? "map" : "none";
+      if (h.what == What::Map) reply.scans = h.sheet;
+      if (h.what == What::Receiver) reply.radio.emplace();
+      if (h.what == What::Receiver)
+        for (const Station& s : shown().stations(engine_.me())) reply.radio->push_back({name(s.part), s.call, true, s.bearing, s.signal});
     } else if (cmd == "set_orbit_camera") {
       Camera& c = engine_.camera();
       engine_.follow({}, 0);

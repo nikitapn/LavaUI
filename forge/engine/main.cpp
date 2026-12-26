@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
   if (play) {
     const auto going = [&] { return !over && getppid() == parent; };
     std::string error;
-    const auto player = Player::connect(loop, parts ? parts : FORGE_PARTS, viewport, error);
+    const auto player = ScenePlayer::connect(loop, parts ? parts : FORGE_PARTS, viewport, error);
     if (!player) return std::fprintf(stderr, "LavaForgeEngine: %s\n", error.c_str()), 1;
     player->run(going);
     return 0;

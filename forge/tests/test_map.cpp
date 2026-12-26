@@ -216,6 +216,28 @@ TEST_F(Boards, ThatStandNearShareASheet) {
   EXPECT_EQ(sheet(put({4, 2, 2})).pins.size(), 2u);
 }
 
+/// Out in the field one has the sheet of the boards near there, or a new one.
+TEST_F(Boards, AMapInTheHandIsTheSameSheet) {
+  const EntityId me = sim->join({0, 0.1, 20}, {0, 0, -1});
+  uint32_t n = 0;
+  const auto ask = [&](Action what) {
+    const Request r{me, ++n, std::move(what)};
+    return sim->step({&r, 1}).results.at(0).outcome;
+  };
+  EXPECT_EQ(ask(Unfold{}), Outcome::Done);
+  ASSERT_EQ(sim->sheets().size(), 1u);
+  EXPECT_EQ(sim->sheets()[0].pins.at(0).label, "START");
+  EXPECT_EQ(ask(Unfold{}), Outcome::Done);
+  EXPECT_EQ(sim->sheets().size(), 1u) << "there is one already";
+  const PartRef board = put({30, 2, 0});
+  EXPECT_EQ(sheet(board).id, 1u);
+  EXPECT_EQ(ask(Draw{{}, MapPin{.at = {100, 50}, .label = "HERE"}, 1}), Outcome::Done);
+  EXPECT_EQ(sheet(board).pins.back().label, "HERE");
+  EXPECT_EQ(ask(Draw{{}, MapErase{2}, 7}), Outcome::NoSuchThing) << "nobody has that sheet";
+  EXPECT_EQ(sheetOver(sim->sheets(), {2000, 0, 0}, 0)->id, 1u);
+  EXPECT_FALSE(sheetOver(sim->sheets(), {2900, 0, 0}, 0)) << "too near the edge to go on with";
+}
+
 TEST_F(Boards, IsTouchedWhereItLooksSo) {
   const PartRef a = put({0, 2, 0});
   // From before it, at the middle of the glass.

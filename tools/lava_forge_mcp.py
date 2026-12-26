@@ -237,6 +237,7 @@ TOOLS: dict[str, dict] = {
         "middle is on (0 nothing, 1 something to use, 2 a touchscreen being worked, 3 carrying, 4 to pick up, 5 a helm) and where on a screen.",
         [], hold={"type": "boolean"}, dx={"type": "number"}, dy={"type": "number"}, button={"enum": [0, 1]},
         on={"type": "boolean", "description": "Only down, or only up again. Without it, a click"},
+        step={"type": "integer", "description": "Notches of the wheel"},
     ),
     "press": tool(
         "Press a button of a touchscreen, by its id or at a point of its 512 x 384. It needs power.", [], part=BUILDING["part"], widget={"type": "string"}, x={"type": "number"}, y={"type": "number"},
@@ -245,15 +246,20 @@ TOOLS: dict[str, dict] = {
         "Give a touchscreen a layout (an HMILayout as JSON in source, see get_screen), or without one what it shows by itself.",
         ["part"], part=BUILDING["part"], source={"type": "string"},
     ),
+    "hold": tool(
+        "What whoever walks here has in their hands: the compass with its radio receiver, the map, or nothing. Step goes to the next beacon. "
+        "Says which beacons are heard. With the map, mouse button 0 holds it up to be drawn on and 1 lowers it.", [],
+        kind={"enum": ["receiver", "map", "none"]}, step={"type": "integer"},
+    ),
     "draw": tool(
         "Draw on the map of a survey board (prop.map_board). A pin of a kind with a name, a line along a bearing from a pin or a place, a pencil line, "
-        "or erase what has a number. Places are metres to the east (x) and north (y) of the middle of the sheet.", ["part", "kind"], part=BUILDING["part"],
+        "or erase what has a number. Without a part it is the map in the hands of whoever walks here, asked with act and a player. Places are metres to the east (x) and north (y) of the middle of the sheet.", ["kind"], part=BUILDING["part"],
         kind={"enum": ["base", "vor", "core", "oil", "ore", "mark", "bearing", "line", "erase"]}, name={"type": "string", "maxLength": 24},
         x={"type": "number"}, y={"type": "number"}, mark={"type": "integer", "description": "The number of a pin to begin at, or of what is to go"},
         bearing={"type": "number", "description": "Degrees, 0 north, 90 east"}, material={"type": "integer", "description": "The pencil, 0 to 3"},
         points={"type": "array", "items": {"type": "array", "items": {"type": "integer"}}},
     ),
-    "map": tool("What is drawn on a survey board: pins, bearings and pencil lines, each with its number.", ["part"], part=BUILDING["part"]),
+    "map": tool("What is drawn on a survey board, or without a part on the map in the hands of whoever walks here: pins, bearings and pencil lines, each with its number.", [], part=BUILDING["part"]),
     "get_screen": tool("What a touchscreen shows: its layout as JSON, and what it reads.", ["part"], part=BUILDING["part"]),
     "pipe": tool(
         "Lay a pipe from one place to another, round what is built: from the open port that is there (its face, within 0.3 m) or from the open.",

@@ -194,7 +194,7 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
         registry.emplace<WaterWell>(e, was.drilled, foot.turn, Seep{.at = at - DVec3(land.up(at)) * 60, .from = {}});
       }
       // Which sheet it has goes by where it stands.
-      if (made && def.board) registry.get<Machine>(directory.find(made)).state.head = float(sheetFor(land, at));
+      if (made && def.board) registry.get<Machine>(directory.find(made)).state.head = float(sheetFor(land, at, "BOARD"));
       if (made && *is == Is::Thumper) {
         const entt::entity e = directory.find(made);
         registry.emplace<Thumper>(e, std::min(int(was.drilled), Thumper::kThumps), foot.turn);

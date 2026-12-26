@@ -97,6 +97,7 @@ class Remote : public Shown {
         if (s.id == id) return &s;
     return nullptr;
   }
+  std::vector<Station> stations(EntityId player) const override { return player == you_ ? stations_ : std::vector<Station>{}; }
   std::vector<Fire> fires(WorldId on = 0) const override { return on < fires_.size() ? fires_[on] : std::vector<Fire>{}; }
   std::vector<Vein> veins(WorldId on = 0) const override { return on < veins_.size() ? veins_[on] : std::vector<Vein>{}; }
   std::optional<double> sea(WorldId on = 0) const override { return places_.at(on).sea; }
@@ -132,6 +133,7 @@ class Remote : public Shown {
   std::vector<std::vector<Vein>> veins_;  // of each world
   std::vector<std::vector<Fire>> fires_;
   std::vector<std::vector<MapSheet>> sheets_;
+  std::vector<Station> stations_;
   struct Copy;  // of a world: its ground, and what is solid
 
   void fail(std::string why);

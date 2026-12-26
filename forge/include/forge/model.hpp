@@ -146,12 +146,21 @@ struct Design {
   EntityId machine;
   std::optional<ScreenLayout> layout{};
 };
-/// Does something to the map on a survey board.
+/// Does something to the map on a survey board, or without one to the sheet
+/// that somebody has in their hands.
 struct Draw {
   EntityId board;
   MapEdit edit;
+  uint32_t sheet = 0;
 };
-using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program, Press, Design, Draw>;
+/// Takes out the map of where one stands. There is a blank one if nobody made
+/// any yet.
+struct Unfold {};
+/// Switches the radio receiver one carries on or off.
+struct Listen {
+  bool on = true;
+};
+using Action = std::variant<Lift, LetGo, Switch, Helm, LeaveHelm, SetDown, Set, Build, Assemble, Unbuild, Tie, Program, Press, Design, Draw, Unfold, Listen>;
 
 struct Request {
   EntityId player;
@@ -212,6 +221,15 @@ struct LooseState {
   /// The ship it flies along in.
   EntityId aboard{};
   friend constexpr bool operator==(const LooseState&, const LooseState&) = default;
+};
+
+/// A beacon, as a receiver has it.
+struct Station {
+  PartRef part{};
+  std::string call{};
+  float bearing = 0;  ///< from it to who listens, 0 to 360
+  float signal = 0;   ///< 0 to 1
+  friend bool operator==(const Station&, const Station&) = default;
 };
 
 struct PlayerState {
@@ -371,6 +389,8 @@ struct Changes {
     friend bool operator==(const Drawn&, const Drawn&) = default;
   };
   std::vector<Drawn> sheets;
+  /// Whose receivers have something else now.
+  std::vector<EntityId> heard;
   /// The worlds where something else burns now.
   std::vector<WorldId> fires;
   /// There is another sky, or none any more.
@@ -382,7 +402,7 @@ struct Changes {
 
   void clear() {
     added.clear(), removed.clear(), screens.clear(), readings.clear(), results.clear(), holds.clear(), loose.clear(), players.clear();
-    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), veins.clear(), fires.clear(), sheets.clear(), sky = false, saves.clear(), waterFailure.clear();
+    machines.clear(), ships.clear(), cuts.clear(), levels.clear(), veins.clear(), fires.clear(), sheets.clear(), heard.clear(), sky = false, saves.clear(), waterFailure.clear();
   }
   friend bool operator==(const Changes&, const Changes&) = default;
 };

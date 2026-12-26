@@ -1,6 +1,6 @@
 # Forge navigation, surveying and diegetic maps
 
-**Status: phases 1 (radio beacons), 2 (survey board) and 3 (two drills) are built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
+**Status: phases 1 (radio beacons), 2 (survey board), 3 (two drills) and 4 (compass and map in the hand) are built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
 in [forge-cpp-rewrite.md](forge-cpp-rewrite.md). Numbers marked *guess* are to
 be tuned by playing.
 
@@ -65,6 +65,24 @@ A single physical 3D tool (Blender mesh held in first-person view, no 2D HUD):
     **signal strength needle (`0–100%`)**.
   - Optional mid-game **VOR/DME** upgrade adds a slant-range distance readout
     (`km`), allowing a position fix from a single hilltop beacon.
+
+**As built** ([held.cpp](../forge/client/held.cpp),
+[make_held.py](../tools/forge-parts/make_held.py)): `N` takes the compass with its
+receiver out, and puts it away again. The card swings to north like a heavy one,
+the white mark at the top is where one looks, and the amber needle points on the card
+at the bearing one is at from the beacon, which the display says in degrees. The
+wheel or a click goes on to the next beacon. `M` does the same with the map: a
+click holds it up to be drawn on, the wheel looks closer, and a right click lowers
+it. While something is in the hands one sees with one's own eyes.
+
+- The map is the sheet of the boards near there. Where there is none yet, a blank
+  one is begun, with a pin where that was. It is chosen as it is taken out.
+- The server works out what each receiver hears, four times a second, and tells
+  nobody else: a guest does not know the hills in between.
+- Two beacons 140 m apart, heard from 240 m away and read to a whole degree, put
+  one 9 m from where one stood.
+- While the mouse looks about, the statistics and the shading are hidden. `Tab`
+  brings them back. Others do not see yet what one holds, and DME is for later.
 
 ---
 
@@ -224,5 +242,5 @@ Once the player has found oil, refined fuel, and reached spaceflight:
 | **1. VOR beacons (`nav.vor`)**, built | Add `nav.vor` to `parts.json`, bearing + horizon/terrain attenuation math in `forge/simulation`, unit tests on a `10 km` sphere. | Two beacons at known hilltop positions yield bearings whose intersection recovers the player's position within `< 10 m`. |
 | **2. `MapSheet` data & `Canvas` renderer**, built | Add `MapSheet` to `ForgeModel` + `checkpoint.cpp` + `net/wire.hpp`; render grid, pins, protractor rays, and strokes via `Canvas` onto `prop.map_board`. | Place two pins + two bearing rays on a Survey Board, reload save, verify exact intersection and multiplayer sync. |
 | **3. Exploration vs. Production split**, built | Separate `drill.core` (cheap, with strata sensor) from `drill.oil` (no strata sensor, full-bore). | Core logs appear only on `drill.core`; `well.head` snaps only to `drill.oil` holes. |
-| **4. Handheld 3D Compass + Clipboard** | Blender models for compass (animated needle + VOR dial) and folding clipboard; remove default debug HUD overlays in survival/play mode. | Triangulate an oil dome in `ForgeRivers` with zero HUD overlays using only compass, 2 VOR beacons, clipboard, and exploration wells. |
+| **4. Handheld 3D Compass + Clipboard**, built | Blender models for compass (animated needle + VOR dial) and folding clipboard; remove default debug HUD overlays in survival/play mode. | Triangulate an oil dome in `ForgeRivers` with zero HUD overlays using only compass, 2 VOR beacons, clipboard, and exploration wells. |
 | **5. Space Suit Helmet & Nav Satellites** | Visor HUD gated on equipped helmet; GPS dot gated on orbital satellites. | Helmet without satellites shows compass/VOR visor only; launching satellites unlocks live GPS dot. |

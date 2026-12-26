@@ -96,6 +96,7 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
   view->cube_ = makeCube(renderer, error);
   if (!view->cube_) return nullptr;
   if (std::string wrong; !view->figure_.open(renderer, modelFolder() / "person.glb", wrong)) std::fprintf(stderr, "forge: nobody can be seen: %s\n", wrong.c_str());
+  if (std::string wrong; !view->held_.open(renderer, modelFolder(), wrong)) std::fprintf(stderr, "forge: nothing can be held: %s\n", wrong.c_str());
   const Mesh crate = crateMesh();
   view->crate_ = lf_renderer_create_mesh(renderer, crate.vertices.data(), uint32_t(crate.vertices.size()), crate.indices.data(), uint32_t(crate.indices.size()), why, sizeof why);
   if (!view->crate_) {
@@ -128,7 +129,7 @@ std::unique_ptr<View> View::open(const std::string& node, const std::vector<uint
 View::~View() {
   clear();
   unlearn();
-  figure_.close(renderer_);
+  figure_.close(renderer_), held_.close(renderer_);
   screens_.reset(), compute_.reset();
   lf_renderer_destroy(renderer_);
 }
@@ -1363,6 +1364,7 @@ int View::draw(uint32_t target, uint32_t index, const Shot& shot) {
     if (id != shot.self && who.now.on == on) person(id, who, id == shot.mine || !shot.mine, shot.between, eye, instances);
 
   work(eye, on, now, shot.touch, instances);
+  if (shot.held && !aside && shot.height) screens_->aspect = float(shot.width) / float(shot.height), held_.draw(*shot.held, *world_, shot.camera, *screens_, instances);
   screens_->rest();
 
   wax(eye, on, now, aside, volumes, lights);

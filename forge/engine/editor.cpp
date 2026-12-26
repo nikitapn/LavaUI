@@ -279,6 +279,7 @@ struct Editor::Line final : Display, idl::IForgeEngine_Servant {
     tried([&] { engine.setWalking(yes(active)); });
   }
   void SetWalkPointer(nprpc::flat::Boolean held) override { engine.setAiming(yes(held)); }
+  void WalkHold(uint8_t item) override { engine.hold(item == 1 ? Held::What::Receiver : item == 2 ? Held::What::Map : Held::What::None); }
   void WalkButton(uint8_t button, nprpc::flat::Boolean pressed) override { engine.button(button, yes(pressed)); }
   void FrameSelected() override {
     engine.lookAtChosen();

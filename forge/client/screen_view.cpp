@@ -191,13 +191,13 @@ void section(Sheet& on, const Widget& w, const Reading& r) {
 bool ScreenView::open(Panel& panel) {
   char why[256]{};
   int32_t slot = -1;
-  panel.surface = lf_renderer_canvas_create_surface(renderer_, uint32_t(panel.board ? MapFace::kWidth : ScreenLayout::kWidth), uint32_t(panel.board ? MapFace::kHeight : ScreenLayout::kHeight), 0, &slot, why, sizeof why);
+  panel.surface = lf_renderer_canvas_create_surface(renderer_, panel.wide, panel.high, 0, &slot, why, sizeof why);
   if (panel.surface > 0) {
     LFMaterial m{};
     std::ranges::fill(m.color, 1.0f);
     m.roughness = 0.25f, m.emissive = 1, m.shading_model = LF_SHADING_UNLIT;
     // Paper wants light, though a little can be read without.
-    if (panel.board) m.roughness = 0.85f, m.emissive = 0.12f, m.shading_model = LF_SHADING_PBR;
+    if (panel.light < 1) m.roughness = 0.85f, m.emissive = panel.light, m.shading_model = LF_SHADING_PBR;
     m.albedo_tex = m.emissive_tex = slot, m.normal_tex = m.mr_tex = -1;
     panel.material = lf_renderer_create_material(renderer_, &m, why, sizeof why);
   }
@@ -219,7 +219,7 @@ uint32_t ScreenView::material(const Shown& world, EntityId id, float level, cons
   if (known == panels_.end() && panels_.size() >= kMostPanels) return 0;
   Panel& panel = known == panels_.end() ? panels_[id] : known->second;
   const MapSheet* map = sheetOf(world, id);
-  if (!panel.material) panel.board = map;
+  if (!panel.material && map) panel.board = true, panel.wide = uint32_t(MapFace::kWidth), panel.high = uint32_t(MapFace::kHeight), panel.light = 0.12f;
   if (!panel.material && !open(panel)) return panels_.erase(id), 0;
   panel.unseen = 0;
   if (!map && panel.board) return 0;
@@ -238,12 +238,39 @@ uint32_t ScreenView::material(const Shown& world, EntityId id, float level, cons
   return panel.material;
 }
 
+uint32_t ScreenView::face(Face which, uint32_t wide, uint32_t high, float light, bool anew, const std::function<void(Sheet&)>& draw) {
+  if (never_) return 0;
+  Panel& panel = faces_[which];
+  if (!panel.material) {
+    panel.wide = wide, panel.high = high, panel.light = light, panel.stale = true;
+    if (!open(panel)) return faces_.erase(which), 0;
+  }
+  if (std::exchange(panel.stale, false) || anew) {
+    Sheet on;
+    draw(on);
+    show(panel, on);
+  }
+  return panel.material;
+}
+
+uint32_t ScreenView::map(const MapSheet& sheet, double radius, const Touch& touch) {
+  const auto known = faces_.find(Face::Paper);
+  const bool other = std::exchange(paper_, sheet.id) != sheet.id;
+  const bool anew = other || known == faces_.end() || known->second.touch != touch;
+  const uint32_t made = face(Face::Paper, uint32_t(MapFace::kWidth), uint32_t(MapFace::kHeight), 0.12f, anew, [&](Sheet& on) {
+    drawMap(on, sheet, radius, touch.hand.value_or(MapHand{}), {touch.x, touch.y, touch.cursor, touch.down});
+  });
+  if (made) faces_[Face::Paper].touch = touch;
+  return made;
+}
+
 void ScreenView::changed(EntityId id) {
   if (const auto it = panels_.find(id); it != panels_.end()) it->second.stale = true;
 }
 
 void ScreenView::drawn() {
   for (auto& [id, panel] : panels_) panel.stale |= panel.board;
+  if (const auto it = faces_.find(Face::Paper); it != faces_.end()) it->second.stale = true;
 }
 
 void ScreenView::rest() {
@@ -261,6 +288,8 @@ void ScreenView::forget(EntityId id) {
 void ScreenView::clear() {
   for (auto& [id, panel] : panels_) close(panel);
   panels_.clear();
+  for (auto& [which, panel] : faces_) close(panel);
+  faces_.clear();
 }
 
 /// In the order they are listed.

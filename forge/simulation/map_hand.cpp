@@ -154,6 +154,15 @@ void MapHand::drag(const MapSheet& sheet, float x, float y) {
   line = std::move(less);
 }
 
+void MapHand::closer(const MapSheet& sheet, float times, float x, float y) {
+  x = std::min(x, MapFace::kSheet);
+  const MapPoint was = under(sheet, x, y);
+  zoom = std::clamp(zoom * times, 1.0f, 16.0f);
+  const MapPoint now = under(sheet, x, y);
+  middle = {middle.x + was.x - now.x, middle.y + was.y - now.y};
+  keepOn(*this, sheet);
+}
+
 std::optional<MapEdit> MapHand::release() {
   if (!std::exchange(drawing, false)) return std::nullopt;
   MapStroke made{.color = color};

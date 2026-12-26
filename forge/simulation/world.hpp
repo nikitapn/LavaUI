@@ -94,6 +94,10 @@ struct Player {
   /// What they stood in at the last step.
   std::optional<Wet> wet;
   PlayerState told;
+  /// Their receiver: whether it is on, which mast it tries next, and what it has.
+  bool listens = false, news = false;
+  size_t tries = 0;
+  std::map<PartRef, Station> hears{};
   /// The last answers, by request id.
   std::array<Result, 64> answers{};
 };
@@ -532,6 +536,7 @@ struct Simulation::World {
   std::optional<ScreenState> screen(EntityId id) const;
   Outcome design(const Design& how);
   Outcome draw(const Draw& how);
+  Outcome draw(Land& in, uint32_t sheet, MapEdit edit);
   Outcome press(const Press& how);
   uint64_t presses = 0;
   /// What a program means by a number: construct times 100000 and the part, or
@@ -558,6 +563,8 @@ struct Simulation::World {
   Outcome act(entt::entity player, const Press& how);
   Outcome act(entt::entity player, const Design& how);
   Outcome act(entt::entity player, const Draw& how);
+  Outcome act(entt::entity player, const Unfold& how);
+  Outcome act(entt::entity player, const Listen& how);
   bool within(entt::entity player, DVec3 at, double far) const;
   double wide(const Machine& m) const;
   void answer(const Request& request);
@@ -640,9 +647,10 @@ struct Simulation::World {
   void smother(Land& in, const Cut& cut);
   void burn(double seconds);
   std::string callFor(PartRef part) const;
-  uint32_t sheetFor(Land& in, DVec3 at);
+  uint32_t sheetFor(Land& in, DVec3 at, const char* name);
   std::vector<Beacon> beacons(WorldId where) const;
   void listenRound();
+  void receivers();
   double sinceFire = 0;
   std::vector<Fire> fires(WorldId where) const;
   void find(Land& in, Lode& lode);

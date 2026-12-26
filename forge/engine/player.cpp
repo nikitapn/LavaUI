@@ -54,7 +54,7 @@ std::optional<float Wax::Drive::*> driveOf(const std::string& name) {
 
 }  // namespace
 
-struct Player::Line final : idl::IScenePlayer_Servant {
+struct ScenePlayer::Line final : idl::IScenePlayer_Servant {
   Loop& loop;
   std::string parts;
   nprpc::Rpc* rpc = nullptr;
@@ -332,22 +332,22 @@ struct Player::Line final : idl::IScenePlayer_Servant {
   }
 };
 
-Player::Player(std::unique_ptr<Line> line) : line_(std::move(line)) {}
-Player::~Player() = default;
+ScenePlayer::ScenePlayer(std::unique_ptr<Line> line) : line_(std::move(line)) {}
+ScenePlayer::~ScenePlayer() = default;
 
-std::unique_ptr<Player> Player::connect(Loop& loop, const std::string& parts, const std::string& viewport, std::string& error) {
+std::unique_ptr<ScenePlayer> ScenePlayer::connect(Loop& loop, const std::string& parts, const std::string& viewport, std::string& error) {
   try {
     auto line = std::make_unique<Line>(loop, parts);
     const std::string self = connectTo<idl::ScenePlayerViewport>(loop, *line, viewport, line->rpc, line->outbox);
     line->outbox->send("Hello", [self](idl::ScenePlayerViewport& v) { v.Hello(self); });
-    return std::unique_ptr<Player>(new Player(std::move(line)));
+    return std::unique_ptr<ScenePlayer>(new ScenePlayer(std::move(line)));
   } catch (const std::exception& wrong) {
     error = wrong.what();
     return nullptr;
   }
 }
 
-void Player::run(const std::function<bool()>& going) {
+void ScenePlayer::run(const std::function<bool()>& going) {
   auto last = Clock::now(), next = last;
   std::vector<pollfd> others;
   while (going()) {

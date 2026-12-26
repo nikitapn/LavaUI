@@ -113,6 +113,10 @@ struct ForgeView: View {
             session.setWalkPointerFree(session.walkPointerHeld)
             return true
         }
+        if session.isWalking, plain, event.key == KeyCode.n || event.key == KeyCode.m {
+            session.walkHold(event.key == KeyCode.n ? 1 : 2)
+            return true
+        }
         if session.isFlying || session.isWalking, plain, let bit = flyBit(for: event.key) {
             session.setFlyKeyBit(bit, down: true)
             if event.shift { session.setFlyKeyBit(.boost, down: true) }
@@ -855,7 +859,8 @@ private struct Viewport: View {
             }
         }
         .overlay(alignment: .topTrailing, inset: 10) {
-            if !session.fullscreen {
+            // Whoever walks has a compass for that. Tab brings it back.
+            if !session.fullscreen && !session.walkPointerHeld {
                 VStack(alignment: .end, spacing: 6) {
                     HStack(alignment: .center, spacing: 6) {
                         Button("Stats", style: session.showsPerfOverlay ? gizmoActive : gizmoBtn) {
@@ -948,7 +953,7 @@ private struct Viewport: View {
 
     private var walkHint: String {
         if !session.walkPointerHeld { return "Click the view to look about   WASD walk   Esc stop" }
-        if session.walkAim == 2 { return "Click to press   Right-click to step back" }
+        if session.walkAim == 2 { return "Click to press or draw   Right-click to step back" }
         if session.walkAim == 3 { return "Click to put it down   Right-click to throw it" }
         if session.walkAim == 4 { return "Click to pick it up   WASD walk   Tab pointer   Esc stop" }
         if session.walkAim == 5 { return "Click to take the helm   WASD walk   Tab pointer   Esc stop" }
@@ -957,7 +962,7 @@ private struct Viewport: View {
             return session.walkAim == 8 ? "Landing by itself   WASD fly on"
                 : "WASD Space C fly   Shift faster   Q E roll   Click to land"
         }
-        return "WASD walk   Shift run   Space jump   C dive   Click use   Tab pointer   Esc stop"
+        return "WASD walk   Shift run   Space jump   C dive   Click use   N compass   M map   Tab pointer   Esc stop"
     }
 
     private func paint(_ list: DrawList, _ frame: CanvasFrame) {

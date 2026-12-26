@@ -207,5 +207,47 @@ TEST_F(Masts, ACallIsKeptInASave) {
   EXPECT_EQ(of(b).call, other);
 }
 
+/// What one has in the hand while walking.
+TEST_F(Masts, AReceiverHasWhatIsHeardWhereOneIs) {
+  const EntityId me = sim->join({20, 0.1, 80}, {0, 0, -1});
+  auto ask = [&, n = 0u](Action what) mutable {
+    const Request r{me, ++n, std::move(what)};
+    EXPECT_EQ(sim->step({&r, 1}).results.at(0).outcome, Outcome::Done);
+    run(0.5);
+  };
+  run(1);
+  EXPECT_TRUE(sim->stations(me).empty()) << "it is in the pocket";
+  ask(Listen{true});
+  auto has = sim->stations(me);
+  ASSERT_EQ(has.size(), 2u);
+  EXPECT_EQ(has[0].part, a);
+  EXPECT_EQ(has[0].call, of(a).call);
+  // South of the first one, and south and west of the other.
+  EXPECT_NEAR(has[0].bearing, 180, 1);
+  EXPECT_NEAR(has[1].bearing, 194, 1);
+  EXPECT_GT(has[0].signal, 0.95f);
+  // Only news is told, and that goes on while there is any.
+  int told = 0;
+  for (int i = 0; i < 120; ++i) told += int(sim->step().heard.size());
+  EXPECT_EQ(told, 0);
+  sim->input(me, {.sequence = 1, .keys = kRight | kBoost, .heading = {0, 0, -1}});
+  for (int i = 0; i < 180; ++i) told += int(sim->step().heard.size());
+  EXPECT_GT(told, 4);
+  EXPECT_LE(told, 13);
+  EXPECT_LT(sim->stations(me)[0].bearing, 178);
+  ASSERT_EQ(sim->flip({sim->part(a), false}), Outcome::Done);
+  run(0.5);
+  ASSERT_EQ(sim->stations(me).size(), 1u);
+  EXPECT_EQ(sim->stations(me)[0].part, b);
+  ASSERT_EQ(sim->unbuild(b), Outcome::Done);
+  run(0.5);
+  EXPECT_TRUE(sim->stations(me).empty());
+  ASSERT_EQ(sim->flip({sim->part(a), true}), Outcome::Done);
+  run(0.5);
+  EXPECT_EQ(sim->stations(me).size(), 1u);
+  ask(Listen{false});
+  EXPECT_TRUE(sim->stations(me).empty());
+}
+
 }  // namespace
 }  // namespace forge

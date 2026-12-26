@@ -527,6 +527,7 @@ void Host::after(const Changes& changes) {
     Observer& o = *each;
     if (!o.greeted) continue;
     for (const Bytes& message : all) say(o, message);
+    if (o.player && std::ranges::find(changes.heard, o.player) != changes.heard.end()) say(o, written(ToClient(Tuned{world_.stations(o.player)})));
     nearby_.look(o, placeOf(o));
     meet(o);
     for (const Result& r : changes.results)

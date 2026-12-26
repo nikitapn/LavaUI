@@ -141,7 +141,7 @@ if libdrm_dep.found() and nprpc_peers
     override_options: ['optimization=2'],
   )
   forge_client_lib = static_library(
-    'forge_client', 'client/figure.cpp', 'client/ground_view.cpp', 'client/map_sheet.cpp', 'client/part_models.cpp', 'client/screen_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
+    'forge_client', 'client/figure.cpp', 'client/ground_view.cpp', 'client/held.cpp', 'client/map_sheet.cpp', 'client/part_models.cpp', 'client/screen_view.cpp', 'client/ship_model.cpp', 'client/view.cpp', 'client/water_view.cpp',
     cpp_args: ['-isystem', forge_root / 'third-party/glaze/include',
                '-DFORGE_MODELS="' + (forge_root / 'forge/models') + '"'],
     include_directories: include_directories('..', render_src / 'include'),

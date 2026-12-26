@@ -415,6 +415,10 @@ interface ForgeEngine {
   /// cursor is on. 1 right: leaves the touchscreen. With a build tool the left
   /// button does what a click in the middle of the view would.
   void WalkButton(button: in u8, pressed: in boolean);
+  /// What whoever walks takes out, or puts away when they have it: 1 the
+  /// compass with its radio receiver, 2 the map. A click, WalkButton, goes on
+  /// to the next beacon, or holds the map up to be drawn on; button 1 lowers it.
+  void WalkHold(item: in u8);
   void FrameSelected();
   /// Moves the camera to look at a world point from a distance that fits
   /// `radius` (a water island from WaterIslands).

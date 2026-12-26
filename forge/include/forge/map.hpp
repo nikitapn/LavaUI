@@ -75,6 +75,9 @@ DVec3 offSheet(const MapSheet& sheet, MapPoint at, double radius);
 MapPoint endOf(const MapSheet& sheet, const MapRay& ray, double radius);
 double metresBetween(const MapSheet& sheet, MapPoint a, MapPoint b, double radius);
 
+/// Which of them somebody there uses: one they are well inside of. Null for none.
+const MapSheet* sheetOver(const std::vector<MapSheet>& all, DVec3 place, double radius);
+
 /// The face of a survey board, in points of its picture: the sheet at the left,
 /// and what one draws with beside it.
 struct MapFace {
@@ -115,6 +118,8 @@ class MapHand {
   /// anything is.
   std::optional<MapEdit> press(const MapSheet& sheet, double radius, float x, float y);
   void drag(const MapSheet& sheet, float x, float y);
+  /// So many times, with what is under that point staying there.
+  void closer(const MapSheet& sheet, float times, float x, float y);
   std::optional<MapEdit> release();
 
  private:

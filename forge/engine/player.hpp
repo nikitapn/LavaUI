@@ -10,17 +10,17 @@
 
 namespace forge {
 
-class Player {
+class ScenePlayer {
  public:
   /// Says hello. Null with a reason when the program cannot be reached.
-  static std::unique_ptr<Player> connect(Loop& loop, const std::string& parts, const std::string& viewport, std::string& error);
-  ~Player();
+  static std::unique_ptr<ScenePlayer> connect(Loop& loop, const std::string& parts, const std::string& viewport, std::string& error);
+  ~ScenePlayer();
   /// Draws until it is over.
   void run(const std::function<bool()>& going);
 
  private:
   struct Line;
-  explicit Player(std::unique_ptr<Line> line);
+  explicit ScenePlayer(std::unique_ptr<Line> line);
   std::unique_ptr<Line> line_;
 };
 

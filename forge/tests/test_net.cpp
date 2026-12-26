@@ -494,6 +494,48 @@ TEST_F(Net, GuestsSeeAFireAndASeismicLine) {
   std::filesystem::remove_all(folder);
 }
 
+/// The hills between are only known to the server, and so it says what a guest's
+/// receiver has. Nobody else hears of that.
+TEST_F(Net, AGuestsReceiverHasItsOwnStations) {
+  std::string error;
+  ASSERT_TRUE(sim.setParts(FORGE_PARTS, error)) << error;
+  ASSERT_TRUE(sim.setGround({.recipe = kExamples / "ForgeWater/Flat.procedural", .planet = {}}, error)) << error;
+  ASSERT_TRUE(sim.startWater(nullptr, {}, error)) << error;
+  // A small dam, for there is nothing to hear without power.
+  const auto wall = [&](DVec3 lo, DVec3 hi) { EXPECT_TRUE(sim.addSolidBox((hi - lo) * 0.5, {(lo + hi) * 0.5, {}})); };
+  wall({-7, -1, -7}, {-6, 5, 7}), wall({6, -1, -7}, {7, 5, 7}), wall({-6, -1, -7}, {6, 5, -6});
+  wall({-6, -1, 6}, {-1.5, 5, 7}), wall({1.5, -1, 6}, {6, 5, 7}), wall({-1.5, 2, 6}, {1.5, 5, 7});
+  const auto turbine = sim.build({.construct = 0, .pose = {{-1.5, 0, 6}, {}}, .kind = "power.turbine", .cell = {0, -4, 0}});
+  const auto mast = sim.build({.construct = 0, .pose = {{20, 0, 20}, {}}, .kind = "nav.vor", .cell = {0, 0, 0}});
+  ASSERT_EQ(mast.outcome, Outcome::Done);
+  ASSERT_EQ(sim.tie({sim.part(turbine.part), sim.part(mast.part)}), Outcome::Done);
+  for (int i = 0; i < 60; ++i) {
+    sim.pour({0, 1.2, 0}, 1.4);
+    for (int k = 0; k < 6; ++k) sim.step();
+  }
+  open();
+  const auto guest = [&](uint32_t seed) -> Client& { return *clients.emplace_back(std::make_unique<Client>(*host, kRough, seed, Bytes{}, std::filesystem::path(FORGE_PARTS).parent_path())); };
+  Client &a = guest(3), &b = guest(5);
+  ASSERT_TRUE(all()) << clients.back()->world->failure();
+  run(60);
+  EXPECT_TRUE(a.world->stations(a.me()).empty());
+  a.world->ask(Listen{true});
+  run(120);
+  const auto has = a.world->stations(a.me());
+  ASSERT_EQ(has.size(), 1u);
+  const auto there = sim.stations(a.me());
+  ASSERT_EQ(there.size(), 1u);
+  EXPECT_EQ(has[0].part, there[0].part);
+  EXPECT_NEAR(has[0].bearing, there[0].bearing, 1);
+  EXPECT_NEAR(has[0].signal, there[0].signal, 0.02);
+  EXPECT_EQ(has[0].call.size(), 3u);
+  EXPECT_TRUE(b.world->stations(b.me()).empty());
+  EXPECT_TRUE(b.world->stations(a.me()).empty());
+  a.world->ask(Listen{false});
+  run(120);
+  EXPECT_TRUE(a.world->stations(a.me()).empty());
+}
+
 /// All see one map, whoever draws on it, and who comes later sees it whole.
 TEST_F(Net, EverybodyAtABoardSeesOneMap) {
   std::string error;

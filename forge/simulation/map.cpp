@@ -93,21 +93,26 @@ double metresBetween(const MapSheet& s, MapPoint a, MapPoint b, double radius) {
 
 // MARK: In the world
 
-/// The sheet that has the place well inside, or a new one round it.
-uint32_t Simulation::World::sheetFor(Land& in, DVec3 at) {
-  constexpr size_t kMost = 64;
-  const double radius = in.settings.planetRadius;
+const MapSheet* sheetOver(const std::vector<MapSheet>& all, DVec3 at, double radius) {
   const MapSheet* best = nullptr;
   double near = 1e30;
-  for (const MapSheet& s : in.sheets) {
+  for (const MapSheet& s : all) {
     const auto p = onSheet(s, at, radius);
     const double far = p ? double(std::max(std::abs(p->x), std::abs(p->y))) : 1e30;
-    if (far < near && (far < double(s.span) * 0.4 || in.sheets.size() >= kMost)) near = far, best = &s;
+    if (far < near && far < double(s.span) * 0.4) near = far, best = &s;
   }
-  if (best) return best->id;
+  return best;
+}
+
+/// The sheet that has the place well inside, or a new one round it.
+uint32_t Simulation::World::sheetFor(Land& in, DVec3 at, const char* name) {
+  constexpr size_t kMost = 64;
+  if (const MapSheet* s = sheetOver(in.sheets, at, in.settings.planetRadius)) return s->id;
+  // No paper is left: the last one, though it is of another place.
+  if (in.sheets.size() >= kMost) return in.sheets.back().id;
   MapSheet made{.id = uint32_t(in.sheets.size()) + 1, .origin = at};
-  // Where the board stands is the one thing everybody knows.
-  MapEdit base = MapPin{.at = {}, .is = MapPin::Is::Base, .label = "BOARD"};
+  // Where it was begun is the one thing that is known of it.
+  MapEdit base = MapPin{.at = {}, .is = MapPin::Is::Base, .label = name};
   made.apply(base);
   next.sheets.push_back({in.id, made.id, std::nullopt});
   in.sheets.push_back(std::move(made));
@@ -118,11 +123,12 @@ Outcome Simulation::World::draw(const Draw& how) {
   const entt::entity e = directory.find(how.board);
   const Plumbing* p = e == entt::null ? nullptr : registry.try_get<Plumbing>(e);
   if (!p || p->spec.is != PlumbingSpec::Is::Board) return Outcome::NoSuchThing;
-  Land& in = on(e);
-  const uint32_t id = uint32_t(registry.get<Machine>(e).state.head);
+  return draw(on(e), uint32_t(registry.get<Machine>(e).state.head), how.edit);
+}
+
+Outcome Simulation::World::draw(Land& in, uint32_t id, MapEdit edit) {
   for (MapSheet& s : in.sheets) {
     if (s.id != id) continue;
-    MapEdit edit = how.edit;
     // Nobody but the sheet gives numbers.
     std::visit([](auto& is) {
       if constexpr (!std::is_same_v<std::decay_t<decltype(is)>, MapErase>) is.id = 0;

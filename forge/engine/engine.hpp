@@ -185,6 +185,11 @@ class Engine {
   /// on a touchscreen.
   uint8_t aimedAt() const { return aimedAt_; }
   const ScreenView::Touch& touch() const { return touch_; }
+  /// Takes something out, or away again when it is that already; and at the
+  /// receiver, the next beacon or the one before.
+  void hold(Held::What what);
+  void nextStation(int by);
+  const Held& held() const { return held_; }
   /// The hand at a survey board: what it holds stays with it from one touch
   /// to the next, but not to another board.
   const MapHand& hand(EntityId board);
@@ -345,6 +350,21 @@ class Engine {
   /// moves a cursor there, and the keys nobody.
   ScreenView::Touch touch_;
   MapHand hand_;
+  /// What they have in their hands, and the map's own hand. It stays with the
+  /// map while that is folded.
+  Held held_;
+  EntityId heldBy_;
+  float wheel_ = 0;
+  MapHand mapHand_;
+  bool mapUp_ = false, mapDown_ = false;
+  float mapX_ = MapFace::kSheet / 2, mapY_ = MapFace::kSheet / 2;
+  PartRef station_{};
+  float cardSpins_ = 0, radialSpins_ = 0;
+  /// They are free for it: nothing else is carried, steered or built.
+  bool handy() const;
+  void carry(Vec3 heading, Vec3 up, float seconds);
+  void onPaper(bool down);
+  void lowerMap();
   /// How far the camera has gone from where it was to before a board, 0 to 1.
   float leaning_ = 0;
   EntityId handAt_;

@@ -233,7 +233,7 @@ void Engine::close() {
   joining_.reset();
   if (opened_ && !opening_.valid()) std::exchange(opened_, {})("the world was closed");
   setAiming(false);
-  me_ = followed_ = aimedThing_ = {}, touch_ = {};
+  me_ = followed_ = aimedThing_ = {}, touch_ = {}, held_ = {}, heldBy_ = {}, mapUp_ = false;
   steered_.clear(), requests_.clear(), waiting_.clear();
   for (const Done& done : std::exchange(saved_, {})) done("the world was closed");
   std::string ignored;
@@ -785,7 +785,7 @@ void Engine::turn(float dx, float dy) {
   Input& input = steered_[me_].input;
   const auto state = shown()->player(me_);
   if (!state) return;
-  if (touch_.cursor) return moveCursor(dx, dy);
+  if (touch_.cursor || mapUp_) return moveCursor(dx, dy);
   if (state->helm) {
     const auto ship = shown()->ship(state->aboard);
     constexpr float kTurn = 0.0022f;
@@ -805,7 +805,7 @@ void Engine::turn(float dx, float dy) {
 /// Once, when they change: between that, an agent may steer whom the app walks.
 void Engine::setKeys(uint16_t keys) {
   keys_ = keys;
-  if (me_ && !touch_.cursor) steered_[me_].input.keys = keys;
+  if (me_ && !touch_.cursor && !mapUp_) steered_[me_].input.keys = keys;
 }
 
 void Engine::orbit(float dx, float dy) {
@@ -823,6 +823,19 @@ void Engine::zoom(float notches) {
   if (me_ && atHelm_) {
     const float next = helmFar_ * std::pow(0.88f, notches);
     helmFar_ = helmFar_ < 4 ? (notches < 0 ? 9.0f : 1.0f) : next < 8.5f ? 1.0f : std::min(next, 60.0f);
+    return;
+  }
+  if (me_ && handy() && held_.what == Held::What::Receiver) {
+    // Whole notches: a touchpad sends many small parts of one.
+    wheel_ += notches;
+    const int whole = int(wheel_);
+    wheel_ -= float(whole);
+    return whole ? nextStation(-whole) : void();
+  }
+  if (me_ && mapUp_) {
+    // About where the cursor is.
+    const MapSheet* sheet = shown()->sheet(held_.on, held_.sheet);
+    if (sheet) mapHand_.closer(*sheet, std::pow(1.25f, std::clamp(notches, -8.0f, 8.0f)), mapX_, mapY_);
     return;
   }
   if (me_) {
@@ -929,11 +942,12 @@ void Engine::moveCamera(float seconds) {
     return std::max(0.0f, world->cast(from, direction * (far + kGap), state->on).far * (far + kGap) - kGap);
   };
   const DVec3 past = aside > 0 ? head + DVec3(right * reach(head, right, aside)) : head;
-  const float free = std::max(0.05f, reach(past, way * -1.0f, distance_));
+  // What is in the hands is looked at with one's own eyes.
+  const float free = std::max(0.05f, reach(past, way * -1.0f, held_.what != Held::What::None && handy() ? 0.05f : distance_));
   // At once when something is in the way, and slowly back.
   room_ = free < room_ ? free : room_ + (free - room_) * (1 - std::exp(-6 * seconds));
   camera_.follow(past, way, up, room_), camera_.on = state->on;
-  if (followed_ == me_) aim(), lean(up, seconds);
+  if (followed_ == me_) aim(), lean(up, seconds), carry(heading, up, seconds);
 }
 
 /// Whoever works at a survey board stands right before it.
@@ -982,7 +996,7 @@ EntityId Engine::helmAhead(const PlayerState& state) {
 
 void Engine::setAiming(bool aiming) {
   aiming_ = aiming;
-  if (!aiming) leaveScreen(), touch_ = {};
+  if (!aiming) leaveScreen(), lowerMap(), touch_ = {};
   if (!aiming && std::exchange(aimedAt_, 0) && display_) display_->aimed(0);
 }
 
@@ -996,7 +1010,8 @@ void Engine::aim() {
   if (touch_.cursor && (state->helm || state->holding || !(world->screen(touch_.screen) || sheetOf(*world, touch_.screen)))) leaveScreen();
   if (!touch_.cursor) touch_ = {};
   const bool building = builder_.tool().active && builder_.tool().mode != Builder::Tool::Mode::Operate && !state->helm && !state->holding;
-  if (touch_.cursor && !building) {
+  if (mapUp_ && !handy()) lowerMap();
+  if ((touch_.cursor || mapUp_) && !building) {
     at = 2;
   } else if (state->helm) {
     const auto ship = world->ship(state->aboard);
@@ -1082,7 +1097,13 @@ void Engine::button(uint8_t which, bool pressed) {
     if (which == 0) pressed ? builder_.down(0.5f, 0.5f) : builder_.up(0.5f, 0.5f, 0);
     return;
   }
-  if (!pressed) return which == 0 ? offBoard() : void();
+  if (!pressed) {
+    if (which == 0) offBoard();
+    if (const auto edit = which == 0 ? mapHand_.release() : std::nullopt) ask(me_, Draw{{}, *edit, held_.sheet});
+    if (which == 0) mapDown_ = false;
+    return;
+  }
+  if (mapUp_) return which == 1 ? lowerMap() : onPaper(true);
   if (aimedAt_ == 3) return ask(me_, LetGo{which == 1});
   if (which == 0 && aimedAt_ == 6) return ask(me_, LeaveHelm{});
   if (which == 0 && aimedAt_ > 6) return ask(me_, SetDown{aimedAt_ == 7});
@@ -1100,6 +1121,14 @@ void Engine::button(uint8_t which, bool pressed) {
     touch_.cursor = true, steered_[me_].input.keys = 0;
     return;
   }
+  // Whatever is before them goes first.
+  if (which == 0 && !aimedThing_ && handy()) {
+    if (held_.what == Held::What::Receiver) return nextStation(1);
+    if (held_.what == Held::What::Map && held_.sheet) {
+      mapUp_ = true, steered_[me_].input.keys = 0;
+      return;
+    }
+  }
   if (which != 0 || !aimedThing_) return;
   if (aimedAt_ == 5) return ask(me_, Helm{aimedThing_});
   if (aimedAt_ == 4) return ask(me_, Lift{aimedThing_});
@@ -1109,6 +1138,11 @@ void Engine::button(uint8_t which, bool pressed) {
 
 /// The mouse moves the cursor as fast across the view as a pointer would go.
 void Engine::moveCursor(float dx, float dy) {
+  if (mapUp_) {
+    const float each = 2 * HeldView::reach(camera_.fovY, aspect()) * std::tan(camera_.fovY / 2) / float(std::max(height_, 1u)) * MapFace::kWidth / HeldView::kPaper;
+    mapX_ = std::clamp(mapX_ + dx * each, 0.0f, MapFace::kWidth - 1), mapY_ = std::clamp(mapY_ + dy * each, 0.0f, MapFace::kHeight - 1);
+    return onPaper(false);
+  }
   const bool board = sheetOf(*shown(), touch_.screen);
   const ScreenGlass g = board ? kBoardGlass : ScreenGlass{};
   const float wide = board ? MapFace::kWidth : ScreenLayout::kWidth, high = board ? MapFace::kHeight : ScreenLayout::kHeight;
@@ -1116,6 +1150,101 @@ void Engine::moveCursor(float dx, float dy) {
   const float speed = std::clamp(metresPerPixel * wide / ((g.right - g.left) * Grid{}.cell), 0.4f, 3.0f);
   touch_.x = std::clamp(touch_.x + dx * speed, 0.0f, wide - 1), touch_.y = std::clamp(touch_.y + dy * speed, 0.0f, high - 1);
   if (board) onBoard(touch_.screen, touch_.x, touch_.y, false);
+}
+
+// MARK: What they carry
+
+bool Engine::handy() const {
+  const Shown* world = remote_ ? static_cast<const Shown*>(remote_.get()) : world_.get();
+  const auto state = world && me_ ? world->player(me_) : std::nullopt;
+  return state && me_ == heldBy_ && !state->helm && !state->holding && !touch_.cursor && !(builder_.tool().active && builder_.tool().mode != Builder::Tool::Mode::Operate);
+}
+
+void Engine::hold(Held::What what) {
+  using What = Held::What;
+  if (!me_ || !shown()) return;
+  if (std::exchange(heldBy_, me_) != me_) held_ = {}, mapUp_ = false;
+  const What was = held_.what, now = what == was ? What::None : what;
+  if (now == was) return;
+  lowerMap();
+  if (was == What::Receiver || now == What::Receiver) ask(me_, Listen{now == What::Receiver});
+  // What is put away goes down first, while there is nothing else to show.
+  held_.what = now;
+  if (now == What::None) return;
+  held_.out = 0;
+  if (now != What::Map) return;
+  held_.sheet = 0;
+  const EntityId who = me_;
+  ask(me_, Unfold{}, [this, who](const Result& r) {
+    const auto state = r.outcome == Outcome::Done && who == me_ ? shown()->player(me_) : std::nullopt;
+    if (!state) return;
+    const auto all = shown()->sheets(state->on);
+    const MapSheet* sheet = sheetOver(all, state->at, shown()->settings(state->on).planetRadius);
+    if (!sheet && !all.empty()) sheet = &all.back();
+    if (sheet && (held_.sheet != sheet->id || held_.on != state->on)) mapHand_.from.reset(), mapHand_.a.reset(), mapHand_.b.reset(), mapHand_.middle = {}, mapHand_.zoom = 1;
+    held_.on = state->on, held_.sheet = sheet ? sheet->id : 0;
+  });
+}
+
+void Engine::nextStation(int by) {
+  if (held_.what != Held::What::Receiver || !shown()) return;
+  const auto all = shown()->stations(me_);
+  if (all.empty()) return;
+  const auto at = std::ranges::find(all, station_, &Station::part);
+  const int n = int(all.size()), i = at == all.end() ? 0 : int(at - all.begin()) + by;
+  station_ = all[size_t(((i % n) + n) % n)].part;
+}
+
+void Engine::lowerMap() {
+  if (!std::exchange(mapUp_, false)) return;
+  mapDown_ = false;
+  if (const auto edit = mapHand_.release()) ask(me_, Draw{{}, *edit, held_.sheet});
+  if (me_) steered_[me_].input.keys = keys_;
+}
+
+void Engine::onPaper(bool down) {
+  const MapSheet* sheet = shown()->sheet(held_.on, held_.sheet);
+  if (!sheet) return;
+  if (!down) return mapHand_.drag(*sheet, mapX_, mapY_);
+  mapDown_ = true;
+  if (const auto edit = mapHand_.press(*sheet, shown()->settings(held_.on).planetRadius, mapX_, mapY_)) ask(me_, Draw{{}, *edit, held_.sheet});
+}
+
+/// Needles have weight: they run past where they point, and come back.
+void Engine::carry(Vec3 heading, Vec3 up, float seconds) {
+  using What = Held::What;
+  const auto state = shown()->player(me_);
+  if (!state || me_ != heldBy_ || held_.what == What::None) return;
+  const float t = std::min(seconds, 0.05f);
+  held_.out = std::clamp(held_.out + (handy() ? t : -t) * 3.2f, 0.0f, 1.0f);
+  held_.up = std::clamp(held_.up + (mapUp_ ? t : -t) * 4.5f, 0.0f, 1.0f);
+  // Behind the steps a little.
+  const float speed = std::min(length(state->velocity), 6.0f), time = float(double(shown()->tick()) * kTick + (paused_ ? 0 : owed_));
+  const Vec3 wants = state->onGround ? Vec3{0.0016f * std::sin(time * 6.5f), 0.0013f * std::sin(time * 13), 0} * speed : Vec3{};
+  held_.sway = held_.sway + (wants - held_.sway) * (1 - std::exp(-10 * t));
+  if (held_.what == What::Map) {
+    held_.touch = {.screen = {}, .x = mapX_, .y = mapY_, .cursor = mapUp_, .down = mapDown_, .hand = mapHand_};
+    return;
+  }
+
+  const double radius = shown()->settings(state->on).planetRadius;
+  const Compass north = Compass::at(state->at, radius);
+  const float looks = float(north.degrees(DVec3(along(heading, up))) * std::numbers::pi / 180);
+  const auto swing = [&](float& at, float& spins, float to) {
+    // In small steps, or it would fly off when a frame is late.
+    for (int k = 0; k < 4; ++k) {
+      spins += (38 * std::sin(to - at) - 5 * spins) * t / 4;
+      at = std::remainder(at + spins * t / 4, 2 * std::numbers::pi_v<float>);
+    }
+  };
+  swing(held_.card, cardSpins_, looks);
+  const auto all = shown()->stations(me_);
+  auto is = std::ranges::find(all, station_, &Station::part);
+  // The one it was tuned to is kept while it is gone, but another is better than none.
+  if (is == all.end() && !all.empty()) is = std::ranges::max_element(all, {}, &Station::signal);
+  held_.station = is == all.end() ? std::nullopt : std::optional(*is);
+  held_.of = all.size(), held_.which = size_t(is - all.begin());
+  if (held_.station) swing(held_.radial, radialSpins_, held_.card - held_.station->bearing * std::numbers::pi_v<float> / 180);
 }
 
 const MapHand& Engine::hand(EntityId board) {
@@ -1169,6 +1298,7 @@ void Engine::draw() {
   if (!slot) return;
   View::Shot shot{.camera = camera_, .between = paused_ ? 1 : float(owed_ / kTick), .self = {}, .mine = me_ ? me_ : followed_, .width = width_, .height = height_, .touch = touch_.screen ? touch_ : builder_.touch(), .ghost = builder_.ghost() ? builder_.ghost() : brush_.ghost() ? brush_.ghost() : arranger_.ghost(), .studio = studio_};
   if (shot.touch.screen && sheetOf(*shown(), shot.touch.screen)) shot.touch.hand = hand(shot.touch.screen), shot.touch.cursor |= !touch_.screen;
+  if (me_ && me_ == followed_ && me_ == heldBy_ && held_.what != Held::What::None) shot.held = &held_;
   if (followed_ && (room_ < 0.6f || leaning_ > 0.4f)) shot.self = followed_;
   const auto began = std::chrono::steady_clock::now();
   const int fence = view_->draw(0, *slot, shot);

@@ -582,6 +582,11 @@ final class ForgeSession: @unchecked Sendable {
         syncWalkPointer()
     }
 
+    /// Takes something out, or puts it away: 1 the compass and receiver, 2 the map.
+    func walkHold(_ item: UInt8) {
+        link.send("WalkHold") { try await $0.walkHold(item: item) }
+    }
+
     func leaveWalkPanel() {
         link.send("WalkButton") { try await $0.walkButton(button: 1, pressed: true) }
     }

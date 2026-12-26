@@ -541,6 +541,9 @@ class Shown {
   /// The maps of a world, and one of them; null when there is none.
   virtual std::vector<MapSheet> sheets(WorldId on = 0) const = 0;
   virtual const MapSheet* sheet(WorldId on, uint32_t id) const = 0;
+  /// What somebody's receiver has, in the order of their parts. Of others than
+  /// oneself a guest knows nothing.
+  virtual std::vector<Station> stations(EntityId player) const = 0;
   /// How high the sea stands, m over the datum.
   virtual std::optional<double> sea(WorldId on = 0) const = 0;
   /// The one over all of them, or none: then the light stands still.
@@ -722,6 +725,7 @@ class Simulation : public Shown {
   std::vector<Fire> fires(WorldId on = 0) const override;
   std::vector<MapSheet> sheets(WorldId on = 0) const override;
   const MapSheet* sheet(WorldId on, uint32_t id) const override;
+  std::vector<Station> stations(EntityId player) const override;
   /// The radio masts of a world, and how one of them is heard at a place: from
   /// which side of it that is, in degrees, and how well. None when it is not.
   std::vector<Beacon> beacons(WorldId on = 0) const;

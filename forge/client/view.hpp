@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "forge/client/figure.hpp"
+#include "forge/client/held.hpp"
 #include "forge/client/ground_view.hpp"
 #include "forge/client/part_models.hpp"
 #include "forge/client/screen_view.hpp"
@@ -65,6 +66,8 @@ class View {
     uint32_t width = 0, height = 0;
     ScreenView::Touch touch{};
     const Ghost* ghost = nullptr;
+    /// What they have in their hands.
+    const Held* held = nullptr;
     /// Over flat ground, which has no sky: the light that is there to see by.
     bool studio = true;
     /// By another camera than the one before, at the same moment: what is loaded
@@ -347,6 +350,7 @@ class View {
   std::map<EntityId, std::vector<uint32_t>> merged_;
   std::map<EntityId, std::vector<Working>> working_;
   std::map<std::pair<uint32_t, uint32_t>, Rotor> rotors_;
+  HeldView held_;
   uint32_t crate_ = 0, ball_ = 0, sheet_ = 0, wire_ = 0;
 };
 
