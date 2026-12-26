@@ -161,6 +161,14 @@ struct Blaze {
   std::map<std::array<int, 2>, size_t> numbers;
   double sparks = 0;  ///< s that a rig ran in what comes up
 };
+/// Tells everybody around which way it is to them.
+struct Mast {
+  DVec3 top;
+  std::string call;  ///< three letters
+  /// Of the other masts that it hears, and how: from which side of them, and
+  /// how well.
+  std::map<PartRef, std::pair<double, double>> hears{};
+};
 /// Hears the layers under a line of places along its X.
 struct Thumper {
   static constexpr int kThumps = 16;
@@ -368,6 +376,8 @@ struct Was {
   std::optional<double> oil{};
   /// From a file, not built just now.
   bool saved = false;
+  /// Of a radio mast.
+  std::string call{};
 };
 
 /// How a machine was when it was taken away, for it to be put up again.
@@ -624,6 +634,9 @@ struct Simulation::World {
   bool torch(entt::entity e) const;
   void smother(Land& in, const Cut& cut);
   void burn(double seconds);
+  std::string callFor(PartRef part) const;
+  std::vector<Beacon> beacons(WorldId where) const;
+  void listenRound();
   double sinceFire = 0;
   std::vector<Fire> fires(WorldId where) const;
   void find(Land& in, Lode& lode);

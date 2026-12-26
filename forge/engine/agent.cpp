@@ -148,6 +148,11 @@ struct AgentNode {
   std::string name, kind, thing;
   uint32_t world = 0;
 };
+struct AgentRadio {
+  std::string part, call;
+  bool sends = false;
+  std::optional<double> bearing, signal;  ///< degrees from it, and 0 to 1; none when it is not heard
+};
 struct AgentPit {
   Point at{};
   double flow = 0, table = 0, drawn = 0;  ///< m3/s; m over the datum; m
@@ -172,6 +177,7 @@ struct AgentReply {
   std::optional<std::vector<AgentOil>> oil;
   std::optional<std::vector<AgentVein>> veins;
   std::optional<std::vector<AgentPit>> pits;
+  std::optional<std::vector<AgentRadio>> radio;
   /// What the middle of the picture is on, and where on a touchscreen.
   std::optional<uint32_t> aimed;
   std::optional<float> x, y;
@@ -527,6 +533,15 @@ void Agent::handle(const std::string& line, Answer answer) {
         reply.server = AgentServer{(double(s.heard) - s.shown) * 1000 / kTickRate, s.ahead, s.waiting, s.corrections, s.packets, s.off, s.worst, s.received};
       }
 
+    } else if (cmd == "radio") {
+      // How the beacons are heard there, or at the camera.
+      const Simulation& w = world();
+      reply.radio.emplace();
+      for (const Beacon& b : w.beacons(on())) {
+        const auto heard = w.hear(b.part, ask.near ? place(*ask.near) : engine_.camera().eye(), on());
+        AgentRadio& to = reply.radio->emplace_back(AgentRadio{name(b.part), b.call, b.sends, {}, {}});
+        if (heard) to.bearing = heard->bearing, to.signal = heard->signal;
+      }
     } else if (cmd == "prospect") {
       // Where the oil is: for films and tests, and only of a world of one's own.
       Simulation& w = world();

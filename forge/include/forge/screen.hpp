@@ -27,11 +27,14 @@ struct ScreenLayout {
     /// Or what a machine makes or draws, kW.
     /// Or how full it is, or the share of water in what it gives, %.
     /// The layers under a thumper's line, in a Core.
+    /// From which side of the radio mast `part` the mast `works` is, in degrees,
+    /// and how well that hears it, %.
     /// Or what is sent on `path`, as a program names it.
-    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz, Core, Pressure, Litres, Mud, Power, Share, Line };
+    enum class Reads : uint8_t { Nothing, Made, Used, Head, Flow, Open, Signal, Hertz, Core, Pressure, Litres, Mud, Power, Share, Line, Bearing, Radio };
     /// Opens `part` by `value`, or by so much more, turns it on or off, sends
-    /// on a channel, or has the screen itself changed, which is for the app.
-    enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit, Pump };
+    /// on a channel, takes the letter `channel` of a call sign `value` further, or
+    /// has the screen itself changed, which is for the app.
+    enum class Does : uint8_t { Nothing, Open, Step, Toggle, SendBool, SendReal, Edit, Pump, Letter };
 
     std::string id{};
     Is is = Is::Label;
@@ -75,6 +78,13 @@ struct ScreenLayout {
   static ScreenLayout injector(PartRef injector);
   static ScreenLayout waterWell(PartRef well);
   static ScreenLayout thumper(PartRef thumper);
+  /// Of a radio mast, with those it hears.
+  struct Station {
+    PartRef part;
+    std::string call;
+  };
+  static constexpr size_t kMostStations = 4;
+  static ScreenLayout mast(PartRef mast, std::string_view call, std::span<const Station> heard);
   static ScreenLayout generator(PartRef generator);
 
   /// As the editor keeps it (Sources/LavaForgeCore/HMILayout.swift).

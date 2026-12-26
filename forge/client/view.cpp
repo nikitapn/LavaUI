@@ -1067,6 +1067,8 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
           std::ranges::copy(placed({pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({1, 0, 0}, r.angle)}, {1, 1, 1}, eye), i.model);
         } else if (d.moves == Moves::Glow) {
           i.emissive = s.on ? std::clamp(s.level, 0.0f, 1.0f) : 0;
+        } else if (d.moves == Moves::Blink) {
+          if (s.on && s.level > 0.5f && std::fmod(now + double(w.part.construct) * 0.37, 1.8) < 0.5) shine({1, 0.08f, 0.04f}, 4);
         } else if (d.moves == Moves::Status) {
           // Green when it runs, amber when it only could.
           if (s.level < 0.5f) shine({0.14f, 0.15f, 0.18f}, 0);

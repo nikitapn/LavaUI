@@ -38,6 +38,7 @@ public enum ProceduralPartMeshes {
         case "logic.hmi":       return makeHMIHousing(cs: cs)
         case "logic.hmi.screen": return makeHMIScreenQuad(cs: cs)
         case "drill.core":      return makeCoreDrill(cs: cs)
+        case "nav.vor":         return makeRadioBeacon(cs: cs)
         case "seismic.thumper": return makeThumper(cs: cs)
         case "well.head":       return makeWellhead(cs: cs)
         case "well.preventer":  return makePreventer(cs: cs)
@@ -645,6 +646,33 @@ public enum ProceduralPartMeshes {
         for z: Float in [2.6, 4, 5.4] { s.tube(18, 7.8, z, 31, 11.6, z, 0.5, nil, 8) }
         for z: Float in [2.6, 5.4] { s.tube(26, 10, z, 23, 0, z, 0.3, nil, 8) }
         s.tube(2, 8.4, 1.6, 2, 8.4, 6.4, 1, nil, 18)
+        return s.b.finish()
+    }
+
+    /// A mast of three posts with a ring of aerials at the top.
+    private static func makeRadioBeacon(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        let m: Float = 4
+        s.box(-0.4, 0, -0.4, 8.4, 3.6, 8.4)
+        s.box(1.4, 3.6, 5.9, 6.6, 7.4, 8)
+        func post(_ i: Int) -> (Float, Float) {
+            let a = Float(i % 3) * 2.0944
+            return (m + 1.25 * cos(a), m + 1.25 * sin(a))
+        }
+        for i in 0..<3 {
+            let a = post(i), b = post(i + 1)
+            s.tube(a.0, 3.6, a.1, a.0, 45.6, a.1, 0.24, nil, 8)
+            for k in 0..<14 {
+                let y = 3.6 + 3 * Float(k)
+                s.tube(a.0, y, a.1, b.0, y + 3, b.1, 0.12, nil, 6)
+            }
+        }
+        s.tube(m, 45.4, m, m, 46, m, 4.4, nil, 40)
+        s.tube(m, 46, m, m, 51.6, m, 1.3, 0.35, 24)
+        for i in 0..<12 {
+            let a = Float(i) * Float.pi / 6
+            s.tube(m + 3.8 * cos(a), 46, m + 3.8 * sin(a), m + 3.8 * cos(a), 48, m + 3.8 * sin(a), 0.28, nil, 8)
+        }
         return s.b.finish()
     }
 

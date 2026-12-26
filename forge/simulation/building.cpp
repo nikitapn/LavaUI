@@ -137,6 +137,10 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     made = lamp(land, {foot.at, def.load->volts, def.load->watts}, was.on && !def.controller, was.id);
     if (made && def.controller) registry.emplace<Controller>(directory.find(made));
     if (made && def.screen) registry.emplace<Touchscreen>(directory.find(made));
+    if (made && def.mast) {
+      const bool named = was.call.size() == 3 && std::ranges::all_of(was.call, [](char c) { return c >= 'A' && c <= 'Z'; });
+      registry.emplace<Mast>(directory.find(made), foot.at + DVec3(foot.turn.turn({0, *def.mast * grid.cell, 0})), named ? was.call : callFor(ref));
+    }
   } else if (def.transformer) {
     const auto& t = *def.transformer;
     made = transformer(land, {foot.at, t.low, t.high, t.ohms, t.ironWatts}, was.id);
@@ -345,6 +349,7 @@ void Simulation::World::putAside(PartRef ref, const Construct::Part& part) {
   if (const WaterWell* d = registry.try_get<WaterWell>(e)) is.was.drilled = d->depth;
   if (const Thumper* t = registry.try_get<Thumper>(e)) is.was.drilled = t->thumps;
   if (const OilIn* has = registry.try_get<OilIn>(e)) is.was.oil = has->held;
+  if (const Mast* mast = registry.try_get<Mast>(e)) is.was.call = mast->call;
   if (const Controller* c = registry.try_get<Controller>(e)) is.name = c->name, is.program = c->keep();
   if (const Touchscreen* s = registry.try_get<Touchscreen>(e); s && s->own) is.screen = s->layout;
   for (const entt::entity c : cables) {

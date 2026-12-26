@@ -24,10 +24,14 @@ struct Of {
 struct Path {
   std::string path;
 };
+struct Between {
+  Ref part, at;
+};
 struct Binding {
   std::optional<Nothing> powerMadeKw, powerUsedKw, gridHz;
   std::optional<Of> turbineHead, turbineFlow, gateOpen, core, wellPressure, wellFlow, mudWeight, partPower, partShare, line;
   std::optional<Path> plcSignal;
+  std::optional<Between> bearing, radio;
 };
 struct SetGate {
   Ref part;
@@ -45,10 +49,15 @@ struct SendReal {
   int32_t channel = 0;
   float value = 0;
 };
+struct Letter {
+  Ref part;
+  int32_t index = 0, by = 1;
+};
 struct Action {
   std::optional<SetGate> setGate;
   std::optional<StepGate> stepGate;
   std::optional<Of> toggleTurbine, togglePump;
+  std::optional<Letter> stepLetter;
   std::optional<SendBool> publishBool;
   std::optional<SendReal> publishReal;
   std::optional<Nothing> openBuilder;
@@ -100,6 +109,8 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
       else if (b->partPower) to.reads = Reads::Power, to.shows = ref(b->partPower->part);
       else if (b->partShare) to.reads = Reads::Share, to.shows = ref(b->partShare->part);
       else if (b->line) to.reads = Reads::Line, to.shows = ref(b->line->part);
+      else if (b->bearing) to.reads = Reads::Bearing, to.shows = ref(b->bearing->part), to.works = ref(b->bearing->at);
+      else if (b->radio) to.reads = Reads::Radio, to.shows = ref(b->radio->part), to.works = ref(b->radio->at);
       else if (b->plcSignal) to.reads = Reads::Signal, to.path = b->plcSignal->path;
     }
     if (const auto& a = w.action) {
@@ -107,6 +118,7 @@ std::optional<ScreenLayout> ScreenLayout::read(std::string_view json) {
       else if (a->stepGate) to.does = Does::Step, to.works = ref(a->stepGate->part), to.value = a->stepGate->delta;
       else if (a->toggleTurbine) to.does = Does::Toggle, to.works = ref(a->toggleTurbine->part);
       else if (a->togglePump) to.does = Does::Pump, to.works = ref(a->togglePump->part);
+      else if (a->stepLetter) to.does = Does::Letter, to.works = ref(a->stepLetter->part), to.channel = a->stepLetter->index, to.value = float(a->stepLetter->by);
       else if (a->publishBool) to.does = Does::SendBool, to.channel = a->publishBool->channel, to.value = a->publishBool->value;
       else if (a->publishReal) to.does = Does::SendReal, to.channel = a->publishReal->channel, to.value = a->publishReal->value;
       else if (a->openBuilder) to.does = Does::Edit;
@@ -141,6 +153,8 @@ std::string ScreenLayout::written() const {
       case Reads::Power: b.partPower = {shows}; break;
       case Reads::Share: b.partShare = {shows}; break;
       case Reads::Line: b.line = {shows}; break;
+      case Reads::Bearing: b.bearing = {shows, works}; break;
+      case Reads::Radio: b.radio = {shows, works}; break;
     }
     if (w.reads != Reads::Nothing) to.binding = std::move(b);
     screenfile::Action a;
@@ -153,6 +167,7 @@ std::string ScreenLayout::written() const {
       case Does::SendReal: a.publishReal = {w.channel, w.value}; break;
       case Does::Edit: a.openBuilder.emplace(); break;
       case Does::Pump: a.togglePump = {works}; break;
+      case Does::Letter: a.stepLetter = {works, w.channel, int32_t(w.value)}; break;
     }
     if (w.does != Does::Nothing) to.action = std::move(a);
   }
@@ -166,7 +181,7 @@ std::string ScreenLayout::written() const {
 bool ScreenLayout::sound() const {
   return title.size() <= kLongest && widgets.size() <= kMost && std::ranges::all_of(widgets, [](const Widget& w) {
     const auto real = [](std::initializer_list<float> all) { return std::ranges::all_of(all, [](float v) { return std::isfinite(v); }); };
-    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Line && w.does <= Widget::Does::Pump && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
+    return w.is <= Widget::Is::Core && w.reads <= Widget::Reads::Radio && w.does <= Widget::Does::Letter && real({w.x, w.y, w.w, w.h, w.value, w.lo, w.hi}) &&
            std::max({w.id.size(), w.title.size(), w.path.size(), w.unit.size()}) <= kLongest;
   });
 }
@@ -309,6 +324,30 @@ ScreenLayout ScreenLayout::thumper(PartRef thumper) {
   return out;
 }
 
+ScreenLayout ScreenLayout::mast(PartRef mast, std::string_view call, std::span<const Station> heard) {
+  using Is = Widget::Is;
+  using Reads = Widget::Reads;
+  ScreenLayout out{"RADIO BEACON " + std::string(call), {edit()}};
+  auto& w = out.widgets;
+  w.push_back({.id = "lbl-call", .is = Is::Label, .x = 16, .y = 58, .w = 190, .h = 20, .title = "CALL SIGN"});
+  for (int i = 0; i < 3 && size_t(i) < call.size(); ++i) {
+    const float x = 16 + 65 * float(i);
+    const std::string n = std::to_string(i + 1);
+    w.push_back({.id = "btn-up-" + n, .is = Is::Button, .x = x, .y = 84, .w = 58, .h = 54, .title = "+", .does = Widget::Does::Letter, .works = mast, .channel = i, .value = 1, .color = rgb(0x3E4C63)});
+    w.push_back({.id = "letter-" + n, .is = Is::Readout, .x = x, .y = 146, .w = 58, .h = 34, .title = "     " + std::string(1, call[size_t(i)])});
+    w.push_back({.id = "btn-down-" + n, .is = Is::Button, .x = x, .y = 188, .w = 58, .h = 54, .title = "-", .does = Widget::Does::Letter, .works = mast, .channel = i, .value = -1, .color = rgb(0x3E4C63)});
+  }
+  w.push_back({.id = "lbl-hint", .is = Is::Label, .x = 16, .y = 262, .w = 190, .h = 20, .title = "0 NORTH, 90 EAST"});
+  if (heard.empty()) w.push_back({.id = "lbl-none", .is = Is::Label, .x = 222, .y = 190, .w = 274, .h = 30, .title = "HEARS NO OTHER BEACON"});
+  for (size_t i = 0; i < std::min(heard.size(), kMostStations); ++i) {
+    const float y = 58 + 80 * float(i);
+    const std::string n = std::to_string(i + 1);
+    w.push_back({.id = "from-" + n, .is = Is::Readout, .x = 222, .y = y, .w = 120, .h = 77, .title = "FROM " + heard[i].call, .reads = Reads::Bearing, .shows = heard[i].part, .works = mast, .color = rgb(0x36D37C)});
+    w.push_back({.id = "signal-" + n, .is = Is::Gauge, .x = 350, .y = y, .w = 146, .h = 77, .title = "SIGNAL", .reads = Reads::Radio, .shows = heard[i].part, .works = mast, .hi = 100, .unit = "%", .color = rgb(0x38BDF8)});
+  }
+  return out;
+}
+
 ScreenLayout ScreenLayout::generator(PartRef generator) {
   using Is = Widget::Is;
   using Reads = Widget::Reads;
@@ -348,13 +387,16 @@ void Simulation::World::readScreens(const Signals& signals) {
 
   std::map<entt::entity, PartRef> wells;  // the rig or wellhead a screen is tied to
   std::set<entt::entity> drilled;  // what is tied to a drill
-  if (!registry.storage<Plumbing>().empty())
+  std::map<entt::entity, entt::entity> masts;  // and the radio mast one is
+  if (!registry.storage<Plumbing>().empty() || !registry.storage<Mast>().empty())
     for (const entt::entity e : cables) {
       const Cable& c = registry.get<Cable>(e);
       if (registry.any_of<Drill>(c.a)) drilled.insert(c.b);
       if (registry.any_of<Drill>(c.b)) drilled.insert(c.a);
-      for (const auto& [screen, other] : {std::pair{c.a, c.b}, {c.b, c.a}})
+      for (const auto& [screen, other] : {std::pair{c.a, c.b}, {c.b, c.a}}) {
+        if (registry.all_of<Mast>(other) && registry.all_of<Touchscreen>(screen)) masts[screen] = other;
         if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::WaterWell || p->spec.is == PlumbingSpec::Is::Thumper || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
+      }
     }
   /// The nearest ones, in the order of their numbers.
   const auto coresFor = [&](const Machine& of, WorldId where) {
@@ -387,8 +429,23 @@ void Simulation::World::readScreens(const Signals& signals) {
       // Whatever it shows after that is another.
       screen.gate = tied->second, screen.turbine = tied->second;
     }
+    if (const auto tied = masts.find(e); !screen.own && tied != masts.end() && !wells.contains(e)) {
+      const Mast& mast = registry.get<Mast>(tied->second);
+      std::vector<std::pair<double, ScreenLayout::Station>> all;
+      for (const auto& [part, how] : mast.hears)
+        if (const Construct::Part* p = find(part); p && p->machine != entt::null) all.push_back({how.second, {part, registry.get<Mast>(p->machine).call}});
+      // The best, but always in the same order.
+      std::ranges::sort(all, std::greater{}, [](const auto& a) { return a.first; });
+      if (all.size() > ScreenLayout::kMostStations) all.resize(ScreenLayout::kMostStations);
+      std::ranges::sort(all, {}, [](const auto& a) { return a.second.part; });
+      std::vector<ScreenLayout::Station> heard;
+      for (auto& [much, station] : all) heard.push_back(std::move(station));
+      ScreenLayout wanted = ScreenLayout::mast(registry.get<Machine>(tied->second).part, mast.call, heard);
+      if (screen.layout != wanted) screen.layout = std::move(wanted), fresh = true;
+      screen.gate = screen.turbine = registry.get<Machine>(tied->second).part;
+    }
     std::vector<PartRef> cores = !screen.own && drilled.contains(e) ? coresFor(machine, in.id) : std::vector<PartRef>{};
-    if (!screen.own && !wells.contains(e) && (screen.layout.widgets.empty() || screen.gate != gate || screen.turbine != turbine || screen.cores != cores)) {
+    if (!screen.own && !wells.contains(e) && !masts.contains(e) && (screen.layout.widgets.empty() || screen.gate != gate || screen.turbine != turbine || screen.cores != cores)) {
       screen.gate = gate, screen.turbine = turbine, screen.cores = std::move(cores);
       screen.layout = screen.cores.empty() ? ScreenLayout::ready(gate, turbine) : ScreenLayout::cores(screen.cores);
       fresh = true;
@@ -437,6 +494,16 @@ void Simulation::World::readScreens(const Signals& signals) {
             if (!t->is.rocks.empty()) r.section = t->is;
           } else r.is = Reading::Is::Nothing;
           break;
+        case Reads::Bearing:
+        case Reads::Radio: {
+          const Construct::Part* at = w.works.construct ? find(w.works) : nullptr;
+          const Mast* mast = at && at->machine != entt::null ? registry.try_get<Mast>(at->machine) : nullptr;
+          const auto how = mast ? mast->hears.find(w.shows) : decltype(mast->hears.find(w.shows)){};
+          if (!mast || how == mast->hears.end()) r.is = Reading::Is::Nothing;
+          // A dial is read to a degree.
+          else r.value = float(w.reads == Reads::Bearing ? std::fmod(std::round(how->second.first), 360.0) : std::round(how->second.second * 100));
+          break;
+        }
         case Reads::Signal:
           if (const auto* s = signals.find(w.path)) r.value = s->value.number, r.is = s->online ? Reading::Is::Good : Reading::Is::Offline;
           else r.is = Reading::Is::Nothing;
@@ -488,6 +555,13 @@ Outcome Simulation::World::press(const Press& how) {
       if (works == entt::null || !(w->does == Does::Pump ? registry.all_of<Motor>(works) || (registry.all_of<Plumbing>(works) && registry.get<Plumbing>(works).spec.is == PlumbingSpec::Is::Preventer) : registry.any_of<Turbine, Generator>(works))) return Outcome::NoSuchThing;
       bool& on = registry.get<Machine>(works).state.on;
       on = !on, this->on(works).pipesChanged = true;
+      return Outcome::Done;
+    }
+    case Does::Letter: {
+      Mast* mast = works == entt::null ? nullptr : registry.try_get<Mast>(works);
+      if (!mast || w->channel < 0 || w->channel > 2) return Outcome::NoSuchThing;
+      char& letter = mast->call[size_t(w->channel)];
+      letter = char('A' + (letter - 'A' + (w->value < 0 ? 25 : 1)) % 26);
       return Outcome::Done;
     }
     case Does::SendBool:

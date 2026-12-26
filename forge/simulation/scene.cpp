@@ -99,7 +99,7 @@ struct PartState {
   std::optional<float> openFraction, headMeters, drilled, oil;
   std::optional<bool> checkValve;
   std::optional<uint8_t> material;
-  std::optional<std::string> program, controllerName;
+  std::optional<std::string> program, controllerName, callsign;
   std::optional<bool> programRunning;
   std::optional<glz::raw_json> hmiLayout;
 };
@@ -381,7 +381,7 @@ std::string Simulation::World::open(const SceneSpec& spec, std::shared_ptr<Compu
       if (p.id == 0 || p.id > 0xffff || made->parts.contains(p.id)) return "the construct \"" + c.name + "\" has two parts of one number";
       const scenefile::PartState state = p.state.value_or(scenefile::PartState{});
       stand(*made, {p.id, p.partId, p.cell, uint8_t(p.rot), state.material.value_or(0)}, *def,
-            {{}, state.enabled.value_or(true), state.openFraction, state.openFraction, state.headMeters, state.checkValve, std::clamp(double(state.drilled.value_or(0)), 0.0, 150.0), state.oil ? std::optional(std::max(0.0, double(*state.oil))) : std::nullopt, true});
+            {{}, state.enabled.value_or(true), state.openFraction, state.openFraction, state.headMeters, state.checkValve, std::clamp(double(state.drilled.value_or(0)), 0.0, 150.0), state.oil ? std::optional(std::max(0.0, double(*state.oil))) : std::nullopt, true, state.callsign.value_or("")});
       const entt::entity e = made->parts.at(p.id).machine;
       if (state.hmiLayout && e != entt::null && registry.all_of<Touchscreen>(e)) {
         if (auto layout = ScreenLayout::read(state.hmiLayout->str)) design({id(e), std::move(*layout)});

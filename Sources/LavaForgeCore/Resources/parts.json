@@ -377,6 +377,23 @@
     "roughness": 0.34
   },
   {
+    "id": "nav.vor",
+    "displayName": "Radio Beacon",
+    "category": "power",
+    "hierarchyPath": ["Power", "Navigation"],
+    "summary": "400 V (25 W) mast, 12 m high, that tells everybody who hears it on which side of it they are. A few kilometers from high ground, less with a ridge or the curve of the planet in between. Tie a touchscreen to it to change its call sign, and to see which other beacons it hears.",
+    "footprint": {"box": [9, 52, 9]},
+    "solids": [{"hi": [8, 4, 8], "lo": [0, 0, 0]}, {"hi": [5, 49, 5], "lo": [3, 5, 3]}],
+    "footing": 3,
+    "allowsTerrainOverlap": true,
+    "ports": [],
+    "power": {"reach": 40, "role": {"load": {"volts": 400, "watts": 25}}, "terminals": [[[0, 1.6, 1.1]]]},
+    "mesh": {"procedural": {"_0": "nav.vor"}},
+    "defaultColor": [0.9, 0.91, 0.9, 1],
+    "metallic": 0.2,
+    "roughness": 0.5
+  },
+  {
     "id": "seismic.thumper",
     "displayName": "Seismic Thumper",
     "category": "machine",

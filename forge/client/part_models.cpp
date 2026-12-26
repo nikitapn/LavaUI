@@ -129,6 +129,17 @@ Vec3 high(const Cell& c) { return {float(c[0]) + 0.5f, float(c[1]) + 0.5f, float
 void straight(Builder& b, int cells) { b.pipe({0, 0, -0.5f}, {0, 0, float(cells) - 0.5f}); }
 
 /// By the names that parts.json has for them.
+/// One of the seven parts of a radio mast, each six cells high, from the ground up.
+void mastPart(Builder& b, int part) {
+  constexpr float kM = 4, kFrom = 3.6f, kHigh = 6;
+  const float low = kFrom + kHigh * float(part), high = low + kHigh;
+  const auto post = [](int i, float y) { return Vec3{kM + 1.25f * std::cos(float(i % 3) * 2.0944f), y, kM + 1.25f * std::sin(float(i % 3) * 2.0944f)}; };
+  for (int i = 0; i < 3; ++i) {
+    b.tube(post(i, low), post(i, high), 0.24f, {}, 12);
+    for (const float y : {low, low + kHigh / 2}) b.tube(post(i, y), post(i + 1, y), 0.13f, {}, 6), b.tube(post(i, y), post(i + 1, y + kHigh / 2), 0.11f, {}, 6);
+  }
+}
+
 const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::less<>>& shapes() {
   static const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::less<>> all{
       {"pipe.straight.1", [](Builder& b, const PartDef&) { straight(b, 1); }},
@@ -233,6 +244,24 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
          b.box({13.2f, 4.4f, 2.2f}, {16, 10.5f, 4.8f});
          b.box({2.5f, 2, 14}, {16.5f, 7, 17.5f}), b.tube({kM, 6, 14.2f}, {kM, 6, 11.5f}, 0.45f, {}, 12);
        }},
+      // A mast of three posts, and a ring of short aerials round a cone at the
+      // top. `red` is every other part of it.
+      {"nav.vor",
+       [](Builder& b, const PartDef&) {
+         constexpr float kM = 4;
+         b.box({-0.4f, 0, -0.4f}, {8.4f, 3.6f, 8.4f}), b.box({1.4f, 3.6f, 5.9f}, {6.6f, 7.4f, 8});
+         for (int part = 0; part < 7; part += 2) mastPart(b, part);
+         b.tube({kM, 45.4f, kM}, {kM, 46, kM}, 4.4f, {}, 40), b.tube({kM, 46, kM}, {kM, 50.5f, kM}, 1.3f, 0.35f, 24);
+         for (int i = 0; i < 12; ++i) {
+           const float a = float(i) * std::numbers::pi_v<float> / 6;
+           b.tube({kM + 3.8f * std::cos(a), 46, kM + 3.8f * std::sin(a)}, {kM + 3.8f * std::cos(a), 48, kM + 3.8f * std::sin(a)}, 0.28f, {}, 10);
+         }
+       }},
+      {"nav.vor.red",
+       [](Builder& b, const PartDef&) {
+         for (int part = 1; part < 7; part += 2) mastPart(b, part);
+       }},
+      {"nav.vor.light", [](Builder& b, const PartDef&) { b.tube({4, 50.5f, 4}, {4, 51.6f, 4}, 0.55f, 0.4f, 16); }},
       // Four posts, rails for the weight to fall between, and a wheel.
       {"seismic.thumper",
        [](Builder& b, const PartDef&) {
@@ -490,6 +519,10 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
       };
       piece("drill.core.skid", Moves::No, {0.24f, 0.27f, 0.31f, 1}), piece("drill.core.rope", Moves::Rope, {0.12f, 0.12f, 0.13f, 1});
       piece("drill.core.head", Moves::Hoist, {0.95f, 0.75f, 0.12f, 1}), piece("drill.core.string", Moves::String, {0.55f, 0.57f, 0.6f, 1});
+    }
+    if (def->mast) {
+      add({.procedural = {{"nav.vor.red"}}, .model = {}}, Moves::No, {0.8f, 0.1f, 0.07f, 1}, 0.2f, 0.5f);
+      add({.procedural = {{"nav.vor.light"}}, .model = {}}, Moves::Blink, {0.35f, 0.04f, 0.03f, 1}, 0, 0.3f);
     }
     if (def->oil == PartDef::Oil::Thumper) {
       constexpr Vec3 kHook{9.5f, ThumperLook::kTop, 9.5f};

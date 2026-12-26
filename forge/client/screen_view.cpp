@@ -42,7 +42,8 @@ struct Sheet {
 std::string shown(const Widget& w, const Reading& r) {
   if (r.is != Reading::Is::Good) return r.is == Reading::Is::Offline ? "BAD COMM" : "NO SIGNAL";
   char text[48];
-  std::snprintf(text, sizeof text, w.reads == Widget::Reads::Open ? "%.0f" : "%.2f", double(r.value));
+  using Reads = Widget::Reads;
+  std::snprintf(text, sizeof text, w.reads == Reads::Bearing ? "%03.0f\u00b0" : w.reads == Reads::Open || w.reads == Reads::Radio ? "%.0f" : "%.2f", double(r.value));
   return w.unit.empty() ? text : text + (" " + w.unit);
 }
 

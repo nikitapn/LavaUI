@@ -98,6 +98,7 @@ struct Saved {
       float open = 0, set = 0, head = 0;
       bool oneWay = false;
       std::optional<double> drilled{}, oil{};
+      std::optional<std::string> call{};
       struct Does {
         std::string name;
         Controller::Kept program;
@@ -409,6 +410,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       if (const Drill* d = registry.try_get<Drill>(part.machine)) one.drilled = d->depth;
       if (const WaterWell* d = registry.try_get<WaterWell>(part.machine)) one.drilled = d->depth;
       if (const Thumper* t = registry.try_get<Thumper>(part.machine)) one.drilled = t->thumps;
+      if (const Mast* mast = registry.try_get<Mast>(part.machine)) one.call = mast->call;
       if (const OilIn* has = registry.try_get<OilIn>(part.machine)) one.oil = has->held;
       if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
       if (const Touchscreen* t = registry.try_get<Touchscreen>(part.machine)) {
@@ -539,7 +541,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
           made->parts.contains(one.is.part))
         return "world.json: a part cannot stand where it does";
-      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), one.oil ? std::optional(std::clamp(*one.oil, 0.0, 1e6)) : std::nullopt, true});
+      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), one.oil ? std::optional(std::clamp(*one.oil, 0.0, 1e6)) : std::nullopt, true, one.call.value_or("")});
       const entt::entity machine = made->parts.at(one.is.part).machine;
       good &= (machine != entt::null) == bool(one.machine);
       Controller* c = machine == entt::null ? nullptr : registry.try_get<Controller>(machine);

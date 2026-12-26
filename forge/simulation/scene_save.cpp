@@ -467,6 +467,7 @@ std::string Simulation::World::writeScene(const SceneFile& to) {
           if (const Drill* d = registry.try_get<Drill>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
           if (const WaterWell* d = registry.try_get<WaterWell>(is.machine)) say("drilled", d->depth == 0, number(float(d->depth)));
           if (const Thumper* t = registry.try_get<Thumper>(is.machine)) say("drilled", t->thumps == 0, number(float(t->thumps)));
+          if (const Mast* mast = registry.try_get<Mast>(is.machine)) say("callsign", false, value(mast->call));
           if (const Touchscreen* screen = registry.try_get<Touchscreen>(is.machine)) {
             Json layout;
             if (screen->own && glz::read_json(layout, screen->layout.written())) return undo("a touchscreen cannot be written down");

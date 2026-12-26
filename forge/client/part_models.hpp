@@ -42,6 +42,7 @@ struct ModelPiece {
     Rotor,   ///< turns round its own Z, at `pivot`
     Glow,    ///< of a lamp
     Status,  ///< the light of a controller
+    Blink,   ///< a red light, while there is power
     Screen,
     // Of a drill, from the top of its mast.
     Hoist,   ///< goes down with the pipe, and up for the next one

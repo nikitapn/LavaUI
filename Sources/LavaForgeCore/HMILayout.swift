@@ -21,6 +21,10 @@ public enum HMIBinding: Equatable, Codable, Sendable {
     case partShare(part: PartRef)
     /// The layers that a seismic thumper hears under its line.
     case line(part: PartRef)
+    /// From which side of a radio mast another one is, in degrees, and how well
+    /// that hears it, %.
+    case bearing(part: PartRef, at: PartRef)
+    case radio(part: PartRef, at: PartRef)
     case plcSignal(path: String)
 }
 
@@ -30,6 +34,8 @@ public enum HMIAction: Equatable, Codable, Sendable {
     case stepGate(part: PartRef, delta: Float)
     case toggleTurbine(part: PartRef)
     case togglePump(part: PartRef)
+    /// Takes one of the letters of a radio mast's call sign further.
+    case stepLetter(part: PartRef, index: Int32, by: Int32)
     case publishBool(channel: Int32, value: Bool)
     case publishReal(channel: Int32, value: Float)
     case openBuilder

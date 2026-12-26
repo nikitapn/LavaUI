@@ -16,6 +16,7 @@
 #include "forge/compute.hpp"
 #include "forge/sky.hpp"
 #include "forge/model.hpp"
+#include "forge/radio.hpp"
 
 struct LFCmsPlanet;
 
@@ -715,6 +716,13 @@ class Simulation : public Shown {
   bool writeCuts(const std::filesystem::path& file, std::string& error, WorldId on = 0) const override;
   std::vector<Vein> veins(WorldId on = 0) const override;
   std::vector<Fire> fires(WorldId on = 0) const override;
+  /// The radio masts of a world, and how one of them is heard at a place: from
+  /// which side of it that is, in degrees, and how well. None when it is not.
+  std::vector<Beacon> beacons(WorldId on = 0) const;
+  struct HeardRadio {
+    double bearing = 0, signal = 0;
+  };
+  std::optional<HeardRadio> hear(PartRef beacon, DVec3 ear, WorldId on = 0) const;
   /// What a thumper has heard so far.
   std::optional<Section> heard(EntityId thumper) const;
   std::optional<double> sea(WorldId on = 0) const override;

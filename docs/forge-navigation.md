@@ -1,6 +1,6 @@
 # Forge navigation, surveying and diegetic maps
 
-**Status: proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
+**Status: phase 1 (radio beacons) is built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
 in [forge-cpp-rewrite.md](forge-cpp-rewrite.md). Numbers marked *guess* are to
 be tuned by playing.
 
@@ -70,13 +70,30 @@ A buildable hilltop radio mast (`Power › Navigation`):
   peaks, *guess*).
 - **Identity:** Player-editable 3-letter callsign (`DAM`, `PK1`, `NTH`, …),
   defaulting to a generated 3-letter code.
-- **Range & Radio Horizon:**
-  - Nominal range `8000 m` (*guess*).
-  - On a planet of radius $R$ (`10,000 m` on River Planet), radio horizon is
-    $d_{\text{horizon}} = \sqrt{2 R h_{\text{beacon}}} + \sqrt{2 R h_{\text{player}}}$.
-  - A quick terrain ray check (`groundAlong`) attenuates signal strength when a
-    ridge blocks line-of-sight—naturally rewarding players for climbing hills to
-    site beacons.
+- **Range, as built** ([radio.cpp](../forge/simulation/radio.cpp)): the signal
+  falls evenly to nothing at `8000 m`, and to a third for every `120 m` that
+  something between reaches over the straight line to the mast. The planet's
+  own curve counts as well as a ridge, so there is no separate horizon. A
+  receiver needs 5 %.
+
+  On River Planet (R = 10 km), over bare ground and by somebody who stands:
+
+  | Away | Mast on flat land | Mast on a hill of 150 m |
+  |---:|---:|---:|
+  | 1 km | 83 % | 87 % |
+  | 2 km | 52 % | 75 % |
+  | 3 km | 26 % | 43 % |
+  | 4 km | 10 % | 17 % |
+  | 5 km | 3 % | 5 % |
+
+  By the horizon formula alone a mast of 12 m would end at some 700 m.
+- **Bearings** are from the beacon to who hears it, with 0 for the planet's north
+  and 90 for east *at the beacon*. Two of them cross where one stands, to less
+  than a metre; read to a whole degree, to some 30 m. On a flat sheet the
+  lines have to start from each beacon's own north: at 45° latitude it turns by
+  17° for 3 km to the east.
+- **On a touchscreen** tied to a beacon its call sign is changed letter by
+  letter, and up to four other beacons are shown with their bearing and signal.
 - **Server authority:** Beacons are ordinary world entities synced to clients;
   bearing and attenuation are computed purely from world positions and terrain,
   with zero hidden seed exposure.
@@ -182,7 +199,7 @@ Once the player has found oil, refined fuel, and reached spaceflight:
 
 | Phase | Deliverable | Verification |
 |---|---|---|
-| **1. VOR beacons (`nav.vor`)** | Add `nav.vor` to `parts.json`, bearing + horizon/terrain attenuation math in `forge/simulation`, unit tests on a `10 km` sphere. | Two beacons at known hilltop positions yield bearings whose intersection recovers the player's position within `< 10 m`. |
+| **1. VOR beacons (`nav.vor`)**, built | Add `nav.vor` to `parts.json`, bearing + horizon/terrain attenuation math in `forge/simulation`, unit tests on a `10 km` sphere. | Two beacons at known hilltop positions yield bearings whose intersection recovers the player's position within `< 10 m`. |
 | **2. `MapSheet` data & `Canvas` renderer** | Add `MapSheet` to `ForgeModel` + `checkpoint.cpp` + `net/wire.hpp`; render grid, pins, protractor rays, and strokes via `Canvas` onto `prop.map_board`. | Place two pins + two bearing rays on a Survey Board, reload save, verify exact intersection and multiplayer sync. |
 | **3. Exploration vs. Production split** | Separate `drill.explore` (cheap, with strata sensor, slim-bore) from `drill.oil` (no strata sensor, full-bore). | Core logs appear only on `drill.explore`; `well.head` snaps only to `drill.oil` holes. |
 | **4. Handheld 3D Compass + Clipboard** | Blender models for compass (animated needle + VOR dial) and folding clipboard; remove default debug HUD overlays in survival/play mode. | Triangulate an oil dome in `ForgeRivers` with zero HUD overlays using only compass, 2 VOR beacons, clipboard, and exploration wells. |
