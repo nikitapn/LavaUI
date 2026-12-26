@@ -16,8 +16,8 @@ What is there already:
 
 ## How large the numbers are
 
-The home planet has a radius of 10 km and 9.81 m/s² on its ground, and a day of 24
-minutes. One of 30 km is being thought about. Both make space near:
+New worlds are on a planet with a radius of 30 km, and older ones on one of 10 km. Both
+have 9.81 m/s² on the ground and a day of 24 minutes, and make space near:
 
 | | 10 km | 30 km |
 |---|---|---|
@@ -49,17 +49,14 @@ two. Proposed: **1500 m/s** for kerosene on a planet of 30 km, or 1000 m/s on on
 A rocket of 1.2 t then burns about 150 kg of kerosene and 370 kg of LOX at 30 km,
 or 130 kg and 330 kg at 10 km.
 
-### A planet of 30 km
+### The planet of 30 km
 
-Tried on 2026-12-26 with a planet eroded for that size (`extent` 32768, `brickDepth`
-14, so cells stay 0.5 m): it opens, has its sea and air, can be walked on, and takes as
-much memory and time as one of 10 km. That was without buildings or rivers.
+Decided on 2026-12-26. Walking, digging, water and building are as at 10 km there, and
+it takes as much memory and time.
 
-- `planet_bake` has 10 km written in it, and needs the radius as an option.
-- Its samples are three times as far apart for the same file: 23 m instead of 7.7 m
-  at level 5. Nine times the file gives the old detail. Fine shapes come from
-  noise near the eye either way.
-- Heights grow, but snow begins at the same metres, so more of it is white.
+- Its height samples are 23 m apart, not 7.7 m. Fine shapes come from noise near
+  the eye either way. [How it is made](forge-planet-assets.md#the-home-planet-of-30-km).
+- Mountains are up to 1515 m high, not 823 m, and snow begins higher with them.
 - Nine times the ground: what is worth finding is farther apart, and roads, ships and
   beacons matter more. A beacon reaches 1.7 times as far before the ground hides it.
 - Worlds that people saved stay at 10 km. They cannot be made larger.
@@ -263,9 +260,9 @@ after step 8.
 
 ## To decide
 
-1. **The planet**: 10 km or 30 km? It comes first, since every number here follows from
-   it. Proposed: 30 km. Then also the exhaust speed: about 40 % fuel, so that weight
-   matters and stages help, or over 55 %, so that nobody gets there without two?
+1. **Exhaust speed**, now that the planet has 30 km: 1500 m/s and about 43 % fuel, so
+   that weight matters and stages help? Or 1000 m/s and 57 %, so that nobody gets there
+   without two?
 2. **How long fuel takes**: hours for each launch as worked out above, or a still and
    an air separator five times faster than they would be?
 3. **Is a wreck lost?** Proposed: parts that broke are gone, and whole ones can be

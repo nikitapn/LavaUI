@@ -283,7 +283,7 @@ All new files live alongside `volume_flow.*` (`layered_flow.*`, `gpu_layered_flo
 
 ```sh
 ninja -C build-forge forge/LavaForgeEngine
-LAVA_FORGE_HYBRID_WATER=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
+LAVA_FORGE_HYBRID_WATER=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeWorld
 ```
 
 `LAVA_FORGE_HYBRID_WATER=1` enables the Water sculpt brush alongside the v2 hybrid solver without modifying `LAVA_FORGE_VOLUME_FLOW=1` (legacy VOF+MAC). Run the unit tests and GPU benchmarks with:

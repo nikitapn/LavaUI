@@ -39,9 +39,9 @@ layer is intentional. A missing referenced file is a load error.
 
 ## Streamed terrain
 
-Open [ForgeTerrain](../Examples/ForgeTerrain/scene.json) for a two-level
-planet with the gallery recipe. Remove `procedural` to see the terrain
-alone. The asset stores its radius in metres. Its highest point must fit
+Open [ForgeWorld](../Examples/ForgeWorld/scene.json) for an eroded planet,
+which has to be [baked](#the-home-planet-of-30-km) first. `procedural` beside
+`planet` adds the caves of a recipe. The asset stores its radius in metres. Its highest point must fit
 inside the volume's half-extent. Multiple nodes referencing the same
 resolved path share the open file and decoded tiles. Each node has its
 own field, mesh cut and edit history.
@@ -61,7 +61,7 @@ retains the previous file until scene reload.
 
 [PlanetAsset::bake](../Sources/CLavaForgeCMS/voxel/cms/planet_asset.cpp)
 accepts a radius and a deterministic elevation function of a unit direction.
-The CLI supplies a 10 km radius and a synthetic ridge and valley crossing
+The CLI supplies a 10 km radius, or that of `--radius`, and a synthetic ridge and valley crossing
 the +X/+Z seam. An offline erosion solver can supply a finished heightfield
 through the same interface. The builder holds a tile and directory data
 in memory and hashes uncompressed samples incrementally.
@@ -417,6 +417,29 @@ Known limits:
   vertices at 15.3 m spacing. Its 200 steps took 311 s at 421% CPU on a
   Ryzen 7 5800H. The planet file is 30.7 MB and the checkpoint 72 MB.
 
+### The home planet of 30 km
+
+[ForgeWorld](../Examples/ForgeWorld/scene.json) is the world one begins in: a planet
+of 30 km with sea, lakes and rivers, and a Moon of 5 km. The planet file, some
+200 MB, is not in git. Bake it first, in about 15 minutes on a Ryzen 7 5800H with an
+RTX 3060:
+
+```sh
+B=build/Sources/CLavaForgeCMS/planet_bake
+$B /tmp/Home4.planet 4 --radius 30000 --erode --seed 1 --steps 200 --checkpoint /tmp/Home.lfer
+$B Examples/ForgeWorld/Home.planet 5 --refine --from /tmp/Home.lfer
+```
+
+- `"extent": 32768, "brickDepth": 14` keeps cells at 0.5 m. Ground, water, building
+  and memory are as at 10 km.
+- **Uplift** is the default 5e-4. The planet of 10 km before it, with the same
+  continents, had 2e-4 for the sake of its rivers. On one three times as large that
+  leaves plains: peaks of 695 m and a mean slope of 0.04. The default gives peaks of
+  1515 m, a slope of 0.08 (0.13 before), and rivers half as steep as those before.
+- **Level 5** has a height every 23 m. Level 6 takes four times as long, and more than
+  25 GB of memory to put its rivers together, which is too much for 38 GB.
+- Worlds that were saved stay at the size they have.
+
 ### Level 2 implementation
 
 [erosion_refine.cpp](../Sources/CLavaForgeCMS/voxel/cms/erosion_refine.cpp)
@@ -492,21 +515,6 @@ Known limits:
   vertices for 8000 steps. It took 334 s on a laptop RTX 3060, about 55 s
   per batch of 16 tiles, and 350 s with channels. The planet file is
   196 MB, 76 MB of it channels. Level 6 has four times the tiles.
-
-### The river planet
-
-`Examples/ForgeRivers` shows an eroded planet with rivers to follow. Its
-186 MB planet file is not in git. Bake it first; both levels take about 15
-minutes on a laptop RTX 3060:
-
-```sh
-build/Sources/CLavaForgeCMS/planet_bake Examples/ForgeTerrain/Eroded.planet 5 \
-    --erode --erode-level 4 --seed 1 --steps 200 --uplift 2e-4 --refine
-```
-
-Uplift is below the default 5e-4 because river slopes grow with it. At level
-4 the default gave rivers that drain over 1 km² a median gradient of 0.14
-and peaks of 1600 m; this gives 0.07 and 820 m.
 
 ### Rivers at rest
 
@@ -682,8 +690,10 @@ block's cell size. It caches flow and noise per position within a brick,
 which keeps the cost within run-to-run noise of building without biomes.
 
 Basins below the datum show as dirt until water is rendered. The climate
-lines are tuned for relief of about ±1.5 km on a 10 km planet and are not
-yet configurable.
+lines are tuned for relief of about ±1.5 km on a 10 km planet. On a larger one
+the same erosion makes higher mountains, by about the root of its size, and the
+lines go up with them (`climateHeight` in biome.cpp): 1.73 times for 30 km, where
+the equator's snow begins at about 1200 m. A smaller planet keeps those of 10 km.
 
 ## Ocean
 

@@ -365,7 +365,7 @@ right from the [physics](../Tests/LavaForgePhysicsTests),
 
 Start collecting fixtures now from [ForgeDemo](../Examples/ForgeDemo),
 [ForgePlanet](../Examples/ForgePlanet), [ForgeWater](../Examples/ForgeWater)
-and [ForgeRivers](../Examples/ForgeRivers). Reuse the
+and [ForgeWorld](../Examples/ForgeWorld). Reuse the
 [core tests](../Tests/LavaForgeCoreTests) for expected transforms, clocks,
 power, signals, parts and file semantics. Check discrete events exactly
 and floating-point quantities with a tolerance that is written down.

@@ -798,49 +798,84 @@ TEST_F(Scene, ModelsAreThere) {
   }
 }
 
-/// A dam on a planet with its lake, a turbine at work, and seven cables to a
-/// lamp far away: what somebody built and saved in the editor.
-TEST_F(Scene, TheRiversExampleRunsWithNobodyThere) {
-  const auto planet = kExamples / "ForgeTerrain/Eroded.planet", scene = kExamples / "ForgeRivers/scene.json";
-  if (!std::filesystem::exists(planet) || !std::filesystem::exists(scene)) GTEST_SKIP() << "no " << planet;
+/// The world one begins in: a planet of 30 km with its sea, and a moon. A basin is
+/// put on its ground, whose water drives a turbine and lights a lamp.
+TEST_F(Scene, TheWorldOneBeginsInHasRoomForADam) {
+  const auto planet = kExamples / "ForgeWorld/Home.planet", scene = kExamples / "ForgeWorld/scene.json";
+  if (!std::filesystem::exists(planet)) GTEST_SKIP() << "no " << planet;
   const auto compute = Compute::open("", error);
   if (!compute) GTEST_SKIP() << "no GPU";
   sim = Simulation::open({scene, kParts}, compute, skipped, error);
   ASSERT_TRUE(sim) << error;
-  for (const auto& s : skipped) std::printf("[scene] left out: %s\n", s.c_str());
-  const EntityId turbine = sim->part({1, 4}), lamp = sim->part({5, 3}), far = sim->part({6, 1});
-  ASSERT_TRUE(turbine && lamp && far);
-  const double had = sim->water().stored;
-  EXPECT_GT(had, 1000);
-  run(10 * kTickRate);
-  const auto report = [&](const Simulation& s) {
-    const WaterReport w = s.water();
-    const MachineState t = *s.machine(turbine), l = *s.machine(lamp), p = *s.machine(far);
-    std::printf("[scene] %.0f m3, %.2f m3/s falling %.2f m make %.0f W; the pylon has %.0f V, the lamp %.3f\n", w.stored, t.flow, t.head,
-                t.watts, p.level, l.level);
-    EXPECT_GT(t.flow, 0.5);
-    EXPECT_GT(p.level, 9000);
-    EXPECT_GT(l.level, 0.95);
-    EXPECT_NEAR(w.error, 0, 1e-6);
-    EXPECT_EQ(w.drawings, 0u);
+  EXPECT_EQ(skipped, std::vector<std::string>{});
+  ASSERT_EQ(sim->worlds(), 2u);
+  EXPECT_NEAR(sim->settings(0).planetRadius, 30000, 1);
+  EXPECT_NEAR(sim->settings(1).gravity, 1.62, 1e-3);
+  EXPECT_TRUE(sim->settings(1).airless);
+  ASSERT_TRUE(sim->sky());
+  EXPECT_EQ(sim->sky()->bodies[size_t(sim->sky()->home)].radius, sim->settings(0).planetRadius);
+
+  // One can stand on the Moon, after a long fall.
+  const EntityId visitor = sim->join({0, 0, 5150}, {1, 0, 0}, 1);
+  run(25 * kTickRate);
+  const PlayerState moon = *sim->player(visitor);
+  EXPECT_TRUE(moon.onGround);
+  EXPECT_NEAR(length(moon.at), 5000, 140);
+  sim->remove(visitor);
+
+  // Low ground by no river, where somebody comes down first.
+  const DVec3 up = normalized(DVec3{0.870256, -0.417723, -0.261077});
+  const EntityId who = sim->join(up * 30200.0);
+  run(8 * kTickRate);
+  const PlayerState at = *sim->player(who);
+  ASSERT_TRUE(at.onGround);
+  std::printf("[scene] the ground is %.1f m over the sea\n", length(at.at) - 30000);
+  sim->remove(who);
+
+  // Its floor is three metres up, so that it does not matter how steep that is.
+  const Vec3 y = Vec3(up), x = normalized(cross(y, Vec3{0, 0, 1})), z = cross(x, y);
+  const Quat turn = fromAxes(x, y, z);
+  const auto there = [&](DVec3 p) { return Pose{at.at + up * 3.0 + DVec3(turn.turn(Vec3(p))), turn}; };
+  const auto wall = [&](DVec3 lo, DVec3 hi) { EXPECT_TRUE(sim->addSolidBox((hi - lo) * 0.5, there((lo + hi) * 0.5))); };
+  wall({-7, -6, -7}, {7, 0, 7});
+  wall({-7, 0, -7}, {-6, 5, 7}), wall({6, 0, -7}, {7, 5, 7}), wall({-6, 0, -7}, {6, 5, -6});
+  wall({-6, 0, 6}, {-1.5, 5, 7}), wall({1.5, 0, 6}, {6, 5, 7}), wall({-1.5, 2, 6}, {1.5, 5, 7});
+  const auto turbine = sim->build({.construct = 0, .pose = there({-1.5, 0, 6}), .kind = "power.turbine", .cell = {0, -4, 0}});
+  const auto lamp = sim->build({.construct = 0, .pose = there({20, 6, 0}), .kind = "power.lamp", .cell = {0, 0, 0}});
+  ASSERT_EQ(turbine.outcome, Outcome::Done);
+  ASSERT_EQ(lamp.outcome, Outcome::Done);
+  ASSERT_EQ(sim->tie({sim->part(turbine.part), sim->part(lamp.part)}), Outcome::Done);
+  const auto fill = [&](Simulation& s) {
+    for (int i = 0; i < 80; ++i) {
+      s.pour(there({0, 1.2, 0}).at, 1.4);
+      for (int k = 0; k < 6; ++k) s.step();
+    }
   };
-  std::printf("[scene] %.0f m3 at first\n", had);
+  const auto report = [&](const Simulation& s) {
+    const MachineState t = *s.machine(s.part(turbine.part)), l = *s.machine(s.part(lamp.part));
+    std::printf("[scene] %.0f m3, %.2f m3/s falling %.2f m make %.0f W; the lamp %.3f\n", s.water().stored, t.flow, t.head, t.watts, l.level);
+    EXPECT_GT(t.flow, 0.5);
+    EXPECT_GT(l.level, 0.9);
+    EXPECT_NEAR(s.water().error, 0, 1e-6);
+  };
+  fill(*sim);
   report(*sim);
 
   // Saved as a world of its own, which needs the scene no more.
-  sim->save(folder / "world");
   const double saved = sim->water().stored;
+  sim->save(folder / "world");
   std::string answer = "none";
   for (int i = 0; i < 400 && answer == "none"; ++i)
     if (const Changes& c = sim->step(); !c.saves.empty()) answer = c.saves[0];
   ASSERT_EQ(answer, "");
   const auto again = Simulation::load(folder / "world", compute, error);
   ASSERT_TRUE(again) << error;
-  EXPECT_EQ(again->part({5, 3}), lamp);
-  // The turbine speeds up again, and what the river holds is counted once it flows.
-  for (int i = 0; i < 10 * kTickRate; ++i) again->step();
-  std::printf("[scene] saved with %.0f m3, and %.0f a while after\n", saved, again->water().stored);
-  EXPECT_NEAR(again->water().stored, saved, saved * 0.01);
+  for (int i = 0; i < 6; ++i) again->step();
+  std::printf("[scene] saved with %.0f m3, and %.0f after\n", saved, again->water().stored);
+  EXPECT_GT(saved, 50);
+  EXPECT_NEAR(again->water().stored, saved, saved * 0.15);
+  EXPECT_EQ(again->worlds(), 2u);
+  fill(*again);
   report(*again);
 }
 

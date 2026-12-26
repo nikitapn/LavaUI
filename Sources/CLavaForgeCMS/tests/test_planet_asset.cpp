@@ -12,7 +12,7 @@
 using namespace cms;
 
 namespace {
-constexpr char example[] = FORGE_RECIPE_DIR "/../ForgeTerrain/Synthetic.planet";
+constexpr char example[] = FORGE_RECIPE_DIR "/Synthetic.planet";
 struct Temp {
   char path[64] = "/tmp/lava-planet-test-XXXXXX";
   Temp() { int fd = mkstemp(path); if (fd >= 0) close(fd); }

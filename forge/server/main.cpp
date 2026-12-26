@@ -1,6 +1,6 @@
 // A world that others play in. It draws nothing and nobody sits at it.
 //
-//   LavaForgeServer --scene Examples/ForgeRivers/scene.json --invitation rivers.invite
+//   LavaForgeServer --scene Examples/ForgeWorld/scene.json --invitation world.invite
 //
 // Whoever has the invitation can come in (LavaForgeEngine's `connect`).
 #include <chrono>

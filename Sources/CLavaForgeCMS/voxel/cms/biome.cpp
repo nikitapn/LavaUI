@@ -22,6 +22,8 @@ constexpr float kHollowSnow = 0.7f; // steps lower that snow lies in hollows
 
 } // namespace
 
+float climateHeight(double height, double radius) { return float(height / std::sqrt(std::max(1.0, radius / 10000))); }
+
 SurfaceLayers planetLayers(const BiomeSample& s) {
   // Water: log10 of drainage area, then what it did to the ground.
   const float logArea = std::log10(std::max(s.area, 0.0f) + 1.0f);

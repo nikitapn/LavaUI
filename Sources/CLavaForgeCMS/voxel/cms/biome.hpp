@@ -13,7 +13,7 @@
 namespace cms {
 
 struct BiomeSample {
-  float height = 0;   // above the planet's datum radius
+  float height = 0;   // above the planet's datum radius, see climateHeight
   float latitude = 0; // |sin latitude|: 0 at the equator, 1 at the poles
   float up = 1;       // ground normal . radial: 1 flat, 0 vertical
   float area = 0;     // upstream drainage area, square units
@@ -26,6 +26,11 @@ struct BiomeSample {
 struct SurfaceLayers {
   float rock = 1, dirt = 0, grass = 0, snow = 0, ice = 0;
 };
+
+// The height the climate goes by. The same erosion makes a larger planet's
+// mountains higher, by about the root of its size, and the snowline goes up with
+// them. One no larger than the shipped 10 km is as it is.
+float climateHeight(double height, double radius);
 
 SurfaceLayers planetLayers(const BiomeSample& s);
 // Without air there is only dust, and rock where it is too steep for dust.

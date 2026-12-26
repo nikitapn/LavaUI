@@ -1,0 +1,206 @@
+{
+  "camera": {
+    "distance": 102000,
+    "pitch": 0.4553892,
+    "rotation": [
+      -0.3107833,
+      0.369708,
+      -0.13275315,
+      0.86550933
+    ],
+    "target": [
+      0,
+      0,
+      0
+    ],
+    "world": 1,
+    "yaw": 0.93478256
+  },
+  "nodes": [
+    {
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id": 1,
+      "name": "Home",
+      "parent": -1,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness": 0.88,
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "voxel": {
+        "brickDepth": 14,
+        "extent": 32768,
+        "planet": "Home.planet",
+        "seaLevel": 0,
+        "seed": 9
+      }
+    },
+    {
+      "color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id": 2,
+      "name": "Moon",
+      "parent": -1,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness": 0.88,
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "voxel": {
+        "brickDepth": 12,
+        "extent": 8192,
+        "gravity": 1.62,
+        "seed": 10
+      }
+    }
+  ],
+  "sky": {
+    "bodies": [
+      {
+        "color": [
+          1,
+          0.96,
+          0.9
+        ],
+        "mu": 567000000000000,
+        "name": "Sun",
+        "radius": 261000
+      },
+      {
+        "color": [
+          0.16,
+          0.2,
+          0.24
+        ],
+        "mu": 8829000377.65503,
+        "name": "Home",
+        "orbit": {
+          "ascendingNode": 0,
+          "eccentricity": 0.02,
+          "inclination": 0,
+          "periapsis": 0,
+          "phase": 0,
+          "semiMajor": 30000000
+        },
+        "parent": 0,
+        "radius": 30000
+      },
+      {
+        "color": [
+          0.42,
+          0.41,
+          0.39
+        ],
+        "mu": 40500000.11920929,
+        "name": "Moon",
+        "node": 2,
+        "orbit": {
+          "ascendingNode": 1.2217304763960306,
+          "eccentricity": 0.05,
+          "inclination": 0.15707963267948966,
+          "periapsis": 0,
+          "phase": 2.6179938779914944,
+          "semiMajor": 240000
+        },
+        "parent": 1,
+        "radius": 5000
+      },
+      {
+        "color": [
+          0.42,
+          0.2,
+          0.13
+        ],
+        "mu": 18252000,
+        "name": "Ember",
+        "orbit": {
+          "ascendingNode": 0.17453292519943295,
+          "eccentricity": 0.12,
+          "inclination": -0.3665191429188092,
+          "periapsis": 0,
+          "phase": 4.537856055185257,
+          "semiMajor": 495000
+        },
+        "parent": 1,
+        "radius": 3900
+      },
+      {
+        "color": [
+          0.55,
+          0.36,
+          0.2
+        ],
+        "mu": 12348000000,
+        "name": "Dune",
+        "orbit": {
+          "ascendingNode": 0,
+          "eccentricity": 0.06,
+          "inclination": 0.03490658503988659,
+          "periapsis": 0,
+          "phase": 0.6108652381980153,
+          "semiMajor": 43500000
+        },
+        "parent": 0,
+        "radius": 42000
+      },
+      {
+        "color": [
+          0.5,
+          0.43,
+          0.33
+        ],
+        "mu": 4608000000000,
+        "name": "Colossus",
+        "orbit": {
+          "ascendingNode": 0,
+          "eccentricity": 0.03,
+          "inclination": 0.022689280275926284,
+          "periapsis": 0,
+          "phase": 1.7453292519943295,
+          "semiMajor": 87000000
+        },
+        "parent": 0,
+        "radius": 480000
+      }
+    ],
+    "dayLength": 1440,
+    "home": 1,
+    "speed": 1,
+    "tilt": 0.3141592653589793,
+    "time": 900
+  },
+  "version": 1
+}

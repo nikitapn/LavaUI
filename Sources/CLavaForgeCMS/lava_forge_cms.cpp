@@ -112,7 +112,7 @@ static cms::SurfaceLayers autoMaterialWeights(const vec3 &p, const vec3 &n, cons
       site = planetSite(p, radial, flow, tolerance);
     }
     cms::BiomeSample s;
-    s.height = d - r;
+    s.height = cms::climateHeight(d - r, r);
     s.latitude = std::abs(float(radial.y));
     s.up = float(hlslpp::dot(n, radial));
     s.area = site.area;

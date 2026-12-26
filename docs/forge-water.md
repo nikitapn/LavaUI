@@ -109,7 +109,7 @@ experimental solver enabled.
 
 ```sh
 ninja -C build-forge forge/LavaForgeEngine
-LAVA_FORGE_SURFACE_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
+LAVA_FORGE_SURFACE_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeWorld
 ```
 
 Enable Ocean on the planet, unpause, and cut through a lake rim into a
@@ -264,7 +264,7 @@ Poured water counts as a source in the balance.
 
 ```sh
 ninja -C build-forge forge/LavaForgeEngine
-LAVA_FORGE_VOLUME_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
+LAVA_FORGE_VOLUME_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeWorld
 ```
 
 - [`lf_cms_flood_*`](../Sources/CLavaForgeCMS/include/lava_forge_cms.h)
@@ -371,7 +371,7 @@ under `CmsVolumeExchange*`.
 on the 1 km test planet's crater lake, 140 m deep under radial gravity.
 The cave fills, the lake loses that much, and a fresh W1 solve keeps
 `volumetric` and an error under 1e-6 m³. In the editor, a 66 m deep lake
-on ForgeTerrain filled a cave 6 m in radius through a 1.5 m shaft with
+on the old planet of 10 km filled a cave 6 m in radius through a 1.5 m shaft with
 968 m³. It came to rest within seconds, its error at 1e-11 m³.
 
 ### Surface flow

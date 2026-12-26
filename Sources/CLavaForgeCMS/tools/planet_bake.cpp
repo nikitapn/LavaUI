@@ -25,13 +25,14 @@ template <class T> bool parse(std::string_view s, T& out) {
 
 int usage() {
   std::fprintf(stderr,
-               "usage: planet_bake output.planet [max-level 0..8] [--erode] [--seed N] [--steps N]\n"
+               "usage: planet_bake output.planet [max-level 0..8] [--radius m] [--erode] [--seed N] [--steps N]\n"
                "                   [--dt years] [--uplift m/yr] [--k erodibility] [--channel-area m2]\n"
                "                   [--diffusion m2/yr] [--critical-slope gradient] [--checkpoint path]\n"
                "                   [--refine] [--from checkpoint] [--erode-level N] [--refine-steps N]\n"
                "                   [--rain m/s] [--detail m] [--core N] [--halo N] [--tiles a,b,..]\n"
                "                   [--cpu] [--gpu name]\n"
                "\n"
+               "--radius is 10000 if not given, and that of the checkpoint with --from.\n"
                "--refine runs level 2 at max-level, on level 1 from --from or from --erode at\n"
                "--erode-level (default 4). Without --refine, --erode runs level 1 at max-level\n"
                "and --from bakes a checkpoint made at max-level as it is.\n");
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
   if (argc < 2) return usage();
   const char* output = argv[1];
   unsigned level = 4, erodeLevel = 4;
+  double radius = 10000;
   bool erode = false, refine = false, cpu = false;
   std::string checkpoint, from, gpuName;
   cms::erosion::Params params;
@@ -53,6 +55,7 @@ int main(int argc, char** argv) {
     const auto value = [&]() -> std::string_view { return i + 1 < argc ? argv[++i] : ""; };
     bool ok = true;
     if (arg == "--erode") erode = true;
+    else if (arg == "--radius") ok = parse(value(), radius) && radius >= 1000 && radius <= 100000;
     else if (arg == "--seed") ok = parse(value(), params.seed);
     else if (arg == "--steps") ok = parse(value(), params.steps);
     else if (arg == "--dt") ok = parse(value(), params.dt);
@@ -97,7 +100,6 @@ int main(int argc, char** argv) {
     return 2;
   }
   try {
-    constexpr double radius = 10000;
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     const auto seconds = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };

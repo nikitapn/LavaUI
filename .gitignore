@@ -52,5 +52,5 @@ build-forge
 # Local test assets and other things
 /scratch
 
-# 186 MB, over GitHub's limit; docs/forge-planet-assets.md has the bake command
-/Examples/ForgeTerrain/Eroded.planet
+# Hundreds of MB, over GitHub's limit; docs/forge-planet-assets.md has the bake command
+/Examples/ForgeWorld/Home.planet

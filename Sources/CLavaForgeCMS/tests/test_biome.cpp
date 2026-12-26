@@ -110,6 +110,17 @@ TEST(CmsBiome, HollowsHoldSnowLowerThanOpenSlopes) {
   EXPECT_GT(planetLayers(s).snow, 0.5f);
 }
 
+TEST(CmsBiome, ALargerPlanetHasItsSnowHigher) {
+  EXPECT_FLOAT_EQ(climateHeight(500, 10000), 500);
+  EXPECT_FLOAT_EQ(climateHeight(500, 1500), 500) << "a small one is as it was";
+  EXPECT_NEAR(climateHeight(1212, 30000), 700, 1);
+  BiomeSample s = ground();
+  s.height = climateHeight(1000, 10000);
+  EXPECT_GT(planetLayers(s).snow, 0.9f);
+  s.height = climateHeight(1000, 30000);
+  EXPECT_EQ(planetLayers(s).snow, 0.0f);
+}
+
 TEST(CmsBiome, PackingKeepsEveryLayer) {
   SurfaceLayers l;
   l.dirt = 0.25f;

@@ -483,7 +483,7 @@ TEST(CmsGpuBrickMesh, PlanetSurfaceMatchesCpu) {
 TEST(CmsGpuBrickMesh, StreamedTerrainWithCavesMatchesCpuAcrossFaceSeam) {
   REQUIRE_GPU();
   gValidationErrors = 0;
-  PlanetAsset planet(FORGE_RECIPE_DIR "/../ForgeTerrain/Synthetic.planet");
+  PlanetAsset planet(FORGE_RECIPE_DIR "/Synthetic.planet");
   auto caves = ProceduralRecipe::load(FORGE_RECIPE_DIR "/Caves.procedural");
   for (bool dc : {false, true}) {
     BrickField f;

@@ -27,7 +27,7 @@ the app:
 
 ```bash
 LAVA_FORGE_AGENT_PORT=9897 build/forge/LavaForgeEngine --headless \
-  --scene Examples/ForgeRivers/scene.json
+  --scene Examples/ForgeWorld/scene.json
 LAVA_FORGE_ENGINE=$PWD/build/forge/LavaForgeEngine .build/release/LavaForge <project>
 build/forge/forge_player_tests    # `--play`, a scene in another program's window
 ```
@@ -38,8 +38,8 @@ engine's agent joins with it (`connect`, then `steer` and `act` as at home):
 
 ```bash
 ninja -C build forge/LavaForgeServer forge/forge_net_tests forge/forge_quic_tests
-build/forge/LavaForgeServer --scene Examples/ForgeRivers/scene.json \
-  --port 4950 --invitation /tmp/rivers.invite      # --host for other machines
+build/forge/LavaForgeServer --scene Examples/ForgeWorld/scene.json \
+  --port 4950 --invitation /tmp/world.invite      # --host for other machines
 build/forge/forge_net_tests                        # latency, loss, reordering
 build/forge/forge_quic_tests build/forge/LavaForgeServer
 ```
@@ -287,9 +287,10 @@ LAVA_CLIENT=1 ./run-forge-cpp.sh Examples/ForgeDemo
   [forge-adaptive-voxels.md](../forge-adaptive-voxels.md). For changes to
   the on-disk formats, follow the [planet asset design](../forge-planet-assets.md)
   and its plan to retire the legacy readers.
-- [ForgeTerrain](../../Examples/ForgeTerrain/scene.json) combines a
-  [streamed planet](../forge-planet-assets.md#streamed-terrain) and a
-  cave recipe. Build the synthetic baker with
+- [ForgeWorld](../../Examples/ForgeWorld/scene.json) is the world one begins in: a
+  [streamed planet](../forge-planet-assets.md#streamed-terrain) of 30 km with sea and
+  rivers, and the Moon. Its planet file has to be
+  [baked](../forge-planet-assets.md#the-home-planet-of-30-km) first. Build the synthetic baker with
   `ninja -C build Sources/CLavaForgeCMS/planet_bake`. Its `--erode` flag
   runs [level 1 erosion](../forge-planet-assets.md#level-1-implementation)
   first. A level-4 bake takes minutes, so try level 2 or 3 while iterating.
