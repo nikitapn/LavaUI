@@ -290,6 +290,9 @@ struct MachineState {
   /// and a well pours out oil when it is on. A preventer is shut when it is off.
   /// A separator says by its level how full of water it is, burns gas while it is on, and what a generator has left, l, is
   /// its head.
+  /// A battery says how full it is by its level and, in kWh, its head. It gives
+  /// its watts and takes its flow, kW, and lasts so many minutes, its pressure.
+  /// The level of a solar panel is how much of the sun it has.
   float pressure = 0;
   friend constexpr bool operator==(const MachineState&, const MachineState&) = default;
 };

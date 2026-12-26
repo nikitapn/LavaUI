@@ -53,6 +53,9 @@ struct ModelPiece {
     Mud,     ///< stands as high as there is of it, and rock falls off the belt
     Weight,  ///< of a thumper: falls when that counts one more, and is pulled up
     Sling,   ///< what it hangs on
+    Charge,  ///< of a battery: a bar as long as it is full
+    Yoke,    ///< of a solar panel: turns to where the sun is
+    Sunward, ///< and what leans over to it as well
     Fan,     ///< turns round its X while there is a frequency
   };
   Mesh mesh;

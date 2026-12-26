@@ -43,6 +43,19 @@ Electricity is not a flat MW pool. Every wire has resistance, every generator ha
   2. **Use a VFD (Variable Frequency Drive):** Ramps speed smoothly over several seconds, eliminating the 5× inrush spike (at the cost of a small ~4% conversion loss).
   3. **Add spinning reserve:** Keep a second turbine online to add rotational inertia.
 
+### Batteries & Solar Panels
+
+- **Solar panel (`power.solar`, 2 kW / 400 V):** turns with the sun by itself. A low sun gives less, and night, a hill or a wall in the way gives nothing. When its line wants more than it has, it stays off instead of flickering, and comes back without anybody going there.
+- **Battery (`power.battery`, 1 kWh / 400 V, 10 kW in and out):** has two sides that are not one line.
+  - **Blue** charges it, only with what the grid there has to spare, so it never trips a turbine.
+  - **Amber** feeds what goes on when the blue side is dark: a beacon, a PLC, the lights of your control room.
+  - A tenth is lost on the way through. The bar on its front, or a touchscreen tied to it, shows how full it is.
+- **The rest of the grid still goes dark** when its only turbine stops. Tie the amber side to it as well if you want the battery to step in there.
+- An empty battery starts again once it could feed what is behind it for half a minute. One that is asked for more than 10 kW trips, and has to be switched on again.
+- **In a program:** `TANK_LEVEL(id)` is how full a battery is, and `SET_TURBINE(id, on)` switches a battery's output or a panel.
+
+A beacon of 25 W needs one of each and no cable. A lamp of 1 kW takes about a fifth of a battery in a night.
+
 ### Black Start Procedure
 If your grid trips and goes dead, motorized gates, pumps, and PLCs lose power:
 1. Shed heavy loads (turn off pumps and rigs).

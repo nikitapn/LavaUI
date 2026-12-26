@@ -353,8 +353,8 @@ std::optional<AgentThing> describe(const Shown& world, EntityId id) {
   } else if (const auto* g = std::get_if<GateSpec>(&*thing)) {
     is("gate", g->pose.at);
   } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
-    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well", "separator", "generator", "injector", "mudtank", "waterwell", "thumper", "board"};
-    static_assert(std::size(kNames) == size_t(PlumbingSpec::Is::Board) + 1, "each has a name");
+    static constexpr const char* kNames[] = {"pump", "valve", "tank", "float", "drill", "rig", "wellhead", "preventer", "well", "separator", "generator", "injector", "mudtank", "waterwell", "thumper", "board", "battery", "solar"};
+    static_assert(std::size(kNames) == size_t(PlumbingSpec::Is::Panel) + 1, "each has a name");
     is(kNames[size_t(p->is)], p->at);
   } else if (const auto* p = std::get_if<PiecesSpec>(&*thing)) {
     is("pieces", p->pieces.empty() ? p->grid.pose.at : p->grid.out(p->grid.middle(p->pieces[0].cell)));

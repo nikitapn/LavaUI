@@ -233,7 +233,7 @@ EntityId Simulation::World::transformer(Land& in, const TransformerSpec& spec, E
 
 EntityId Simulation::World::cable(EntityId a, EntityId b, float metres, int aSide, int bSide,
                                     const std::pair<DVec3, DVec3>* ends, EntityId as) {
-  const auto has = [this](EntityId m, int side) { return find<Machine>(m) && side >= 0 && side <= (find<Transformer>(m) ? 1 : 0); };
+  const auto has = [this](EntityId m, int side) { return find<Machine>(m) && side >= 0 && side <= (find<Transformer>(m) || find<Battery>(m) ? 1 : 0); };
   if (a == b || !has(a, aSide) || !has(b, bSide) || !(metres > 0)) return {};
   Land& in = on(directory.find(a));
   if (in.id != registry.get<On>(directory.find(b)).on) return {};
@@ -304,6 +304,7 @@ const Changes& Simulation::World::step(std::span<const Request> requests) {
   listenOn();
   if (!registry.storage<Mast>().empty()) listenRound();
   receivers();
+  if (tick % kPowerEvery == 0 && !registry.storage<Panel>().empty()) lookAtSun();
   if (tick % kPowerEvery == 0 && !machines.empty()) electrify(kPowerEvery * double(kTickSeconds)), drill(kPowerEvery * double(kTickSeconds)), openLines(kPowerEvery * double(kTickSeconds)), runWells(kPowerEvery * double(kTickSeconds)), fillTanks(kPowerEvery * double(kTickSeconds)), pumpWells(kPowerEvery * double(kTickSeconds)), thump(kPowerEvery * double(kTickSeconds)), burn(kPowerEvery * double(kTickSeconds)), scan();
   if (tick % kWaterEvery == 0) {
     for (auto& in : lands) in->eyes.clear();

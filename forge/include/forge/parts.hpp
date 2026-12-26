@@ -125,6 +125,18 @@ struct PartDef {
     float volts = 0, maxWatts = 0;
   };
   std::optional<Engine> engine;
+  /// Charged from its side 0 with what is left over there, and gives to its
+  /// side 1: the two are not one line. The most it takes or gives, W, and what
+  /// it holds, J.
+  struct Battery {
+    float volts = 0, watts = 0, joules = 0;
+  };
+  std::optional<Battery> battery;
+  /// Of a panel: the most it makes, W, and how high over the ground it turns, m.
+  struct Solar {
+    float volts = 0, maxWatts = 0, height = 0;
+  };
+  std::optional<Solar> solar;
   bool pole = false;
   /// Runs programs.
   bool controller = false, screen = false;

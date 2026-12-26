@@ -988,6 +988,24 @@ float View::thump(const PartRef& part, const Pose& pose, const MachineState& s, 
   return ThumperLook::kRest * kCell - 0.6f * kCell + down;
 }
 
+void View::follow(Rotor& r, const Pose& pose, WorldId on, bool runs, double now) const {
+  constexpr float kPi = std::numbers::pi_v<float>, kFast = 0.35f;
+  // It went on while nobody looked.
+  const bool first = std::abs(now - r.at) > 1;
+  const float passed = float(std::clamp(now - std::exchange(r.at, now), 0.0, 0.25));
+  DVec3 sun(sun_);
+  const auto body = world_->settings(on).body;
+  if (const auto& sky = world_->sky(); sky && body) sun = sky->state(world_->skyTime(), pose.at, *body).sun.direction;
+  const Vec3 way = pose.turn.inverse().turn(Vec3(sun));
+  const bool up = runs && dot(Vec3(sun), this->up(pose.at, on)) > 0;
+  // Right under it any way will do, and it stays as it is.
+  const float round = up && way.x * way.x + way.z * way.z > 1e-4f ? std::atan2(way.x, way.z) : r.angle;
+  const float leans = up ? std::min(std::acos(std::clamp(way.y, -1.0f, 1.0f)), 1.4f) : 0;
+  const float turn = std::remainder(round - r.angle, 2 * kPi), most = first ? 10 : kFast * passed;
+  r.angle = std::remainder(r.angle + std::clamp(turn, -most, most), 2 * kPi);
+  r.leans += std::clamp(leans - r.leans, -most, most);
+}
+
 /// What of the parts moves or shines, by how their machines are.
 void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touch, std::vector<LFInstance>& into) {
   constexpr double kFar = 1500, kSmall = 250, kRead = 40;
@@ -1062,6 +1080,18 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
             std::ranges::copy(Mat4{wide, 0, 0, 0, 0, wide * 0.8f, 0, 0, 0, 0, wide, 0, p.x, p.y, p.z, 1}, lump.model);
             lump.mesh = ball_, lump.roughness = 0.35f, lump.color[0] = 0.24f, lump.color[1] = 0.19f, lump.color[2] = 0.14f, lump.color[3] = 1;
           }
+        } else if (d.moves == Moves::Yoke || d.moves == Moves::Sunward) {
+          Rotor& r = rotors_[{w.part.construct, w.part.part}];
+          // The yoke is the first of them, and turns it for both.
+          if (d.moves == Moves::Yoke) follow(r, pose, on, s.on, now);
+          const Quat turn = d.moves == Moves::Yoke ? Camera::about({0, 1, 0}, r.angle) : Camera::about({0, 1, 0}, r.angle) * Camera::about({1, 0, 0}, r.leans);
+          std::ranges::copy(placed({pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * turn}, {1, 1, 1}, eye), i.model);
+        } else if (d.moves == Moves::Charge) {
+          std::ranges::copy(placed({pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn}, {1, std::max(s.level, 0.02f), 1}, eye), i.model);
+          if (!machine) continue;
+          const Vec3 color = s.level > 0.5f ? Vec3{0.1f, 0.85f, 0.3f} : s.level > 0.15f ? Vec3{0.95f, 0.6f, 0.08f} : Vec3{0.95f, 0.1f, 0.05f};
+          // It breathes while it is charged.
+          shine(color, s.flow > 0 ? 1.0f + 0.5f * float(std::sin(now * 3)) : 0.8f);
         } else if (d.moves == Moves::Fan) {
           Rotor& r = rotors_[{w.part.construct, w.part.part}];
           const float passed = float(std::clamp(now - std::exchange(r.at, now), 0.0, 0.25));

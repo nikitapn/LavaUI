@@ -305,7 +305,11 @@ class View {
     /// Of a thumper: when its weight fell last, and where its ears lie.
     double fell = -1e9;
     std::vector<DVec3> ears;
+    /// Of a solar panel: how far over it leans.
+    float leans = 0;
   };
+  /// Turns one to the sun, or flat at night.
+  void follow(Rotor& r, const Pose& pose, WorldId on, bool runs, double now) const;
   /// Where the hook of a drill is, m under the wheel.
   float hoist(const PartRef& part, const MachineState& s, double now, float grow, float speed);
   struct WellLook {

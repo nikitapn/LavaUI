@@ -230,6 +230,22 @@ struct Generator {
   float volts = 0, maxWatts = 0;
   double ran = 0, gate = 0, hertz = 0, fault = 0;
 };
+/// What it gives follows the same rules as a generator, on its side 1.
+struct Battery {
+  PartDef::Battery spec;
+  double held = 0;   ///< J
+  double takes = 0;  ///< W, and it takes its time to want more
+  /// Not until it could go on for a while: else it would flicker.
+  bool empty = true;
+  double gate = 0, hertz = 0, fault = 0;
+};
+/// Its inverter tries again by itself, `waits` seconds after it was thrown off.
+struct Panel {
+  PartDef::Solar spec;
+  double sun = -1;  ///< 0 to 1, and less before anybody looked
+  double waits = 0;
+  double gate = 0, hertz = 0, fault = 0;
+};
 enum class Fluid : uint8_t { Any, Water, Raw, Oil, Mixed };
 /// A part with pipes, as it stands or is to.
 struct Laid {
@@ -380,6 +396,8 @@ struct Was {
   double drilled = 0;
   /// In a tank or a generator, m3.
   std::optional<double> oil{};
+  /// In a battery, J.
+  std::optional<double> charge{};
   /// From a file, not built just now.
   bool saved = false;
   /// Of a radio mast.
@@ -604,6 +622,8 @@ struct Simulation::World {
   void plumb(const Construct& in, const Land& land, Pipes& out) const;
   std::vector<LFCmsSolid> solids(const Land& in) const;
   void electrify(double seconds);
+  void lookAtSun();
+  double sunlight(const Land& in, DVec3 at) const;
   void drill(double seconds);
   void bite(Land& in, DVec3 top, const Quat& turn, double from, double to);
   void logCore(Land& in, DVec3 at, Drill& drill);

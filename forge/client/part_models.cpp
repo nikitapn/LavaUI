@@ -460,6 +460,62 @@ const std::map<std::string, std::function<void(Builder&, const PartDef&)>, std::
            b.tube({-0.1f, c * 0.4f, s * 0.4f}, {0.1f, c * 2.2f, s * 2.2f}, 0.2f, 0.42f, 8);
          }
        }},
+      // A cabinet with two doors.
+      {"power.battery",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.35f, 0.75f, -0.3f}, {3.35f, 4.3f, 1.3f});
+         b.box({-0.22f, 1.0f, 1.3f}, {1.12f, 4.1f, 1.37f}), b.box({1.88f, 1.0f, 1.3f}, {3.22f, 4.1f, 1.37f});
+       }},
+      {"power.battery.dark",
+       [](Builder& b, const PartDef&) {
+         b.box({-0.45f, 0, -0.4f}, {3.45f, 0.75f, 1.4f}), b.box({-0.42f, 4.3f, -0.37f}, {3.42f, 4.45f, 1.42f});
+         b.box({1.22f, 0.95f, 1.28f}, {1.78f, 4.15f, 1.36f});
+         for (int i = 0; i < 5; ++i)
+           for (const float x : {0.08f, 2.18f}) b.box({x, 1.25f + 0.2f * float(i), 1.37f}, {x + 0.74f, 1.33f + 0.2f * float(i), 1.39f});
+         for (const float x : {0.92f, 2.0f}) b.box({x, 2.6f, 1.37f}, {x + 0.08f, 3.2f, 1.46f});
+       }},
+      // Where its cables end: blue goes in, amber comes out.
+      {"power.battery.end",
+       [](Builder& b, const PartDef&) {
+         b.tube({0, 0, 0}, {0, 0.14f, 0}, 0.36f, {}, 18), b.tube({0, 0.14f, 0}, {0, 0.55f, 0}, 0.2f, {}, 14);
+         b.tube({0, 0.28f, 0}, {0, 0.36f, 0}, 0.3f, {}, 16), b.tube({0, 0.55f, 0}, {0, 0.72f, 0}, 0.13f, {}, 12);
+       }},
+      {"power.battery.bar", [](Builder& b, const PartDef&) { b.box({-0.18f, 0, 0}, {0.18f, 3, 0.05f}); }},
+      // A foot, and a post for what turns on it.
+      {"power.solar",
+       [](Builder& b, const PartDef&) {
+         b.box({5.6f, 0, 5.6f}, {12.4f, 2.1f, 12.4f});
+         b.tube({9, 2.1f, 9}, {9, 2.5f, 9}, 1.3f, {}, 24), b.tube({9, 2.5f, 9}, {9, 8.4f, 9}, 0.72f, 0.55f, 24);
+         for (const Vec3 at : {Vec3{8.0f, 0, 8.0f}, Vec3{10.0f, 0, 8.0f}, Vec3{8.0f, 0, 10.0f}, Vec3{10.0f, 0, 10.0f}}) b.tube({at.x, 2.1f, at.z}, {at.x, 2.35f, at.z}, 0.16f, {}, 6);
+         b.box({10.6f, 2.1f, 10.6f}, {11.8f, 5.0f, 11.8f}), b.tube({11.2f, 5, 11.2f}, {11.2f, 5.35f, 11.2f}, 0.18f, {}, 12);
+       }},
+      // Both round the top of the post.
+      {"power.solar.yoke",
+       [](Builder& b, const PartDef&) {
+         b.tube({0, -1.9f, 0}, {0, -0.9f, 0}, 0.95f, {}, 24), b.box({-1.6f, -1.1f, -0.45f}, {1.6f, -0.75f, 0.45f});
+         for (const float x : {-1.6f, 1.25f}) b.box({x, -1.1f, -0.45f}, {x + 0.35f, 0.4f, 0.45f});
+       }},
+      {"power.solar.frame",
+       [](Builder& b, const PartDef&) {
+         b.tube({-7.4f, 0, 0}, {7.4f, 0, 0}, 0.3f, {}, 16);
+         for (const float x : {-6.6f, -2.6f, 2.6f, 6.6f}) b.box({x - 0.14f, 0.1f, -4.7f}, {x + 0.14f, 0.5f, 4.7f});
+         for (const float z : {-5.0f, -0.09f, 4.82f}) b.box({-8, 0.5f, z}, {8, 0.85f, z + 0.18f});
+         for (int i = 0; i < 5; ++i) {
+           const float x = -8 + 3.955f * float(i);
+           b.box({x, 0.5f, -5}, {x + 0.18f, 0.85f, 5});
+         }
+         b.box({-8, 0.5f, -5}, {8, 0.6f, 5});
+       }},
+      {"power.solar.cells",
+       [](Builder& b, const PartDef&) {
+         for (int i = 0; i < 4; ++i)
+           for (int k = 0; k < 2; ++k)
+             for (int m = 0; m < 4; ++m)
+               for (int n = 0; n < 5; ++n) {
+                 const float x = -7.76f + 3.955f * float(i) + 0.93f * float(m), z = -4.76f + 4.91f * float(k) + 0.93f * float(n);
+                 b.box({x, 0.6f, z}, {x + 0.87f, 0.78f, z + 0.87f});
+               }
+       }},
       // Bottles that hold the pressure to shut it with, and the lever.
       {"well.preventer",
        [](Builder& b, const PartDef&) {
@@ -555,6 +611,18 @@ std::map<std::string, PartModel, std::less<>> partModels(const Parts& parts, con
     if (def->oil == PartDef::Oil::Separator) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::Flame, {1, 0.42f, 0.08f, 1}, 0, 1, Vec3{5, 40.6f, 3} * kCell);
     if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.frame"}}, .model = {}}, Moves::No, {0.1f, 0.11f, 0.125f, 1}, 0.5f, 0.45f);
     if (def->oil == PartDef::Oil::Generator) add({.procedural = {{"power.generator.fan"}}, .model = {}}, Moves::Fan, {0.5f, 0.52f, 0.55f, 1}, 0.4f, 0.5f, Vec3{15.7f, 4.4f, 3.5f} * kCell);
+    if (def->battery) {
+      add({.procedural = {{"power.battery.dark"}}, .model = {}}, Moves::No, {0.13f, 0.14f, 0.16f, 1}, 0.4f, 0.45f);
+      add({.procedural = {{"power.battery.end"}}, .model = {}}, Moves::No, {0.08f, 0.36f, 0.85f, 1}, 0.1f, 0.35f, Vec3{0.3f, 4.45f, 0.5f} * kCell);
+      add({.procedural = {{"power.battery.end"}}, .model = {}}, Moves::No, {0.95f, 0.5f, 0.05f, 1}, 0.1f, 0.35f, Vec3{2.7f, 4.45f, 0.5f} * kCell);
+      add({.procedural = {{"power.battery.bar"}}, .model = {}}, Moves::Charge, {0.12f, 0.8f, 0.3f, 1}, 0, 0.4f, Vec3{1.5f, 1.05f, 1.36f} * kCell);
+    }
+    if (def->solar) {
+      constexpr Vec3 kTop{9, 10, 9};
+      add({.procedural = {{"power.solar.yoke"}}, .model = {}}, Moves::Yoke, {0.2f, 0.21f, 0.23f, 1}, 0.5f, 0.45f, kTop * kCell);
+      add({.procedural = {{"power.solar.frame"}}, .model = {}}, Moves::Sunward, {0.72f, 0.74f, 0.76f, 1}, 0.7f, 0.35f, kTop * kCell);
+      add({.procedural = {{"power.solar.cells"}}, .model = {}}, Moves::Sunward, {0.02f, 0.045f, 0.16f, 1}, 0.35f, 0.12f, kTop * kCell);
+    }
     if (def->oil == PartDef::Oil::Injector) add({.procedural = {{"well.head.wheel"}}, .model = {}}, Moves::No, {0.85f, 0.85f, 0.82f, 1}, 0.3f, 0.4f);
     if (def->oil == PartDef::Oil::Mud) {
       add({.procedural = {{"drill.mud.frame"}}, .model = {}}, Moves::No, {0.2f, 0.21f, 0.22f, 1}, 0.5f, 0.5f);

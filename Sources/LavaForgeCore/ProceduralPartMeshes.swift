@@ -46,6 +46,8 @@ public enum ProceduralPartMeshes {
         case "oil.separator":   return makeSeparator(cs: cs)
         case "pipe.tank.large": return makeTankLarge(cs: cs)
         case "power.generator": return makeGenerator(cs: cs)
+        case "power.battery":   return makeBattery(cs: cs)
+        case "power.solar":     return makeSolarPanel(cs: cs)
         case "logic.float":     return makeFloat(cs: cs)
         case "prop.map_board":  return makeMapBoard(cs: cs)
         case "prop.gauge":      return makeGauge(cs: cs)
@@ -741,6 +743,25 @@ public enum ProceduralPartMeshes {
         s.tube(10, 7, 3.5, 10, 9.6, 3.5, 0.75)
         s.tube(10, 9.6, 3.5, 10, 10.4, 3.5, 0.38)
         s.tube(-0.5, 2, 3, 2.2, 2, 3, 0.38)
+        return s.b.finish()
+    }
+
+    /// A cabinet with a terminal at each end of its top.
+    private static func makeBattery(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        s.box(-0.45, 0, -0.4, 3.45, 0.9, 1.4)
+        s.box(-0.35, 0.9, -0.3, 3.35, 4.4, 1.3)
+        s.tube(0.3, 4.4, 0.5, 0.3, 5.1, 0.5, 0.22, nil, 14)
+        s.tube(2.7, 4.4, 0.5, 2.7, 5.1, 0.5, 0.22, nil, 14)
+        return s.b.finish()
+    }
+
+    /// Flat, as it lies at night.
+    private static func makeSolarPanel(cs: Float) -> MeshData {
+        var s = Shape(cs: cs)
+        s.box(5.6, 0, 5.6, 12.4, 2.1, 12.4)
+        s.tube(9, 2.1, 9, 9, 9, 9, 0.75, 0.55, 20)
+        s.box(1, 10.4, 4, 17, 10.75, 14)
         return s.b.finish()
     }
 

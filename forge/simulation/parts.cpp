@@ -50,6 +50,8 @@ struct Power {
     std::optional<PartDef::Transformer> transformer;
     std::optional<Pole> pole;
     std::optional<PartDef::Engine> generator;
+    std::optional<PartDef::Battery> battery;
+    std::optional<PartDef::Solar> solar;
   };
   Role role;
   float reach = 40;
@@ -172,6 +174,7 @@ std::shared_ptr<const Parts> readParts(const std::filesystem::path& file, std::s
       d.load = role.load;
       d.motor = role.motor;
       d.engine = role.generator;
+      d.battery = role.battery, d.solar = role.solar;
       d.transformer = role.transformer;
       d.pole = role.pole.has_value();
       d.reach = p.power->reach;

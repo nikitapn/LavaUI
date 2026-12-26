@@ -118,10 +118,17 @@ std::string controllerDesk(Engine& engine, const std::string& action, const std:
         out.devices.push_back({"gate", part.part, part.construct, "Gate #" + named(part), value, "SET_GATE(" + number + ", 0.5);"});
       } else if (const auto* p = std::get_if<PlumbingSpec>(&*thing)) {
         using Is = PlumbingSpec::Is;
-        (p->is == Is::Generator ? out.powerMadeWatts : out.powerUsedWatts) += double(s.watts);
+        // What a battery gives was made before.
+        if (p->is != Is::Battery) (p->is == Is::Generator || p->is == Is::Panel ? out.powerMadeWatts : out.powerUsedWatts) += double(s.watts);
         if (p->is == Is::Generator) {
           std::snprintf(value, sizeof value, "%s · %.1f kW · %.0f l", s.on ? "ON" : "OFF", double(s.watts) / 1000, double(s.head));
           out.devices.push_back({"generator", part.part, part.construct, "Generator #" + named(part), value, "SET_TURBINE(" + number + ", TRUE);"});
+        } else if (p->is == Is::Battery) {
+          std::snprintf(value, sizeof value, "%s · %.0f%% · gives %.2f kW, takes %.2f kW", s.on ? "ON" : "OFF", double(s.level) * 100, double(s.watts) / 1000, double(s.flow));
+          out.devices.push_back({"battery", part.part, part.construct, "Battery #" + named(part), value, "charge := TANK_LEVEL(" + number + ");"});
+        } else if (p->is == Is::Panel) {
+          std::snprintf(value, sizeof value, "%s · %.2f kW · %.0f%% sun", s.on ? "ON" : "OFF", double(s.watts) / 1000, double(s.level) * 100);
+          out.devices.push_back({"solar", part.part, part.construct, "Solar panel #" + named(part), value, "SET_TURBINE(" + number + ", TRUE);"});
         } else if (p->is == Is::Pump || p->is == Is::WaterWell) {
           std::snprintf(value, sizeof value, "%s · %.1f l/s", s.on ? "ON" : "OFF", double(s.flow) * 1000);
           out.devices.push_back({"pump", part.part, part.construct, (p->is == Is::Pump ? "Pump #" : "Water well #") + named(part), value, "SET_PUMP(" + number + ", TRUE);"});

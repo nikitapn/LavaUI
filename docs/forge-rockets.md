@@ -1,6 +1,6 @@
 # Forge rockets and satellites
 
-**Design, nothing of it is built.** Players put a rocket together from parts, fuel it
+**Design. Of its [steps](#steps) only the first is built**, batteries and a solar panel. Players put a rocket together from parts, fuel it
 with what their oil field and their dam give, write the program that flies it, and
 leave a satellite in orbit that they built as well. It is on hold until the user
 says to begin.
@@ -95,20 +95,24 @@ craft that speeds up comes later.
 
 ## 2. Batteries
 
-| Part | Numbers proposed |
+Built, in [flow.cpp](../forge/simulation/flow.cpp) and [solar.cpp](../forge/simulation/solar.cpp):
+
+| Part | What it has |
 |---|---|
-| Battery (`power.battery`), 1×1×0.5 m | 5 kWh, 10 kW in or out, 60 kg |
-| Solar panel (`power.solar`), 2×1 m | 400 W facing the sun, 20 kg, none in shade |
+| Battery (`power.battery`), 1×1×0.5 m | 1 kWh, 10 kW in or out. A tenth is lost on the way |
+| Solar panel (`power.solar`), 4×2.5 m, turns with the sun | 2 kW in full sun, none in shade |
 
-They come first of the parts, since they are of use on the ground at once: a
-beacon on a hill without a cable, and a dam that starts by itself. A battery is
-a generator whose power depends on what is left, and a load when there is more
-than others need, so it fits the [power grid](../forge/simulation/power.hpp) as it is.
-On a craft they feed the controller, the radio and the valves.
+It is 1 kWh and not 5: a day has 24 minutes, and one of 5 kWh would look empty for good.
 
-A grid with a battery does not go dark at once when its only turbine stops. That
-blackout is liked, so batteries give only to what is wired behind them, by a
-switch that a program can set, and the main grid works as now.
+They are of use on the ground at once: a beacon on a hill without a cable, and
+a control room that stays lit. On a craft they will feed the controller, the
+radio and the valves. That needs a small panel that does not turn, and what
+both weigh (60 kg for the battery).
+
+A grid with a battery would not go dark at once when its only turbine stops. That
+blackout is liked, so a battery has two sides, as a transformer has. One is
+charged with what the grid can spare, and the other feeds what is wired behind it.
+The main grid works as before.
 
 ## 3. Fuel
 
@@ -234,7 +238,7 @@ Each one can be played before the next is begun.
 
 | | Built | Done when |
 |---|---|---|
-| 1 | Batteries, solar panel | A beacon with no cable is heard through a night |
+| 1 | Batteries, solar panel (built) | A beacon with no cable is heard through a night |
 | 2 | Moving grids: clamp, mass, one body | A platform with 500 parts is let go on a slope, slides, rests, sleeps, and is the same after a load |
 | 3 | Engines, tanks, forces, fuel from a tap | A test stand measures thrust, and a badly balanced craft falls over |
 | 4 | Flight controller | A hop to 300 m and back, by a program |

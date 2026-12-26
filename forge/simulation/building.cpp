@@ -166,9 +166,11 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
     else if (def.floats) is = Is::Float;
     else if (def.drill) is = Is::Drill;
     else if (def.board) is = Is::Board;
+    else if (def.battery) is = Is::Battery;
+    else if (def.solar) is = Is::Panel;
     else if (def.oil != PartDef::Oil::No) is = def.oil == PartDef::Oil::Rig ? Is::Rig : def.oil == PartDef::Oil::Head ? Is::Wellhead : def.oil == PartDef::Oil::Separator ? Is::Separator : def.oil == PartDef::Oil::Generator ? Is::Generator : def.oil == PartDef::Oil::Injector ? Is::Injector : def.oil == PartDef::Oil::Mud ? Is::MudTank : def.oil == PartDef::Oil::Water ? Is::WaterWell : def.oil == PartDef::Oil::Thumper ? Is::Thumper : Is::Preventer;
     if (is) {
-      const DVec3 at = def.floats || def.drill || def.board || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
+      const DVec3 at = def.floats || def.drill || def.board || def.battery || def.solar || def.oil != PartDef::Oil::No ? foot.at : grid.out(metres(grid, piece.on(def.bounds)).first);
       made = machine(land, Plumbing{{*is, at, 0, false}}, at, was.on, was.id);
       if (Plumbing* p = find<Plumbing>(made)) {
         if (const auto* pump = std::get_if<PartDef::Pump>(&def.plumbing)) p->spec.head = was.head.value_or(pump->maxHeadMeters);
@@ -184,6 +186,11 @@ void Simulation::World::stand(Construct& in, Piece piece, const PartDef& def, co
       // A cable may end on it, for a screen to know what to show.
       if (made && def.pole) registry.emplace<Pole>(directory.find(made), PoleSpec{at});
       if (made && def.engine) registry.emplace<Generator>(directory.find(made), def.engine->volts, def.engine->maxWatts);
+      if (made && def.battery) {
+        const double had = was.charge.value_or(0), held = std::isfinite(had) ? std::clamp(had, 0.0, double(def.battery->joules)) : 0;
+        registry.emplace<Battery>(directory.find(made), Battery{.spec = *def.battery, .held = held, .empty = held <= 0});
+      }
+      if (made && def.solar) registry.emplace<Panel>(directory.find(made), Panel{.spec = *def.solar});
       if (made && *is == Is::Separator) registry.get<Machine>(directory.find(made)).state.on = false;
       if (made && *is == Is::Separator) registry.emplace<Sump>(directory.find(made), 0.0, 0.05, true);
       if (made && *is == Is::Injector) registry.emplace<Sump>(directory.find(made), 0.0, 0.01, false);
@@ -353,6 +360,7 @@ void Simulation::World::putAside(PartRef ref, const Construct::Part& part) {
   if (const WaterWell* d = registry.try_get<WaterWell>(e)) is.was.drilled = d->depth;
   if (const Thumper* t = registry.try_get<Thumper>(e)) is.was.drilled = t->thumps;
   if (const OilIn* has = registry.try_get<OilIn>(e)) is.was.oil = has->held;
+  if (const Battery* b = registry.try_get<Battery>(e)) is.was.charge = b->held;
   if (const Mast* mast = registry.try_get<Mast>(e)) is.was.call = mast->call;
   if (const Controller* c = registry.try_get<Controller>(e)) is.name = c->name, is.program = c->keep();
   if (const Touchscreen* s = registry.try_get<Touchscreen>(e); s && s->own) is.screen = s->layout;
@@ -434,6 +442,8 @@ std::optional<float> Simulation::World::volts(entt::entity e, int side) const {
   if (const Transformer* t = registry.try_get<Transformer>(e)) return side ? t->spec.high : t->spec.low;
   if (const Motor* m = registry.try_get<Motor>(e)) return m->spec.volts;
   if (const Generator* g = registry.try_get<Generator>(e)) return g->volts;
+  if (const Battery* b = registry.try_get<Battery>(e)) return b->spec.volts;
+  if (const Panel* p = registry.try_get<Panel>(e)) return p->spec.volts;
   return std::nullopt;
 }
 
@@ -461,7 +471,7 @@ std::optional<float> Simulation::World::lineVolts(entt::entity machine, int side
 Outcome Simulation::World::tie(const Tie& how) {
   const entt::entity a = directory.find(how.a), b = directory.find(how.b);
   const auto good = [&](entt::entity e, int side) {
-    return e != entt::null && registry.any_of<Turbine, Lamp, Pole, Transformer, Motor, Generator>(e) && side >= 0 && side <= (registry.all_of<Transformer>(e) ? 1 : 0);
+    return e != entt::null && registry.any_of<Turbine, Lamp, Pole, Transformer, Motor, Generator, Battery, Panel>(e) && side >= 0 && side <= (registry.any_of<Transformer, Battery>(e) ? 1 : 0);
   };
   if (a == b || !good(a, how.aSide) || !good(b, how.bSide)) return Outcome::NoSuchThing;
   if (registry.get<On>(a).on != registry.get<On>(b).on) return Outcome::TooFar;

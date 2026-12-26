@@ -14,6 +14,10 @@ public struct PowerSpec: Equatable, Codable, Sendable {
         case motor(volts: Float, watts: Float, inrush: Float, spinUpSeconds: Float)
         /// Burns oil, and never gives more than `maxWatts`.
         case generator(volts: Float, maxWatts: Float)
+        /// Charged from side 0 with what is left there, and gives to side 1.
+        case battery(volts: Float, watts: Float, joules: Float)
+        /// Turns with the sun, `height` m over the ground.
+        case solar(volts: Float, maxWatts: Float, height: Float)
         /// Only holds cables up, whatever their volts.
         case pole
         /// Two sides, 0 at `low` volts and 1 at `high`, and power either way.
@@ -39,7 +43,7 @@ public struct PowerSpec: Equatable, Codable, Sendable {
     /// What a side is made for; nil for one that takes any.
     public func volts(side: Int) -> Float? {
         switch role {
-        case .turbine(let volts, _, _), .load(let volts, _), .motor(let volts, _, _, _), .generator(let volts, _): volts
+        case .turbine(let volts, _, _), .load(let volts, _), .motor(let volts, _, _, _), .generator(let volts, _), .battery(let volts, _, _), .solar(let volts, _, _): volts
         case .pole: nil
         case .transformer(let low, let high, _, _): side == 0 ? low : high
         }

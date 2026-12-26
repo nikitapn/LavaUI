@@ -454,6 +454,10 @@ public struct PartDef: Equatable, Codable, Sendable {
                 rows.append(("Power", String(format: "%.0f V · %.0f kW · %.0f× to start", volts, watts / 1000, inrush)))
             case .generator(let volts, let maxWatts):
                 rows.append(("Power", String(format: "%.0f V · %.0f kW from oil", volts, maxWatts / 1000)))
+            case .battery(let volts, let watts, let joules):
+                rows.append(("Power", String(format: "%.0f V · %.0f kW · holds %.0f kWh", volts, watts / 1000, joules / 3.6e6)))
+            case .solar(let volts, let maxWatts, _):
+                rows.append(("Power", String(format: "%.0f V · %.0f kW in full sun", volts, maxWatts / 1000)))
             case .pole:
                 rows.append(("Power", String(format: "Cable support · %.0f m span", p.reach)))
             case .transformer(let low, let high, _, let iron):

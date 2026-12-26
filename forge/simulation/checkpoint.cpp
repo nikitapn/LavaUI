@@ -97,7 +97,7 @@ struct Saved {
       bool running = true;
       float open = 0, set = 0, head = 0;
       bool oneWay = false;
-      std::optional<double> drilled{}, oil{};
+      std::optional<double> drilled{}, oil{}, charge{};
       std::optional<std::string> call{};
       struct Does {
         std::string name;
@@ -205,6 +205,13 @@ struct Saved {
     EntityId id;
     double heat = 0;
   };
+  /// Of batteries, and of panels what they wait and have of the sun.
+  struct Stored {
+    EntityId id;
+    bool empty = false;
+    double takes = 0, waits = 0, sun = -1, gate = 0, hertz = 0, fault = 0;
+  };
+  std::optional<std::vector<Stored>> stored;
   std::optional<std::vector<Turning>> turning;
   std::optional<std::vector<Motored>> motors;
   std::optional<std::vector<Warm>> warm;
@@ -415,6 +422,7 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
       if (const Drill* d = registry.try_get<Drill>(part.machine)) one.drilled = d->depth;
       if (const WaterWell* d = registry.try_get<WaterWell>(part.machine)) one.drilled = d->depth;
       if (const Thumper* t = registry.try_get<Thumper>(part.machine)) one.drilled = t->thumps;
+      if (const Battery* b = registry.try_get<Battery>(part.machine)) one.charge = b->held;
       if (const Mast* mast = registry.try_get<Mast>(part.machine)) one.call = mast->call;
       if (const OilIn* has = registry.try_get<OilIn>(part.machine)) one.oil = has->held;
       if (const Controller* c = registry.try_get<Controller>(part.machine)) one.does = {c->name, c->keep()};
@@ -428,10 +436,12 @@ std::string Simulation::World::write(const std::filesystem::path& folder) {
     for (const auto& [at, chunk] : c.chunks)
       if (chunk.pieces != entt::null) to.chunks.push_back({at, id(chunk.pieces)});
   }
-  out.turning.emplace(), out.motors.emplace(), out.warm.emplace();
+  out.stored.emplace(), out.turning.emplace(), out.motors.emplace(), out.warm.emplace();
   for (const entt::entity e : machines) {
     if (const Turbine* t = registry.try_get<Turbine>(e)) out.turning->push_back({id(e), t->ran, t->gate, t->hertz, t->fault});
     if (const Generator* g = registry.try_get<Generator>(e)) out.turning->push_back({id(e), g->ran, g->gate, g->hertz, g->fault});
+    if (const Battery* b = registry.try_get<Battery>(e)) out.stored->push_back({.id = id(e), .empty = b->empty, .takes = b->takes, .gate = b->gate, .hertz = b->hertz, .fault = b->fault});
+    if (const Panel* p = registry.try_get<Panel>(e)) out.stored->push_back({.id = id(e), .waits = p->waits, .sun = p->sun, .gate = p->gate, .hertz = p->hertz, .fault = p->fault});
     if (const Motor* m = registry.try_get<Motor>(e)) out.motors->push_back({id(e), m->speed, m->ready});
   }
   for (const entt::entity e : cables)
@@ -549,7 +559,7 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
       if (one.is.rot >= Turned::kWays || one.is.part == 0 || one.is.part > 0xffff || std::ranges::any_of(one.is.cell, [](int v) { return std::abs(v) > kGridEnd; }) ||
           made->parts.contains(one.is.part))
         return "world.json: a part cannot stand where it does";
-      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), one.oil ? std::optional(std::clamp(*one.oil, 0.0, 1e6)) : std::nullopt, true, one.call.value_or("")});
+      stand(*made, one.is, *def, {one.machine, one.running, one.open, one.set, one.head, one.oneWay, drilledSoFar(one.drilled), one.oil ? std::optional(std::clamp(*one.oil, 0.0, 1e6)) : std::nullopt, one.charge, true, one.call.value_or("")});
       const entt::entity machine = made->parts.at(one.is.part).machine;
       good &= (machine != entt::null) == bool(one.machine);
       Controller* c = machine == entt::null ? nullptr : registry.try_get<Controller>(machine);
@@ -579,6 +589,13 @@ std::string Simulation::World::read(const std::filesystem::path& folder, std::sh
         t->ran = s.ran, t->gate = part(s.gate), t->hertz = std::clamp(s.hertz, 0.0, 100.0), t->fault = s.fault;
       else if (Generator* g = find<Generator>(s.id); g && std::isfinite(s.ran) && std::isfinite(s.hertz) && std::isfinite(s.fault))
         g->ran = std::clamp(s.ran, 0.0, Generator::kRunUp), g->gate = part(s.gate), g->hertz = std::clamp(s.hertz, 0.0, 100.0), g->fault = s.fault;
+    }
+  if (in.stored)
+    for (const auto& s : *in.stored) {
+      if (!std::isfinite(s.takes) || !std::isfinite(s.waits) || !std::isfinite(s.sun) || !std::isfinite(s.hertz) || !std::isfinite(s.fault)) continue;
+      const double hertz = std::clamp(s.hertz, 0.0, 100.0);
+      if (Battery* b = find<Battery>(s.id)) b->empty = s.empty, b->takes = std::clamp(s.takes, 0.0, double(b->spec.watts)), b->gate = part(s.gate), b->hertz = hertz, b->fault = s.fault;
+      if (Panel* p = find<Panel>(s.id)) p->waits = std::clamp(s.waits, 0.0, 60.0), p->sun = std::min(s.sun, 1.0), p->gate = part(s.gate), p->hertz = hertz, p->fault = s.fault;
     }
   if (in.motors)
     for (const auto& s : *in.motors)

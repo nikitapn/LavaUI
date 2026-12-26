@@ -17,9 +17,9 @@ entt::entity Simulation::World::device(int32_t number, uint32_t own, Device is) 
     const Plumbing* p = registry.try_get<Plumbing>(part->machine);
     const auto plumbing = [&](PlumbingSpec::Is of) { return p && p->spec.is == of; };
     const bool right = is == Device::Gate      ? registry.all_of<Gate>(part->machine)
-                       : is == Device::Turbine ? registry.any_of<Turbine, Generator>(part->machine)
+                       : is == Device::Turbine ? registry.any_of<Turbine, Generator, Battery, Panel>(part->machine)
                        : is == Device::Pump    ? plumbing(PlumbingSpec::Is::Pump) || plumbing(PlumbingSpec::Is::WaterWell)
-                       : is == Device::Tank    ? plumbing(PlumbingSpec::Is::Tank)
+                       : is == Device::Tank    ? plumbing(PlumbingSpec::Is::Tank) || plumbing(PlumbingSpec::Is::Battery)
                                                : plumbing(PlumbingSpec::Is::Float);
     return right ? part->machine : entt::entity(entt::null);
   };

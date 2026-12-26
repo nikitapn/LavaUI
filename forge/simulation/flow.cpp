@@ -232,15 +232,25 @@ void Simulation::World::electrify(double seconds) {
   constexpr double kRunUp = 1.5;
   /// More than this is for the overhead lines of the high side, V.
   constexpr float kHigh = 1000;
+  /// Of a battery: what of the power that goes in or out is not lost, how long
+  /// an empty one has to be good for before it starts again, s, and how long it
+  /// takes to want as much as it can take.
+  constexpr double kKeeps = 0.95, kLastsFor = 30, kWakes = 6;
+  /// Cables take some.
+  constexpr double kSpare = 1.04;
   AcGrid grid;
   std::map<entt::entity, int> node, far;  // of a transformer its high side
   std::map<entt::entity, int> source, motor;
+  std::map<entt::entity, int> charger;
+  /// What the turbines and generators could give, by where they are.
+  std::vector<std::pair<int, double>> gives, wants;
+  const auto stands = [&](entt::entity e) { return registry.any_of<Pole, Generator, Battery, Panel>(e); };
   std::vector<float> madeFor;  // the volts of each node, 0 for any
   const auto place = [&](float volts) { return madeFor.push_back(volts), grid.addNode(); };
   for (const entt::entity e : machines) {
     MachineState& s = registry.get<Machine>(e).state;
     Motor* const turns = registry.try_get<Motor>(e);
-    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.any_of<Pole, Generator>(e)) continue;
+    if (registry.any_of<Gate, Plumbing>(e) && !turns && !stands(e)) continue;
     const int n = node[e] = place(volts(e, 0).value_or(0));
     if (Turbine* turbine = registry.try_get<Turbine>(e)) {
       const TurbineSpec& t = turbine->spec;
@@ -257,6 +267,7 @@ void Simulation::World::electrify(double seconds) {
       const bool runs = turbine->ran >= kRunUp - 1e-6 && (s.on || turbine->hertz > 0);
       source[e] = grid.addGenerator({.node = n, .volts = t.volts, .maxWatts = t.maxWatts, .availableWatts = runs ? watts : 0, .inertiaSeconds = 4});
       grid.resumeGenerator(source[e], turbine->gate);
+      if (runs) gives.push_back({n, watts});
     } else if (Generator* g = registry.try_get<Generator>(e)) {
       // It starts by its own battery, whatever the grid does.
       const OilIn* fuel = registry.try_get<OilIn>(e);
@@ -264,32 +275,96 @@ void Simulation::World::electrify(double seconds) {
       g->ran = runs ? std::min(g->ran + seconds, Generator::kRunUp) : 0;
       source[e] = grid.addGenerator({.node = n, .volts = g->volts, .maxWatts = g->maxWatts, .availableWatts = g->ran >= Generator::kRunUp - 1e-6 ? double(g->maxWatts) : 0, .inertiaSeconds = 2});
       grid.resumeGenerator(source[e], g->gate);
+      if (g->ran >= Generator::kRunUp - 1e-6) gives.push_back({n, g->maxWatts});
+    } else if (const Battery* b = registry.try_get<Battery>(e)) {
+      // How much is seen below, once it is known what else is there.
+      far[e] = place(b->spec.volts);
+      source[e] = grid.addGenerator({.node = far[e], .volts = b->spec.volts, .maxWatts = b->spec.watts, .availableWatts = 0, .inertiaSeconds = 4, .governorRate = 8});
+      grid.resumeGenerator(source[e], b->gate);
+    } else if (const Panel* p = registry.try_get<Panel>(e)) {
+      source[e] = grid.addGenerator({.node = n, .volts = p->spec.volts, .maxWatts = p->spec.maxWatts, .availableWatts = 0, .inertiaSeconds = 4, .governorRate = 8});
+      grid.resumeGenerator(source[e], p->gate);
     } else if (const Transformer* transformer = registry.try_get<Transformer>(e)) {
       const TransformerSpec& t = transformer->spec;
       grid.addTransformer(n, far[e] = place(t.high), t.high / t.low, t.ohms);
       grid.addResistiveLoad(n, double(t.low) * t.low / t.ironWatts);
+      wants.push_back({n, t.ironWatts});
     } else if (turns) {
       const PartDef::Motor& m = turns->spec;
       motor[e] = grid.addMotor({.node = n, .volts = m.volts, .ratedWatts = m.watts, .inrushFactor = m.inrush, .spinUpSeconds = m.spinUpSeconds});
       grid.resumeMotor(motor[e], s.on, turns->ready ? 1 : turns->speed);
+      const double slip = turns->ready ? 0 : std::clamp(1 - turns->speed, 0.0, 1.0);
+      if (s.on) wants.push_back({n, m.watts * (1 + std::max(0.0f, m.inrush - 1) * std::pow(slip, 0.7))});
     } else if (registry.all_of<Lamp>(e) && (s.on || registry.all_of<Controller>(e))) {
       const LampSpec& lamp = registry.get<Lamp>(e).spec;
       grid.addResistiveLoad(n, double(lamp.volts) * lamp.volts / lamp.watts);
+      wants.push_back({n, lamp.watts});
     }
   }
   // Poles take any volts: what a line is for, the rest of it says.
   std::vector<int> line(madeFor.size());
   for (size_t i = 0; i < line.size(); ++i) line[i] = int(i);
-  const auto whole = [&](int n) {
-    while (line[size_t(n)] != n) n = line[size_t(n)] = line[size_t(line[size_t(n)])];
+  const auto rootOf = [](std::vector<int>& in, int n) {
+    while (in[size_t(n)] != n) n = in[size_t(n)] = in[size_t(in[size_t(n)])];
     return n;
   };
+  const auto whole = [&](int n) { return rootOf(line, n); };
   const auto ends = [&](const Cable& c) { return std::pair{(c.aSide ? far : node).at(c.a), (c.bSide ? far : node).at(c.b)}; };
   for (const entt::entity e : cables) {
     const auto [a, b] = ends(registry.get<Cable>(e));
     const int one = whole(a), other = whole(b);
     if (one == other) continue;
     line[size_t(other)] = one, madeFor[size_t(one)] = std::max(madeFor[size_t(one)], madeFor[size_t(other)]);
+  }
+  if (!registry.storage<Battery>().empty() || !registry.storage<Panel>().empty()) {
+    // The same, and through transformers as well.
+    std::vector<int> isle = line;
+    for (const auto [e, t] : registry.view<Transformer>().each()) isle[size_t(rootOf(isle, far.at(e)))] = rootOf(isle, node.at(e));
+    struct Isle {
+      double wants = 0, gives = 0, sun = 0, stored = 0, hertz = 0;
+      int chargers = 0;
+      bool lit = false, backed = false;
+    };
+    std::map<int, Isle> isles;
+    const auto of = [&](int n) -> Isle& { return isles[rootOf(isle, n)]; };
+    for (const auto& [n, watts] : gives) of(n).gives += watts;
+    for (const auto& [n, watts] : wants) of(n).wants += watts;
+    for (const auto& [e, g] : source) {
+      const Machine& m = registry.get<Machine>(e);
+      const Battery* b = registry.try_get<Battery>(e);
+      const Panel* p = registry.try_get<Panel>(e);
+      const Turbine* t = registry.try_get<Turbine>(e);
+      Isle& at = of(b ? far.at(e) : node.at(e));
+      at.hertz = std::max(at.hertz, b ? b->hertz : p ? p->hertz : t ? t->hertz : registry.get<Generator>(e).hertz);
+      if (p && m.state.on && p->waits <= 0) at.sun += p->sun * p->spec.maxWatts;
+    }
+    for (const auto [e, b] : registry.view<Battery>().each()) {
+      Isle& at = of(far.at(e));
+      if (b.held < 10) b.empty = true;
+      else if (b.empty) b.empty = b.held * kKeeps < std::min(std::max(at.wants * kLastsFor, 1000.0), b.spec.joules * 0.5);
+      if (registry.get<Machine>(e).state.on && !b.empty) at.stored += std::min<double>(b.spec.watts, b.held * kKeeps / seconds);
+      if (b.held < b.spec.joules) ++of(node.at(e)).chargers;
+    }
+    // Panels alone are no use to a line that wants more than they have: it
+    // stays dark, and does not flicker. A battery helps where others are short.
+    for (auto& [n, at] : isles) {
+      const double needs = std::max(at.wants * kSpare, 1.0);
+      at.backed = at.gives + at.sun < needs;
+      at.lit = at.gives + at.sun + at.stored >= needs;
+    }
+    for (const auto [e, b] : registry.view<Battery>().each()) {
+      const Isle &to = of(far.at(e)), &from = of(node.at(e));
+      if (registry.get<Machine>(e).state.on && !b.empty && to.backed) grid.setGeneratorAvailable(source.at(e), std::min<double>(b.spec.watts, b.held * kKeeps / seconds));
+      // It takes what nobody else wants, less when the grid slows down, and never
+      // what another battery gives.
+      const double over = from.gives + (from.lit ? from.sun : 0) - from.wants * kSpare;
+      const double eases = from.hertz > 0 ? std::clamp((from.hertz - 49) / 0.8, 0.0, 1.0) : 1;
+      const double most = std::min({double(b.spec.watts), over * 0.9 / std::max(from.chargers, 1) * eases, (b.spec.joules - b.held) / kKeeps / seconds});
+      b.takes = std::max(0.0, std::min(most, b.takes + b.spec.watts * seconds / kWakes));
+      if (b.takes > 1) grid.addResistiveLoad(node.at(e), double(b.spec.volts) * b.spec.volts / b.takes), charger[e] = node.at(e);
+    }
+    for (const auto [e, p] : registry.view<Panel>().each())
+      if (registry.get<Machine>(e).state.on && p.waits <= 0 && of(node.at(e)).lit) grid.setGeneratorAvailable(source.at(e), p.sun * p.spec.maxWatts);
   }
   std::map<entt::entity, int> wire;
   for (const entt::entity e : cables) {
@@ -300,9 +375,11 @@ void Simulation::World::electrify(double seconds) {
     grid.resumeCable(wire[e], c.heat);
   }
   for (const auto& [e, g] : source) {
-    const Turbine* t = registry.try_get<Turbine>(e);
-    const Generator* o = registry.try_get<Generator>(e);
-    if (const double hertz = t ? t->hertz : o->hertz; hertz > 0) grid.resumeIsland(node.at(e), hertz, t ? t->fault : o->fault);
+    const auto goesOn = [&](const auto* is, int n) {
+      if (is && is->hertz > 0) grid.resumeIsland(n, is->hertz, is->fault);
+    };
+    goesOn(registry.try_get<Turbine>(e), node.at(e)), goesOn(registry.try_get<Generator>(e), node.at(e)), goesOn(registry.try_get<Panel>(e), node.at(e));
+    if (const Battery* b = registry.try_get<Battery>(e)) goesOn(b, far.at(e));
   }
 
   grid.step(seconds);
@@ -324,7 +401,7 @@ void Simulation::World::electrify(double seconds) {
         m.state.level = float(wet ? std::round(std::max(wet->over, 0.0) * 100) / 100 : 0);
       }
     }
-    if (registry.any_of<Gate, Plumbing>(e) && !turns && !registry.any_of<Pole, Generator>(e)) {
+    if (registry.any_of<Gate, Plumbing>(e) && !turns && !stands(e)) {
       if (m.state != m.told) next.machines.push_back({id(e), m.told = m.state});
       continue;
     }
@@ -359,6 +436,27 @@ void Simulation::World::electrify(double seconds) {
       m.state.level = float(volts / g->volts);
       m.state.watts = float(std::round(made.mechWatts));
       m.state.hertz = hertz;
+      on(e).made += m.state.watts;
+    } else if (Battery* b = registry.try_get<Battery>(e)) {
+      const int out = far.at(e);
+      const auto& made = grid.generator(source.at(e));
+      b->gate = made.gate, b->hertz = grid.nodeFrequency(out), b->fault = grid.nodeFaultSeconds(out);
+      if (made.tripped) b->gate = b->hertz = b->fault = 0, m.state.on = false;
+      const double gives = std::max(made.mechWatts, 0.0), takes = charger.contains(e) ? volts * volts / (double(b->spec.volts) * b->spec.volts / b->takes) : 0;
+      b->held = std::clamp(b->held + (takes * kKeeps - gives / kKeeps) * seconds, 0.0, double(b->spec.joules));
+      m.state.level = float(std::round(b->held / b->spec.joules * 1e3) / 1e3);
+      m.state.head = float(std::round(b->held / 3.6e6 * 1e3) / 1e3);
+      m.state.watts = float(std::round(gives)), m.state.flow = float(std::round(takes / 10) / 100);
+      const double minutes = gives > 1 ? std::min(b->held * kKeeps / gives / 60, 999.0) : 0;
+      m.state.pressure = float(minutes < 10 ? std::round(minutes * 10) / 10 : std::round(minutes));
+      m.state.hertz = float(std::round(b->hertz * 100) / 100);
+    } else if (Panel* p = registry.try_get<Panel>(e)) {
+      const auto& made = grid.generator(source.at(e));
+      p->gate = made.gate, p->hertz = grid.nodeFrequency(n), p->fault = grid.nodeFaultSeconds(n);
+      p->waits = std::max(p->waits - seconds, 0.0);
+      if (made.tripped) p->gate = p->hertz = p->fault = 0, p->waits = 10;
+      m.state.level = float(std::round(std::max(p->sun, 0.0) * 100) / 100);
+      m.state.watts = float(std::round(made.mechWatts)), m.state.hertz = hertz;
       on(e).made += m.state.watts;
     } else if (const Transformer* t = registry.try_get<Transformer>(e)) {
       m.state.level = float(volts / t->spec.low);

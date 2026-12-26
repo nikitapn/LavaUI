@@ -86,6 +86,8 @@ struct ScreenLayout {
   static constexpr size_t kMostStations = 4;
   static ScreenLayout mast(PartRef mast, std::string_view call, std::span<const Station> heard);
   static ScreenLayout generator(PartRef generator);
+  static ScreenLayout battery(PartRef battery);
+  static ScreenLayout solar(PartRef panel);
 
   /// As the editor keeps it (Sources/LavaForgeCore/HMILayout.swift).
   static std::optional<ScreenLayout> read(std::string_view json);

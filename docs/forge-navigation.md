@@ -93,8 +93,8 @@ it. While something is in the hands one sees with one's own eyes.
 
 A buildable hilltop radio mast (`Power › Navigation`):
 
-- **Power:** `400 V / 25 W` (or internal small battery/solar trickle for remote
-  peaks, *guess*).
+- **Power:** `400 V / 25 W`. On a remote peak, a solar panel and a battery next to
+  it do without a cable.
 - **Identity:** Player-editable 3-letter callsign (`DAM`, `PK1`, `NTH`, …),
   defaulting to a generated 3-letter code.
 - **Range, as built** ([radio.cpp](../forge/simulation/radio.cpp)): the signal

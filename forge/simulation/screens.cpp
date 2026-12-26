@@ -361,6 +361,31 @@ ScreenLayout ScreenLayout::generator(PartRef generator) {
   return out;
 }
 
+ScreenLayout ScreenLayout::battery(PartRef battery) {
+  using Is = Widget::Is;
+  using Reads = Widget::Reads;
+  ScreenLayout out{"BATTERY #" + named(battery), {edit()}};
+  auto& w = out.widgets;
+  w.push_back({.id = "charge", .is = Is::Gauge, .x = 16, .y = 60, .w = 300, .h = 100, .title = "CHARGE", .reads = Reads::Share, .shows = battery, .hi = 100, .unit = "%", .color = rgb(0x36D37C)});
+  w.push_back({.id = "holds", .is = Is::Readout, .x = 328, .y = 60, .w = 168, .h = 100, .title = "HOLDS", .reads = Reads::Head, .shows = battery, .unit = "kWh", .color = rgb(0x36D37C)});
+  w.push_back({.id = "takes", .is = Is::Gauge, .x = 16, .y = 172, .w = 152, .h = 100, .title = "TAKES", .reads = Reads::Flow, .shows = battery, .hi = 10, .unit = "kW", .color = rgb(0x38BDF8)});
+  w.push_back({.id = "gives", .is = Is::Gauge, .x = 180, .y = 172, .w = 152, .h = 100, .title = "GIVES", .reads = Reads::Power, .shows = battery, .hi = 10, .unit = "kW", .color = rgb(0xF2A33A)});
+  w.push_back({.id = "lasts", .is = Is::Readout, .x = 344, .y = 172, .w = 152, .h = 100, .title = "LASTS", .reads = Reads::Pressure, .shows = battery, .unit = "min", .color = rgb(0xF2A33A)});
+  w.push_back({.id = "btn-run", .is = Is::Button, .x = 16, .y = 288, .w = 480, .h = 80, .title = "OUTPUT ON / OFF", .does = Widget::Does::Toggle, .works = battery, .color = rgb(0x2E8B57)});
+  return out;
+}
+
+ScreenLayout ScreenLayout::solar(PartRef panel) {
+  using Is = Widget::Is;
+  using Reads = Widget::Reads;
+  ScreenLayout out{"SOLAR PANEL #" + named(panel), {edit()}};
+  auto& w = out.widgets;
+  w.push_back({.id = "power", .is = Is::Gauge, .x = 16, .y = 60, .w = 480, .h = 100, .title = "MAKES", .reads = Reads::Power, .shows = panel, .hi = 2, .unit = "kW", .color = rgb(0x36D37C)});
+  w.push_back({.id = "sun", .is = Is::Gauge, .x = 16, .y = 172, .w = 480, .h = 100, .title = "SUN", .reads = Reads::Share, .shows = panel, .hi = 100, .unit = "%", .color = rgb(0xF2C14E)});
+  w.push_back({.id = "btn-run", .is = Is::Button, .x = 16, .y = 288, .w = 480, .h = 80, .title = "PANEL ON / OFF", .does = Widget::Does::Toggle, .works = panel, .color = rgb(0x2E8B57)});
+  return out;
+}
+
 // MARK: In the world
 
 /// The one pressed last first, so that of two for the same thing the last press
@@ -395,7 +420,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       if (registry.any_of<Drill>(c.b)) drilled.insert(c.a);
       for (const auto& [screen, other] : {std::pair{c.a, c.b}, {c.b, c.a}}) {
         if (registry.all_of<Mast>(other) && registry.all_of<Touchscreen>(screen)) masts[screen] = other;
-        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::WaterWell || p->spec.is == PlumbingSpec::Is::Thumper || p->spec.is == PlumbingSpec::Is::Generator) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
+        if (const Plumbing* p = registry.try_get<Plumbing>(other); p && (p->spec.is == PlumbingSpec::Is::Rig || p->spec.is == PlumbingSpec::Is::Wellhead || p->spec.is == PlumbingSpec::Is::Injector || p->spec.is == PlumbingSpec::Is::WaterWell || p->spec.is == PlumbingSpec::Is::Thumper || p->spec.is == PlumbingSpec::Is::Generator || p->spec.is == PlumbingSpec::Is::Battery || p->spec.is == PlumbingSpec::Is::Panel) && registry.any_of<Touchscreen>(screen)) wells[screen] = registry.get<Machine>(other).part;
       }
     }
   /// The nearest ones, in the order of their numbers.
@@ -424,7 +449,7 @@ void Simulation::World::readScreens(const Signals& signals) {
       for (const auto [p, plumbing, machine, is] : registry.view<Plumbing, Machine, On>().each())
         if (plumbing.spec.is == PlumbingSpec::Is::Preventer && is.on == in.id && length(machine.at - m.at) < near) near = length(machine.at - m.at), preventer = machine.part;
         else if (const Plumbing* w = registry.try_get<Plumbing>(find(tied->second)->machine); plumbing.spec.is == PlumbingSpec::Is::MudTank && is.on == in.id && length(plumbing.spec.at - w->spec.at) < nearMud) nearMud = length(plumbing.spec.at - w->spec.at), mud = machine.part;
-      ScreenLayout wanted = what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer, mud) : what == PlumbingSpec::Is::Injector ? ScreenLayout::injector(tied->second) : what == PlumbingSpec::Is::WaterWell ? ScreenLayout::waterWell(tied->second) : what == PlumbingSpec::Is::Thumper ? ScreenLayout::thumper(tied->second) : ScreenLayout::wellhead(tied->second);
+      ScreenLayout wanted = what == PlumbingSpec::Is::Battery ? ScreenLayout::battery(tied->second) : what == PlumbingSpec::Is::Panel ? ScreenLayout::solar(tied->second) : what == PlumbingSpec::Is::Generator ? ScreenLayout::generator(tied->second) : what == PlumbingSpec::Is::Rig ? ScreenLayout::rig(tied->second, preventer, mud) : what == PlumbingSpec::Is::Injector ? ScreenLayout::injector(tied->second) : what == PlumbingSpec::Is::WaterWell ? ScreenLayout::waterWell(tied->second) : what == PlumbingSpec::Is::Thumper ? ScreenLayout::thumper(tied->second) : ScreenLayout::wellhead(tied->second);
       if (screen.layout != wanted) screen.layout = std::move(wanted), fresh = true;
       // Whatever it shows after that is another.
       screen.gate = tied->second, screen.turbine = tied->second;
@@ -552,7 +577,7 @@ Outcome Simulation::World::press(const Press& how) {
       return set(id(works), std::clamp(w->value + (w->does == Does::Step ? registry.get<Machine>(works).state.set : 0), 0.0f, 1.0f));
     case Does::Toggle:
     case Does::Pump: {
-      if (works == entt::null || !(w->does == Does::Pump ? registry.all_of<Motor>(works) || (registry.all_of<Plumbing>(works) && registry.get<Plumbing>(works).spec.is == PlumbingSpec::Is::Preventer) : registry.any_of<Turbine, Generator>(works))) return Outcome::NoSuchThing;
+      if (works == entt::null || !(w->does == Does::Pump ? registry.all_of<Motor>(works) || (registry.all_of<Plumbing>(works) && registry.get<Plumbing>(works).spec.is == PlumbingSpec::Is::Preventer) : registry.any_of<Turbine, Generator, Battery, Panel>(works))) return Outcome::NoSuchThing;
       bool& on = registry.get<Machine>(works).state.on;
       on = !on, this->on(works).pipesChanged = true;
       return Outcome::Done;
