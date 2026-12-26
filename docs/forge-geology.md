@@ -69,8 +69,8 @@ then a look at a few areas, not a search.
 
 ### The core drill
 
-A part (`drill.core`) that stands on the ground, needs power, and drills straight down at 0.5 m/s
-(*guess*), to 150 m at most. The hole is real, a metre wide, and no undo of the
+A part (`drill.core`) that stands on the ground, needs power, and drills straight down at 1 m/s,
+to 150 m at most. The hole is real, a metre wide, and no undo of the
 brush fills it in. The drill has no mud, so it stops a metre into any oil. It leaves a core log: from where to where, and which
 rock. How deep it is is saved, and the log worked out from that. A touchscreen that is
 tied to a drill draws the cores of the six nearest ones side by side, by height:

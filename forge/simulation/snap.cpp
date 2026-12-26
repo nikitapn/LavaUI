@@ -213,12 +213,11 @@ std::optional<Placing> snap(const Shown& world, const Pointing& at, const Wish& 
     }
   }
   const Hit hit = s.hit();
-  if (!def->ports.empty())
-    if (auto p = s.toPort(std::min(hit.far, far) + kBehind)) return p;
-  if (auto p = s.toPart(hit, ground)) return p;
-  if (!ground) return std::nullopt;
-  Placing p = s.toGround(*ground, world.settings(at.on));
-  p.at = *ground;
+  auto p = def->ports.empty() ? std::nullopt : s.toPort(std::min(hit.far, far) + kBehind);
+  if (!p) p = s.toPart(hit, ground);
+  if (!p && ground) p = s.toGround(*ground, world.settings(at.on)), p->at = *ground;
+  // There is no well there, or it would have gone to that.
+  if (p && def->onWell()) p->fits = false;
   return p;
 }
 

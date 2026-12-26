@@ -263,6 +263,7 @@ Simulation::Made Simulation::World::build(const Assemble& how, WorldId on) {
                    std::ranges::count(how.put, p.part, &Piece::part) > 1))
       return {Outcome::NoSuchThing};
     if (std::ranges::any_of(p.cell, [](int c) { return std::abs(c) > kGridEnd; })) return {Outcome::TooFar};
+    if (def->onWell() && !cased(on, grid.point(p, *def, {}))) return {Outcome::NoWell};
     if (how.construct && !room(known->second, *def, p, how.away)) return {Outcome::NoRoom};
     for (const auto& [other, piece] : all)
       if (piece.on(other->bounds).touches(p.on(def->bounds)) && overlap(p, *def, piece, *other)) return {Outcome::NoRoom};

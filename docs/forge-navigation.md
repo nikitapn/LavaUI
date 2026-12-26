@@ -1,6 +1,6 @@
 # Forge navigation, surveying and diegetic maps
 
-**Status: phases 1 (radio beacons) and 2 (survey board) are built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
+**Status: phases 1 (radio beacons), 2 (survey board) and 3 (two drills) are built, the rest is proposed.** Builds on [geology](forge-geology.md) and the C++ runtime
 in [forge-cpp-rewrite.md](forge-cpp-rewrite.md). Numbers marked *guess* are to
 be tuned by playing.
 
@@ -36,12 +36,18 @@ production well feels like a major expedition:
 
 | Part | Cost / Power | Strata Sensor | Role |
 |---|---:|---|---|
-| **Exploration Well (`drill.explore`)** *(replaces/refines `drill.core`)* | Cheap, `1.5–3 kW` @ `400 V` | **Yes** (logs rock beds + ore + oil; ties to `logic.hmi` 6-core strata graph) | Slim-hole survey drill (`0.5–1.0 m/s`, max `150 m`). Stops `1 m` into oil. Hole is too narrow for `well.head` or `well.injector`. |
-| **Production Oil Rig (`drill.oil`)** | Expensive, `8 kW` @ `400 V` | **No** (no core logs, no strata graph) | Full-bore rotary rig (`200 m`). Requires `drill.mud` + `well.preventer`. Only reports depth, mud weight, standpipe pressure, and kick flow. |
+| **Exploration Drill (`drill.core`)** | Cheap, `1.5 kW` @ `400 V` | **Yes** (logs rock beds + ore + oil; ties to `logic.hmi` 6-core strata graph) | Survey drill (`1 m/s`, max `150 m`). Stops `1 m` into oil. Its hole has no casing: no `well.head` or `well.injector` fits on it. |
+| **Production Oil Rig (`drill.oil`)** | `8 kW` @ `400 V` | **No** (no core logs, no strata graph) | Rotary rig (`0.5 m/s`, max `200 m`). Needs `drill.mud`, and `well.preventer` to be safe. Only reports depth, mud weight and mud left, pressure, and kick flow. |
 
-*Rule:* Removing an Exploration Well leaves a narrow survey bore (capped, never
-produces oil). Removing a Production Rig leaves the cased production `Well`
-entity ready for `well.head` or `well.injector`.
+**As built:** both holes are 1 m wide. What keeps them apart is the casing,
+which only the rig leaves. The drill kept its name `drill.core` in files, so that
+scenes from before still open. The game has no prices yet, so cheap means power
+and time. A rig without a preventer drills, and its screen warns.
+
+*Rule:* Removing an Exploration Drill leaves an empty hole (never produces oil).
+Removing a Production Rig leaves the cased production `Well`
+entity ready for `well.head` or `well.injector`. The game refuses both anywhere
+else, and shows them in red.
 
 ---
 
@@ -217,6 +223,6 @@ Once the player has found oil, refined fuel, and reached spaceflight:
 |---|---|---|
 | **1. VOR beacons (`nav.vor`)**, built | Add `nav.vor` to `parts.json`, bearing + horizon/terrain attenuation math in `forge/simulation`, unit tests on a `10 km` sphere. | Two beacons at known hilltop positions yield bearings whose intersection recovers the player's position within `< 10 m`. |
 | **2. `MapSheet` data & `Canvas` renderer**, built | Add `MapSheet` to `ForgeModel` + `checkpoint.cpp` + `net/wire.hpp`; render grid, pins, protractor rays, and strokes via `Canvas` onto `prop.map_board`. | Place two pins + two bearing rays on a Survey Board, reload save, verify exact intersection and multiplayer sync. |
-| **3. Exploration vs. Production split** | Separate `drill.explore` (cheap, with strata sensor, slim-bore) from `drill.oil` (no strata sensor, full-bore). | Core logs appear only on `drill.explore`; `well.head` snaps only to `drill.oil` holes. |
+| **3. Exploration vs. Production split**, built | Separate `drill.core` (cheap, with strata sensor) from `drill.oil` (no strata sensor, full-bore). | Core logs appear only on `drill.core`; `well.head` snaps only to `drill.oil` holes. |
 | **4. Handheld 3D Compass + Clipboard** | Blender models for compass (animated needle + VOR dial) and folding clipboard; remove default debug HUD overlays in survival/play mode. | Triangulate an oil dome in `ForgeRivers` with zero HUD overlays using only compass, 2 VOR beacons, clipboard, and exploration wells. |
 | **5. Space Suit Helmet & Nav Satellites** | Visor HUD gated on equipped helmet; GPS dot gated on orbital satellites. | Helmet without satellites shows compass/VOR visor only; launching satellites unlocks live GPS dot. |

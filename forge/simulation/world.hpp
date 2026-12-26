@@ -603,6 +603,8 @@ struct Simulation::World {
   OilField* fieldAt(Land& in, DVec3 place);
   double oilUnder(Land& in, DVec3 place);
   entt::entity wellAt(WorldId on, DVec3 place, double within) const;
+  /// A rig drilled there, so that something can be put on it.
+  bool cased(WorldId on, DVec3 place) const;
   EntityId well(Land& in, DVec3 at, const Well& is, EntityId as = {});
   void runWells(double seconds);
   bool oily(const Construct& in) const;

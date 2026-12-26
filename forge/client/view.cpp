@@ -707,6 +707,7 @@ void View::learn(const std::shared_ptr<const Parts>& parts) {
     Model& to = models_[kind];
     const PartDef& def = *parts->find(kind);
     to.blocks = model.blocks;
+    to.drills = float(def.speed());
     if (def.panel) to.travel = float(def.panel->travel) * Grid{}.cell;
     for (const ModelPiece& p : model.pieces) {
       const Mesh& m = p.mesh;
@@ -906,9 +907,9 @@ void View::gush(const WellLook& well, float flow, bool burns, double now, DVec3 
 }
 
 /// Its depth is told ten times a second, and between that it goes on.
-float View::hoist(const PartRef& part, const MachineState& s, double now, float grow) {
+float View::hoist(const PartRef& part, const MachineState& s, double now, float grow, float speed) {
   const float kCell = 0.25f * grow;
-  constexpr float kSpeed = 0.5f, kUp = 5;
+  constexpr float kUp = 5;
   Rotor& r = rotors_[{part.construct, part.part}];
   const float passed = float(std::clamp(now - std::exchange(r.at, now), 0.0, 0.25));
   const bool runs = s.on && s.level > 0.5f;
@@ -916,7 +917,7 @@ float View::hoist(const PartRef& part, const MachineState& s, double now, float 
   r.angle = std::fmod(r.angle - r.speed * passed, 2 * std::numbers::pi_v<float>);
   if (r.depth < 0 || std::abs(r.depth - s.head) > 1) r.depth = s.head;
   // It never goes back up by itself for being a little ahead.
-  if (runs && r.depth < s.head + 0.1) r.depth += passed * kSpeed * (r.depth < s.head - 0.05 ? 1.3f : 1.0f);
+  if (runs && r.depth < s.head + 0.1) r.depth += passed * speed * (r.depth < s.head - 0.05 ? 1.3f : 1.0f);
   const float down = float(std::fmod(r.depth, double(DrillLook::kPipe * kCell)));
   r.hangs = down < r.hangs ? std::max(down, r.hangs - kUp * passed) : down;
   return DrillLook::kRest * kCell + r.hangs;
@@ -1015,7 +1016,7 @@ void View::work(DVec3 eye, WorldId on, double now, const ScreenView::Touch& touc
           const Pose turned{pose.at + DVec3(pose.turn.turn(d.pivot)), pose.turn * Camera::about({0, 0, 1}, r.angle)};
           std::ranges::copy(placed(turned, {1, 1, 1}, eye), i.model);
         } else if (d.moves == Moves::Hoist || d.moves == Moves::String || d.moves == Moves::Rope) {
-          if (!hangs) hangs = hoist(w.part, s, now, d.grow);
+          if (!hangs) hangs = hoist(w.part, s, now, d.grow, w.model->drills);
           const bool rope = d.moves == Moves::Rope;
           const Quat turn = d.moves == Moves::String ? Camera::about({0, 1, 0}, rotors_[{w.part.construct, w.part.part}].angle) : Quat{};
           const Pose there{pose.at + DVec3(pose.turn.turn(d.pivot - Vec3{0, rope ? 0 : *hangs, 0})), pose.turn * turn};

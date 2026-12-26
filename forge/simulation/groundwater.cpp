@@ -198,7 +198,7 @@ void Simulation::World::seep(Land& in) {
 /// It drills until it stands well in the water, and pumps from then on, into a
 /// tank of its own that presses it into the pipes.
 void Simulation::World::pumpWells(double seconds) {
-  constexpr double kSpeed = 0.5;
+  constexpr double kSpeed = PartDef::kDrills;
   for (const auto [e, well, sump, plumbing, machine] : registry.view<WaterWell, Sump, Plumbing, Machine>().each()) {
     Land& in = on(e);
     Seep& s = well.round;

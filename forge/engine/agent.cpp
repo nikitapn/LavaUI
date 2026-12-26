@@ -270,6 +270,7 @@ const char* said(Outcome o) {
     case Outcome::NoRoom: return "something is built there";
     case Outcome::InTheWay: return "somebody stands there";
     case Outcome::WrongPipe: return "that would join pipes of different fluids";
+    case Outcome::NoWell: return "that goes on a well that an oil rig drilled";
     case Outcome::WrongVolts: return "that needs a transformer between";
     case Outcome::CableTooLong: return "too long for a cable";
     case Outcome::NoPower: return "no power";

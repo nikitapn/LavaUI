@@ -283,6 +283,7 @@ class View {
     std::vector<Drawn> pieces;
     bool blocks = false, moves = false;
     float travel = 0;  ///< of its panel, m
+    float drills = 0;  ///< how fast it goes down, m/s
   };
   /// A part of which something moves or shines.
   struct Working {
@@ -303,7 +304,7 @@ class View {
     std::vector<DVec3> ears;
   };
   /// Where the hook of a drill is, m under the wheel.
-  float hoist(const PartRef& part, const MachineState& s, double now, float grow);
+  float hoist(const PartRef& part, const MachineState& s, double now, float grow, float speed);
   struct WellLook {
     DVec3 at;
     WorldId on = 0;

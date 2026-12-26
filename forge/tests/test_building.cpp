@@ -926,7 +926,7 @@ struct Drilled : Touched {
   std::filesystem::path parts() override {
     const auto file = partsWithPumps(400);
     std::string all = textOf(file);
-    const std::string draws = "\"watts\": 3000";
+    const std::string draws = "\"watts\": 1500";
     all.replace(all.find(draws), draws.size(), "\"watts\": 100");
     std::ofstream(file) << all;
     return file;
@@ -942,7 +942,7 @@ TEST_F(Drilled, ACoreIsShownOnTheScreenThatIsTiedToTheDrill) {
   EXPECT_EQ(shows().layout, ScreenLayout::ready(gate, turbine));
 
   ASSERT_EQ(sim->tie({machine(screen), machine(drill)}), Outcome::Done);
-  run(660);
+  run(360);
   EXPECT_NEAR(of(drill).head, 5, 1);
   EXPECT_EQ(shows().layout.title, "CORE LOGS");
   const Reading some = reads("core-1");
@@ -950,6 +950,18 @@ TEST_F(Drilled, ACoreIsShownOnTheScreenThatIsTiedToTheDrill) {
   ASSERT_GE(some.beds.size(), 2u);
   EXPECT_EQ(some.beds[0].is, Rock::Soil);
   EXPECT_EQ(some.beds.back().to, some.value);
+  // An oil rig has nothing to say about the rock.
+  const PartRef rig = put("drill.oil", {60, -4, 90}, c).part;
+  ASSERT_TRUE(machine(rig));
+  const ScreenLayout logs = shows().layout;
+  ASSERT_EQ(sim->design({machine(screen), ScreenLayout::cores(std::array{rig})}), Outcome::Done);
+  run(12);
+  EXPECT_EQ(reads("core-1").is, Reading::Is::Nothing);
+  EXPECT_TRUE(reads("core-1").beds.empty());
+  ASSERT_EQ(sim->unbuild(rig), Outcome::Done);
+  ASSERT_EQ(sim->design({machine(screen), std::nullopt}), Outcome::Done);
+  run(12);
+  EXPECT_EQ(shows().layout, logs);
   // The hole is there, a metre wide and as deep as that.
   const DVec3 mouth = std::get<PlumbingSpec>(*sim->thing(machine(drill))).at;
   const auto hollow = [&](double x, double under) { return *sim->ground(mouth + DVec3{x, 0.5, 0}) < -0.5 - under; };

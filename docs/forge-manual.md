@@ -122,8 +122,8 @@ Oil gathers where layers are pushed up into an **anticline dome**—specifically
 ```
 
 ### How to Find an Oil Trap
-1. **Place a Core Drill (`drill.core`):** Supply it with power. It cuts a real 1 m hole straight down at `0.5 m/s` (up to `150 m`) and logs every rock layer it crosses. Because it has no drilling mud, it automatically stops `1 m` into oil if it hits a reservoir.
-2. **Connect an HMI Touchscreen (`logic.hmi`):** Tie a screen to your core drill. It displays a **strata graph** of the **6 nearest core drills side-by-side, aligned by elevation**.
+1. **Place an Exploration Drill (`drill.core`, 1.5 kW):** Supply it with power. It cuts a real 1 m hole straight down at `1 m/s` (up to `150 m`) and logs every rock layer it crosses. Because it has no drilling mud, it automatically stops `1 m` into oil if it hits a reservoir.
+2. **Connect an HMI Touchscreen (`logic.hmi`):** Tie a screen to your drill. It displays a **strata graph** of the **6 nearest exploration drills side-by-side, aligned by elevation**.
 3. **Walk up the dome:** Compare the elevation of the **shale** layer across two or three spaced cores:
    - If the shale sits **higher** in Core B than in Core A, the dome rises toward Core B.
    - Drill further in that direction to triangulate the crest until a core logs **`OIL`**.
@@ -137,10 +137,10 @@ Oil gathers where layers are pushed up into an **anticline dome**—specifically
 
 ## 5. Drilling & Well Control
 
-Once a core drill confirms oil beneath your feet, bring in heavy equipment. **Do not rush—a careless drill string will blow out.**
+Once an exploration drill confirms oil beneath your feet, bring in heavy equipment. **Do not rush—a careless drill string will blow out.**
 
 ### Required Wellsite Setup
-1. **Oil Rig (`drill.oil`, 8 kW):** Place over the target spot. Drills down to `200 m` (stopping `5 m` into the oil layer).
+1. **Oil Rig (`drill.oil`, 8 kW):** Place over the target spot. Drills down to `200 m` (stopping `5 m` into the oil layer). It logs no rock, so find the oil first.
 2. **Mud Tank (`drill.mud`):** Place within **`15 m`** of the rig and pipe water into it so it can mix fresh drilling mud.
    - Without mud, rock cuttings jam the bit after **3 m**.
    - Excavated cuttings are dumped in a growing cone off the end of the mud tank's conveyor.
@@ -170,7 +170,7 @@ Wellhead (well.head) ──► Oil Separator (oil.separator) ──► Storage T
                            Produced Water
 ```
 
-1. **Wellhead (`well.head`):** Snaps directly onto the drilled hole. Use its **choke** to regulate flow—opening it too wide can still trigger a blowout, and if downstream tanks are full the well holds its pressure safely.
+1. **Wellhead (`well.head`):** Snaps directly onto the hole that an Oil Rig drilled, and fits nowhere else. Use its **choke** to regulate flow—opening it too wide can still trigger a blowout, and if downstream tanks are full the well holds its pressure safely.
 2. **Oil Separator (`oil.separator`):** Raw well fluid is a mix of crude oil, gas, and water. The separator vents/flares gas out the top, sends clean oil out the end (up to `10 l/s`), and drains **produced water** out the side port. *If the water outlet backs up, separation stops.*
 3. **Storage Tank (`pipe.tank.large`, 70 m³):** Buffers oil (or water, never both in the same pipe network).
 4. **Diesel Generator (`power.generator`, 50 kW / 400 V):** Burns refined oil for reliable remote power or dam black-starts.
@@ -192,6 +192,6 @@ Natural reservoir pressure only pushes out about **1/7 of the oil** before the w
 | **Downstream site lost power, generator still running** | A cable melted from sustained overcurrent or arced from over-voltage (`10 kV` on a `400 V` wire). Replace with heavier copper or `Aluminum HV` behind transformers. |
 | **Oil Rig stopped after 3 m** | No `Mud Tank` within `15 m`, or it ran out of mud/water. |
 | **Oil spraying out of the ground** | Uncontrolled kick/blowout. Pull the manual lever on the `Blowout Preventer` within `15 m` (works without power) and increase mud weight. |
-| **Core Drill stopped before 150 m** | It hit oil! Check the attached HMI strata graph—you found the reservoir. |
+| **Exploration Drill stopped before 150 m** | It hit oil! Check the attached HMI strata graph—you found the reservoir. |
 | **HMI shows `NO POWER`** | Wire `400 V` power to the panel (check upstream transformers and cables). |
 | **Separator stopped flowing** | Either the oil storage tank is full, or the **produced water** side port has nowhere to drain. |

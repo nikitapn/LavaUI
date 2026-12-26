@@ -258,7 +258,7 @@ ScreenLayout ScreenLayout::rig(PartRef rig, PartRef preventer, PartRef mud) {
   using Does = Widget::Does;
   ScreenLayout out{"OIL RIG #" + named(rig), {edit()}};
   auto& w = out.widgets;
-  w.push_back({.id = "depth", .is = Is::Gauge, .x = 16, .y = 60, .w = 234, .h = 88, .title = "DEPTH", .reads = Reads::Head, .shows = rig, .hi = 150, .unit = "m", .color = rgb(0xE8A438)});
+  w.push_back({.id = "depth", .is = Is::Gauge, .x = 16, .y = 60, .w = 234, .h = 88, .title = "DEPTH", .reads = Reads::Head, .shows = rig, .hi = 200, .unit = "m", .color = rgb(0xE8A438)});
   w.push_back({.id = "flow", .is = Is::Gauge, .x = 262, .y = 60, .w = 234, .h = 88, .title = "COMES UP THE HOLE", .reads = Reads::Litres, .shows = rig, .hi = 6, .unit = "l/s", .color = rgb(0xF25652)});
   w.push_back({.id = "pressure", .is = Is::Gauge, .x = 16, .y = 158, .w = 234, .h = 88, .title = "PRESSURE, SHUT", .reads = Reads::Pressure, .shows = rig, .hi = 10, .unit = "bar", .color = rgb(0xF25652)});
   w.push_back({.id = "mud", .is = Is::Gauge, .x = 262, .y = 158, .w = 112, .h = 88, .title = "MUD WEIGHT", .reads = Reads::Mud, .shows = rig, .lo = 1, .hi = 2, .unit = "kg/l", .color = rgb(0x9C7B4F)});

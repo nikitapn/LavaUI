@@ -71,6 +71,8 @@ entt::entity Simulation::World::wellAt(WorldId on, DVec3 place, double within) c
   return entt::null;
 }
 
+bool Simulation::World::cased(WorldId on, DVec3 place) const { return wellAt(on, place, kSame) != entt::null; }
+
 EntityId Simulation::World::well(Land& in, DVec3 at, const Well& is, EntityId as) {
   const EntityId made = machine(in, Plumbing{{Is::Well, at}}, at, false, as);
   if (const entt::entity e = directory.find(made); e != entt::null) registry.emplace<Well>(e, is);
@@ -102,7 +104,7 @@ void Simulation::World::logCore(Land& in, DVec3 at, Drill& drill) {
 
 void Simulation::World::drill(double seconds) {
   /// m/s, and how far down it can.
-  constexpr double kSpeed = 0.5, kFar = 150;
+  constexpr double kSpeed = PartDef::kExplores, kFar = 150;
   for (const auto [e, drill, plumbing, machine] : registry.view<Drill, Plumbing, Machine>().each()) {
     const Motor* motor = registry.try_get<Motor>(e);
     // It has no mud to hold oil back with, and stops when it smells it.
@@ -214,7 +216,7 @@ void Simulation::World::spill(Land& in, entt::entity e) {
 void Simulation::World::runWells(double seconds) {
   /// How fast a rig drills, m/s, how far without mud, m, and the mud that a
   /// metre of hole takes, m3.
-  constexpr double kSpeed = 0.5, kDry = 3, kFills = 0.06;
+  constexpr double kSpeed = PartDef::kDrills, kDry = 3, kFills = 0.06;
   struct Over {
     entt::entity rig = entt::null, head = entt::null, preventer = entt::null, injector = entt::null, mud = entt::null;
   };

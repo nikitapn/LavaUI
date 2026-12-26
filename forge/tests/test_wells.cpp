@@ -475,15 +475,54 @@ TEST_F(OilWorld, APreventerShutsItInTimeAndWithoutPower) {
   EXPECT_EQ(sim->machine(wells()[0])->level, 0);
 }
 
-/// A core drill has no mud, and so it stops.
+/// An exploration drill has no mud, and so it stops.
 TEST_F(OilWorld, ACoreDrillStopsAtTheOil) {
   const PartRef drill = over("drill.core", oil.at);
-  run(oil.deep / 0.5 + 20);
+  run(oil.deep + 20);
   EXPECT_FALSE(of(drill).on);
   EXPECT_NEAR(of(drill).head, oil.deep + 1, 0.2);
   EXPECT_TRUE(wells().empty());
   again();
   EXPECT_NEAR(of(drill).head, oil.deep + 1, 0.2);
+}
+
+/// One drill finds it and the other one gets it out, and neither does both.
+TEST_F(OilWorld, OnlyARigMakesAWell) {
+  const auto put = [&](const char* kind) {
+    const PartDef* def = sim->parts()->find(kind);
+    return sim->build({.construct = 0, .pose = {oil.at - DVec3((def->origin() + Vec3{0.5f, 0.5f, 0.5f}) * 0.25f), {}}, .kind = kind, .cell = {0, 0, 0}});
+  };
+  const Pointing at{oil.at + DVec3{3, 4, 2}, normalized(Vec3{-3, -4.0f, -2}), 0, 20};
+  const PartRef drill = over("drill.core", oil.at);
+  run(oil.deep + 5);
+  ASSERT_NEAR(of(drill).head, oil.deep + 1, 0.2);
+  ASSERT_EQ(sim->unbuild(drill), Outcome::Done);
+  run(5);
+  for (const char* kind : {"well.head", "well.injector"}) {
+    EXPECT_EQ(put(kind).outcome, Outcome::NoWell) << kind;
+    const auto ghost = snap(*sim, at, {.kind = kind, .rot = 0});
+    ASSERT_TRUE(ghost);
+    EXPECT_FALSE(ghost->fits) << kind;
+  }
+
+  // The rig goes down the same hole.
+  const PartRef rig = over("drill.oil", oil.at);
+  mud(), set(rig, float(oil.pressure / (9.81 * oil.deep) / 1000 - 1 + 0.06));
+  run(oil.deep / 0.5 + 40);
+  EXPECT_NEAR(of(rig).head, oil.deep + 5, 0.3);
+  ASSERT_EQ(sim->unbuild(rig), Outcome::Done);
+  const auto ghost = snap(*sim, at, {.kind = "well.head", .rot = 0});
+  ASSERT_TRUE(ghost);
+  EXPECT_TRUE(ghost->fits);
+  const auto head = put("well.head");
+  ASSERT_EQ(head.outcome, Outcome::Done);
+  // Taken off, and put back by an undo.
+  Piece piece;
+  for (const PiecesSpec& all : sim->built(oil.at, oil.at, 5))
+    for (const Piece& p : all.pieces)
+      if (all.construct == head.part.construct) piece = p;
+  ASSERT_EQ(sim->unbuild(head.part), Outcome::Done);
+  EXPECT_EQ(sim->build(Assemble{head.part.construct, {oil.at - DVec3((sim->parts()->find("well.head")->origin() + Vec3{0.5f, 0.5f, 0.5f}) * 0.25f), {}}, {}, {piece}}).outcome, Outcome::Done);
 }
 
 }  // namespace

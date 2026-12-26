@@ -35,6 +35,7 @@ const char* why(Outcome o) {
     case Outcome::NoRoom: return "Something is built there.";
     case Outcome::InTheWay: return "Somebody stands there.";
     case Outcome::WrongPipe: return "One line of pipes carries one thing: water, oil, or what comes from a well and has to go through a separator.";
+    case Outcome::NoWell: return "That only fits on a well that an oil rig drilled. The hole of an exploration drill has no casing.";
     case Outcome::WrongVolts: return "Those are made for different voltages: a transformer goes between them.";
     case Outcome::CableTooLong: return "No cable is that long: put a pole between.";
     case Outcome::NoPower: return "It has no power.";

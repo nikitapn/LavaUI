@@ -187,8 +187,10 @@ enum class Outcome : uint8_t {
   NoPower,
   /// One line of pipes is for one of water, oil and what comes from a well.
   WrongPipe,
+  /// A wellhead only fits on the casing that an oil rig leaves.
+  NoWell,
 };
-constexpr Outcome kLastOutcome = Outcome::WrongPipe;
+constexpr Outcome kLastOutcome = Outcome::NoWell;
 
 struct Result {
   EntityId player;

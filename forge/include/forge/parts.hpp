@@ -138,6 +138,11 @@ struct PartDef {
   /// The end of a separator that gives water.
   static constexpr uint8_t kWaterEnd = 2;
   Oil oil = Oil::No;
+  /// How fast one drills, m/s: a small one for a look is soon done.
+  static constexpr double kExplores = 1, kDrills = 0.5;
+  double speed() const { return drill ? kExplores : kDrills; }
+  /// It only works on a well that an oil rig drilled.
+  bool onWell() const { return oil == Oil::Head || oil == Oil::Injector; }
   /// A survey board, with a map on it.
   bool board = false;
   /// A radio mast, so many cells high over the ground.
