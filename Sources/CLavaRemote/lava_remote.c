@@ -2,7 +2,11 @@
 
 #include <curl/curl.h>
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include "lava_keychain.h"
+#else
 #include <libsecret/secret.h>
+#endif
 #include <libssh2.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -456,6 +460,42 @@ int lava_remote_command(lava_remote *remote, const char *url, const char *user,
 
 // ─── Keyring ────────────────────────────────────────────────────────────────
 
+#if defined(__APPLE__)
+
+/// The Keychain's name for a server. Explorer's own: Finder keeps what it
+/// knows under names of its own.
+static void keychain_service(char *out, size_t size, const char *protocol,
+                             const char *server, int port) {
+  if (port > 0) {
+    snprintf(out, size, "org.lavaui.LavaExplorer %s://%s:%d", protocol, server, port);
+  } else {
+    snprintf(out, size, "org.lavaui.LavaExplorer %s://%s", protocol, server);
+  }
+}
+
+char *lava_secret_lookup(const char *protocol, const char *server, int port,
+                         const char *user) {
+  char service[512];
+  keychain_service(service, sizeof service, protocol, server, port);
+  return lava_keychain_lookup(service, user, NULL);
+}
+
+int lava_secret_store(const char *protocol, const char *server, int port,
+                      const char *user, const char *password, const char *label) {
+  char service[512];
+  keychain_service(service, sizeof service, protocol, server, port);
+  return lava_keychain_store(service, user, password, label);
+}
+
+int lava_secret_clear(const char *protocol, const char *server, int port,
+                      const char *user) {
+  char service[512];
+  keychain_service(service, sizeof service, protocol, server, port);
+  return lava_keychain_clear(service, user) == 1;
+}
+
+#else
+
 char *lava_secret_lookup(const char *protocol, const char *server, int port,
                          const char *user) {
   GError *error = NULL;
@@ -510,3 +550,5 @@ int lava_secret_clear(const char *protocol, const char *server, int port,
   if (error) g_error_free(error);
   return cleared ? 1 : 0;
 }
+
+#endif

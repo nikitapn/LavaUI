@@ -1,5 +1,7 @@
 #include "lava_mpris.h"
 
+#if defined(__linux__)
+
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -1000,3 +1002,33 @@ void lava_mpris_set_volume(LavaMpris *p, double volume)
   struct LavaMprisCmd cmd = {.kind = CMD_SET_VOLUME, .dbl = volume};
   queue_push(p, cmd);
 }
+
+#else // !__linux__
+
+// There is no session bus with players on it. No handle is what `MprisSession`
+// gets on a Linux machine without one, too: nothing is ever present.
+
+LavaMpris *lava_mpris_create(LavaMprisUpdateFn cb, void *user) {
+  return lava_mpris_create_with_flags(cb, user, 0);
+}
+LavaMpris *lava_mpris_create_with_flags(LavaMprisUpdateFn cb, void *user,
+                                        unsigned flags) {
+  (void)cb;
+  (void)user;
+  (void)flags;
+  return 0;
+}
+void lava_mpris_destroy(LavaMpris *p) { (void)p; }
+void lava_mpris_next(LavaMpris *p) { (void)p; }
+void lava_mpris_previous(LavaMpris *p) { (void)p; }
+void lava_mpris_play_pause(LavaMpris *p) { (void)p; }
+void lava_mpris_play(LavaMpris *p) { (void)p; }
+void lava_mpris_pause(LavaMpris *p) { (void)p; }
+void lava_mpris_stop(LavaMpris *p) { (void)p; }
+void lava_mpris_open_uri(LavaMpris *p, const char *uri) { (void)p; (void)uri; }
+void lava_mpris_seek(LavaMpris *p, int64_t offset_us) { (void)p; (void)offset_us; }
+void lava_mpris_set_position(LavaMpris *p, int64_t position_us) { (void)p; (void)position_us; }
+void lava_mpris_set_volume(LavaMpris *p, double volume) { (void)p; (void)volume; }
+void lava_mpris_transfer_playback(LavaMpris *p) { (void)p; }
+
+#endif
