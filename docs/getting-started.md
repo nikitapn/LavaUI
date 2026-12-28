@@ -100,17 +100,29 @@ maximize buttons, and is moved by its toolbar. `LAVA_FRAME=server` brings the
 system's title bar back. An app of yours gets the same from `LavaHost.open`, and
 draws `WindowControls()` and marks what it is dragged by with `.windowDrag()`.
 
-To have LavaEditor as an app, for Finder and the Dock:
+### Installing the apps
+
+To have them as apps, for Finder, the Dock and Spotlight:
 
 ```bash
-packaging/macos/make-app.sh          # .build/LavaEditor.app; -o FOLDER for elsewhere
+packaging/macos/install.sh                        # all of them, in ~/Applications
+packaging/macos/install.sh LavaExplorer LavaTerm  # these two
+packaging/macos/make-app.sh --all -o FOLDER       # the bundles, somewhere else
 ```
 
-The app carries its libraries, MoltenVK and resources, and needs neither this
+Run it again to update them; one that is open has to be quit and reopened. To remove one,
+drag it to the Trash. Finder offers them under Open With for the files each one
+reads, and changes no defaults: for that, choose the app in a file's Get Info
+and press Change All. LavaExplorer's "Open Terminal Here" starts LavaTerm when
+it is installed, else Terminal.
+
+Each app carries its libraries, MoltenVK and resources, and needs neither this
 checkout nor Homebrew. It runs on the macOS its libraries were built for and
 later, and Homebrew's are built for the system they were installed on; the
-script prints which that is. It is signed ad hoc: fine on the Mac that made it,
-while a downloaded copy would be stopped by Gatekeeper.
+script prints which that is. They are signed ad hoc: fine on the Mac that made
+them, while a downloaded copy would be stopped by Gatekeeper. macOS knows such
+an app by its exact contents, so after an update it asks again for access to
+folders and to passwords saved in the Keychain.
 
 Files and folders open in it from Finder's Open With or dropped on its Dock
 icon. `ripgrep`, language servers and `tmux` are still the ones installed on

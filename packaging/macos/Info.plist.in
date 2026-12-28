@@ -3,68 +3,19 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleExecutable</key><string>LavaEditor</string>
-  <key>CFBundleIconFile</key><string>LavaEditor</string>
-  <key>CFBundleIdentifier</key><string>dev.lavaui.LavaEditor</string>
+  <key>CFBundleExecutable</key><string>@APP@</string>
+  <key>CFBundleIconFile</key><string>@APP@</string>
+  <key>CFBundleIdentifier</key><string>dev.lavaui.@APP@</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>LavaEditor</string>
+  <key>CFBundleName</key><string>@APP@</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
   <key>CFBundleVersion</key><string>@BUILD@</string>
-  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>LSApplicationCategoryType</key><string>@CATEGORY@</string>
   <key>LSMinimumSystemVersion</key><string>@MINIMUM_SYSTEM@</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <!-- Alternate: offered in Open With, never the default unless chosen. -->
-  <key>CFBundleDocumentTypes</key>
-  <array>
-    <dict>
-      <key>CFBundleTypeName</key><string>LavaEditor workspace</string>
-      <key>CFBundleTypeRole</key><string>Editor</string>
-      <key>LSHandlerRank</key><string>Owner</string>
-      <key>LSItemContentTypes</key>
-      <array><string>dev.lavaui.workspace</string></array>
-    </dict>
-    <dict>
-      <key>CFBundleTypeName</key><string>Text or source file</string>
-      <key>CFBundleTypeRole</key><string>Editor</string>
-      <key>LSHandlerRank</key><string>Alternate</string>
-      <key>LSItemContentTypes</key>
-      <array>
-        <string>public.text</string>
-        <string>public.source-code</string>
-        <string>public.script</string>
-        <string>public.json</string>
-        <string>public.xml</string>
-        <string>public.yaml</string>
-        <string>net.daringfireball.markdown</string>
-        <string>com.apple.property-list</string>
-        <!-- Makefile, .gitignore, .toml: names macOS has no type for. -->
-        <string>public.data</string>
-      </array>
-    </dict>
-    <dict>
-      <key>CFBundleTypeName</key><string>Folder</string>
-      <key>CFBundleTypeRole</key><string>Viewer</string>
-      <key>LSHandlerRank</key><string>Alternate</string>
-      <key>LSItemContentTypes</key>
-      <array><string>public.folder</string></array>
-    </dict>
-  </array>
-  <key>UTExportedTypeDeclarations</key>
-  <array>
-    <dict>
-      <key>UTTypeIdentifier</key><string>dev.lavaui.workspace</string>
-      <key>UTTypeDescription</key><string>LavaEditor workspace</string>
-      <key>UTTypeConformsTo</key>
-      <array><string>public.json</string></array>
-      <key>UTTypeTagSpecification</key>
-      <dict>
-        <key>public.filename-extension</key>
-        <array><string>lava-workspace</string></array>
-      </dict>
-    </dict>
-  </array>
+@DOCUMENTS@
 </dict>
 </plist>

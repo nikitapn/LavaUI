@@ -39,8 +39,8 @@ Writes under your XDG dirs:
 
 Apps that speak the compositor control plane get `Exec=env LAVA_CLIENT=1 …`.
 
-On a Mac, `packaging/macos/make-app.sh` makes a self-contained
-`LavaEditor.app` instead (`docs/getting-started.md`, LavaUI on a Mac).
+On a Mac, `packaging/macos/make-app.sh` makes self-contained `.app` bundles
+instead (`docs/getting-started.md`, Installing the apps).
 
 ## Add an app
 
