@@ -28,10 +28,22 @@ public enum DropBridge {
     /// reads them from the engine instead.
     nonisolated(unsafe) public static var provider: (@Sendable (UInt32) -> [String])?
 
+    /// What the drop being delivered was asked to do; see `DropRouter.operation`.
+    /// Installed where the system says.
+    nonisolated(unsafe) static var operation: (() -> DropOperation?)?
+
     static func paths(window: WindowID, editor: Editor) -> [String] {
         if let provider { return provider(window.raw) }
         return editor.droppedFiles(window: window)
     }
+}
+
+/// What the user asked of a drop, holding a key while dragging.
+public enum DropOperation: Sendable, Equatable {
+    /// Option: a copy, wherever it lands.
+    case copy
+    /// Command: a move, wherever it lands.
+    case move
 }
 
 /// Registers `perform` as the drop handler for the content's root layout box.
@@ -39,10 +51,10 @@ public struct DropTargetView<Content: View>: PrimitiveView {
     /// Called with the dropped files when a drag is released over the view.
     public var perform: ([URL]) -> Void
     /// Called with `true` when a drag becomes aimed at the view and `false` when it
-    /// leaves, drops or ends elsewhere. Needs a compositor.
+    /// leaves, drops or ends elsewhere. Needs a compositor, or macOS.
     public var targeted: ((Bool) -> Void)?
     /// Called once a drag has rested over the view for `DropRouter.springDelay`.
-    /// Needs a compositor.
+    /// Needs a compositor, or macOS.
     public var springLoaded: (() -> Void)?
     /// The view that accepts drops.
     public var content: Content
@@ -122,8 +134,9 @@ extension View {
     /// becomes aimed at this view and `false` as it leaves, is dropped, or
     /// ends elsewhere — the place to light a target up. `springLoaded` runs
     /// once the drag has rested here for `DropRouter.springDelay`, the way a
-    /// tab or a folder opens under a file being carried to it. Both need a
-    /// compositor to say where a drag is; a windowed app gets the drop alone.
+    /// tab or a folder opens under a file being carried to it. Both need
+    /// somebody to say where a drag is, the compositor or macOS; a windowed app
+    /// on Linux gets the drop alone.
     ///
     /// Nested targets resolve innermost first, like the drop itself: a folder
     /// row inside a list is its own target, a file row is not and the list

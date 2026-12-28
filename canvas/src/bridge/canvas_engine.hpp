@@ -186,6 +186,11 @@ class Engine {
   /// Used by the agent socket watcher so TCP requests don't wait on a mouse tick.
   void wakeEventLoop();
 
+  /// `pumpEvents` for an app with windows of its own, without an engine: the
+  /// system may run a loop inside this wait (a drag, on macOS), and frames
+  /// drawn from there need the engine for themselves.
+  static void waitEvents(double timeoutSeconds);
+
   // ─── Windows ─────────────────────────────────────────────────────────────
   //
   // Per-window calls take a trailing `windowId`; 0 means the first window, so
@@ -319,6 +324,17 @@ class Engine {
   U8Vector capturePng(int x, int y, int w, int h, int maxSide = 0,
                       int *outW = nullptr, int *outH = nullptr,
                       uint32_t windowId = 0);
+
+  /// Draws one list to a picture. See `Application::renderImage`. The arrays
+  /// are the bytes of `DrawCommand`s, `GlyphInstance`s, `MeshVertex`es and
+  /// `GradientDesc`s; one that is not whole structs is refused. Empty on
+  /// failure.
+  U8Vector renderImage(const uint8_t *commands, size_t commandBytes,
+                       const uint8_t *glyphs, size_t glyphBytes,
+                       const uint8_t *meshVertices, size_t meshVertexBytes,
+                       const uint8_t *gradients, size_t gradientBytes,
+                       uint32_t width, uint32_t height, float scale,
+                       uint32_t *outW, uint32_t *outH);
 
   /// Inject synthetic pointer events (same queue as GLFW callbacks).
   void pointerMove(float x, float y, uint32_t windowId = 0);

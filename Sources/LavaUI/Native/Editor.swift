@@ -36,6 +36,9 @@ public final class Editor: @unchecked Sendable {
     /// Per-window frame destinations. See `frames(for:)`.
     private var frameSinks: [WindowID: any FrameSink] = [:]
 
+    /// Whether the windows are this process's, rather than a compositor's.
+    private var hasWindows = false
+
     private init() {}
 
     /// Opens a window with its own Vulkan renderer and shows it.
@@ -65,6 +68,7 @@ public final class Editor: @unchecked Sendable {
         editor.prepareCocoaWindow(.main, ownFrame: ownFrame)
         #endif
         editor.engine.setWindowVisible(true)
+        editor.hasWindows = true
         return editor
     }
 
@@ -169,7 +173,36 @@ public final class Editor: @unchecked Sendable {
     /// Drive the window from this thread. `timeout` < 0 blocks until an event
     /// arrives, 0 polls, > 0 waits at most that long. Blocking is what keeps
     /// an idle UI at zero CPU while still waking immediately on input.
-    public func pumpEvents(timeout: Double) { engine.pumpEvents(timeout) }
+    public func pumpEvents(timeout: Double) {
+        #if os(macOS)
+        // Without the engine: AppKit runs a dragging session inside this
+        // wait, and `LavaApp.turnWhileWaiting` draws frames from there. A
+        // second access to `engine` during the first would stop the process.
+        if hasWindows {
+            canvas.Engine.waitEvents(timeout)
+            return
+        }
+        #endif
+        engine.pumpEvents(timeout)
+    }
+
+    /// Ends the press that became a drag somebody else carries.
+    func releasePointer(x: Float, y: Float, window: WindowID) {
+        engine.pointerButton(PointerButton.left, false, x, y, window.raw, 0)
+    }
+
+    /// Draws a drag chip at `scale`: premultiplied RGBA. Nil when this engine
+    /// draws nothing itself, or the chip would not draw.
+    func render(_ chip: DragChipImage, scale: Float) -> (rgba: [UInt8], width: Int, height: Int)? {
+        var width: UInt32 = 0
+        var height: UInt32 = 0
+        let bytes = engine.renderImage(
+            chip.commands, chip.commands.count, chip.glyphs, chip.glyphs.count,
+            chip.meshVertices, chip.meshVertices.count, chip.gradients, chip.gradients.count,
+            chip.width, chip.height, scale, &width, &height)
+        guard bytes.size() > 0 else { return nil }
+        return ((0..<bytes.size()).map { bytes[$0] }, Int(width), Int(height))
+    }
 
     /// Unblock a waiting `pumpEvents` from any thread (agent socket watcher).
     public func wakeEventLoop() { engine.wakeEventLoop() }

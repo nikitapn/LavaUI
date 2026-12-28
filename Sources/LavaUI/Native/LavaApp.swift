@@ -70,6 +70,7 @@ public enum LavaApp {
         #if os(macOS)
         WindowScope.main.drawsOwnChrome = ownFrame
         CocoaWindows.fillBridge()
+        CocoaDrags.fillBridge()
         #endif
 
         // Framework fonts from LavaUI's SPM resources — not the engine tree.
@@ -155,33 +156,11 @@ public enum LavaApp {
 
         let agentServer = makeAgentServer(editor: editor, main: main)
 
-        while editor.isOpen, !windows.isEmpty {
-            // Work posted before this loop existed — `SubscribeWindows` is
-            // subscribed in `open`, the first snapshot races `run` — must be
-            // applied *before* we decide how long to park. Parking first with
-            // that snapshot already queued is how a switcher opens empty and
-            // stays empty until unrelated input happens to drain the queue.
-            MainQueue.drain()
-
-            // Agent wake posts an empty GLFW event, so we can still block
-            // forever when idle (zero CPU) and still answer TCP immediately.
-            //
-            // DBusMenu included: the panel's synchronous calls (GetLayout /
-            // AboutToShow) only complete when GLib is iterated, and a loop
-            // blocked forever with nothing to wake it froze the panel. It used
-            // to cap this wait at 20 ms; `GLibPump` now wakes it through
-            // `MainQueue` when a call actually arrives.
-            var wake = FrameScheduler.timeoutUntilNextWake()
-            // Not for deferred work while a frame is held for its consumer:
-            // that work is waiting for the frame, and the stall polls on its
-            // own wake. Zero here would spin for as long as the stall lasts.
-            let tasksReady = FrameTasks.hasPending && !windows.contains(where: { $0.holdsFrame })
-            if MainQueue.hasPending || ViewInvalidation.isDirty || tasksReady {
-                wake = 0
-            }
-            // Clear any D-Bus work already queued before parking in GLFW.
-            main.menuHost?.poll()
-            editor.pumpEvents(timeout: wake)
+        // One turn of the loop, without the wait.
+        let turn = {
+            guard !Self.isTurning else { return }
+            Self.isTurning = true
+            defer { Self.isTurning = false }
             // Everything from here to the park is one iteration's work. The
             // wait itself is not a zone: an idle app would be all "waiting".
             let iteration = Trace.begin("Loop iteration")
@@ -245,6 +224,38 @@ public enum LavaApp {
             // screen. Each window also marks a set of its own.
             if presented { Trace.frameMark() }
         }
+        Self.turn = turn
+
+        while editor.isOpen, !windows.isEmpty {
+            // Work posted before this loop existed — `SubscribeWindows` is
+            // subscribed in `open`, the first snapshot races `run` — must be
+            // applied *before* we decide how long to park. Parking first with
+            // that snapshot already queued is how a switcher opens empty and
+            // stays empty until unrelated input happens to drain the queue.
+            MainQueue.drain()
+
+            // Agent wake posts an empty GLFW event, so we can still block
+            // forever when idle (zero CPU) and still answer TCP immediately.
+            //
+            // DBusMenu included: the panel's synchronous calls (GetLayout /
+            // AboutToShow) only complete when GLib is iterated, and a loop
+            // blocked forever with nothing to wake it froze the panel. It used
+            // to cap this wait at 20 ms; `GLibPump` now wakes it through
+            // `MainQueue` when a call actually arrives.
+            var wake = FrameScheduler.timeoutUntilNextWake()
+            // Not for deferred work while a frame is held for its consumer:
+            // that work is waiting for the frame, and the stall polls on its
+            // own wake. Zero here would spin for as long as the stall lasts.
+            let tasksReady = FrameTasks.hasPending && !windows.contains(where: { $0.holdsFrame })
+            if MainQueue.hasPending || ViewInvalidation.isDirty || tasksReady {
+                wake = 0
+            }
+            // Clear any D-Bus work already queued before parking in GLFW.
+            main.menuHost?.poll()
+            editor.pumpEvents(timeout: wake)
+            turn()
+        }
+        Self.turn = nil
 
         for window in windows { window.teardown() }
         windows.removeAll()
@@ -257,6 +268,15 @@ public enum LavaApp {
         Self.appRawKey = nil
         agentServer?.close()
     }
+
+    /// The running loop's turn, while there is one.
+    nonisolated(unsafe) private static var turn: (() -> Void)?
+    nonisolated(unsafe) private static var isTurning = false
+
+    /// Takes in events and draws, from a callback that arrives during the
+    /// loop's wait and holds on to it. Does nothing from inside a turn: a file
+    /// panel a handler opened has a loop of its own too.
+    static func turnWhileWaiting() { turn?() }
 
     // ─── Windows ─────────────────────────────────────────────────────────
 

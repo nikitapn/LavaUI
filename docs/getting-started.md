@@ -100,6 +100,11 @@ maximize buttons, and is moved by its toolbar. `LAVA_FRAME=server` brings the
 system's title bar back. An app of yours gets the same from `LavaHost.open`, and
 draws `WindowControls()` and marks what it is dragged by with `.windowDrag()`.
 
+Files are dragged as Finder drags them, in and out of any app that uses
+`.onFileDrag` and `.onDrop`: moved on the same disk and copied to another, with
+Option to copy and Command to move. A drag with the right button, which asks on
+landing, stays within its window.
+
 ### Installing the apps
 
 To have them as apps, for Finder, the Dock and Spotlight:
@@ -112,8 +117,9 @@ packaging/macos/make-app.sh --all -o FOLDER       # the bundles, somewhere else
 
 Run it again to update them; one that is open has to be quit and reopened. To remove one,
 drag it to the Trash. Finder offers them under Open With for the files each one
-reads, and changes no defaults: for that, choose the app in a file's Get Info
-and press Change All. LavaExplorer's "Open Terminal Here" starts LavaTerm when
+reads, and changes no default you have: for that, choose the app in a file's Get
+Info and press Change All. A kind of file no other app opens, such as `.mkv` or
+`.kdbx` on a new Mac, does open in them. LavaExplorer's "Open Terminal Here" starts LavaTerm when
 it is installed, else Terminal.
 
 Each app carries its libraries, MoltenVK and resources, and needs neither this

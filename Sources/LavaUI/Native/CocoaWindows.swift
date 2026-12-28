@@ -19,7 +19,17 @@ final class CocoaWindows: NSObject {
     /// The press a drag starts from. The frame loop asks for the drag after
     /// the event has been dealt with, and AppKit wants the event itself.
     private var lastPress: NSEvent?
+    /// The press, or the last move since. What a file drag starts from.
+    private var lastPointer: NSEvent?
     private var pressMonitor: Any?
+
+    static var lastPointerEvent: NSEvent? { shared.lastPointer }
+
+    static func window(_ id: WindowID) -> NSWindow? { shared.entries[id]?.window }
+
+    static func id(of window: NSWindow) -> WindowID? {
+        shared.entries.first { $0.value.window === window }?.key
+    }
 
     /// Takes note of a window the engine opened, before it is shown.
     nonisolated static func adopt(_ address: UInt, as id: WindowID, ownFrame: Bool) {
@@ -62,11 +72,13 @@ final class CocoaWindows: NSObject {
         entries = entries.filter { $0.value.window != nil }
         entries[id] = Entry(window: window, ownFrame: ownFrame)
         if pressMonitor == nil {
-            pressMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                self?.lastPress = event
+            pressMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged]) { [weak self] event in
+                if event.type == .leftMouseDown { self?.lastPress = event }
+                self?.lastPointer = event
                 return event
             }
         }
+        if let view = window.contentView { CocoaDrags.answer(for: view) }
         guard ownFrame else { return }
         // Hiding the bar gives its height to the content: keep the size asked for.
         let size = window.contentRect(forFrameRect: window.frame).size

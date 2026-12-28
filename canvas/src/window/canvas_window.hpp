@@ -47,6 +47,8 @@ class CanvasWindowHost {
   /// Blocking is the point: an idle UI should cost nothing, and input should
   /// wake the loop immediately rather than after a fixed poll interval.
   void pumpEvents(double timeout);
+  /// The same wait, for a caller that knows there are windows.
+  static void waitEvents(double timeout);
 
   /// Renders and presents one frame. False if the frame failed.
   bool renderFrame();

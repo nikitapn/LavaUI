@@ -2561,7 +2561,12 @@ final class ExplorerSession: @unchecked Sendable {
             ViewInvalidation.markDirty()
             return
         }
-        transfer(urls.map(\.path), into: directory, title: title, mode: .byDevice, own: own)
+        let mode: CopyPlan.Mode = switch DropRouter.operation {
+        case .copy: .copy
+        case .move: .move
+        case nil: .byDevice
+        }
+        transfer(urls.map(\.path), into: directory, title: title, mode: mode, own: own)
     }
 
     /// Copies or moves local `paths` into `directory`: a drop, a paste, a

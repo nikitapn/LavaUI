@@ -948,6 +948,35 @@ void Application::retireFrames()
   TextureManager::getInstance().collectGarbage(retired);
 }
 
+bool Application::renderImage(const canvas::DrawList &list, uint32_t w,
+                              uint32_t h, float scale,
+                              std::vector<uint8_t> &out, uint32_t &outW,
+                              uint32_t &outH) {
+  if (!impl_->deviceUp || w < 1 || h < 1) return false;
+  if (!(scale > 0.f)) scale = 1.f;
+  bool ok = false;
+  try {
+    // Glyphs of the list that no window has shown yet.
+    prepareFrames();
+    AppWindow window(impl_->device, impl_->nextWindowId++, static_cast<int>(w),
+                     static_cast<int>(h));
+    impl_->bringUpWindow(window);
+    if (scale != 1.f) window.renderWindow().resizeTo(w, h, scale);
+    window.renderWindow().setTransparent(true);
+    window.renderWindow().render(list);
+    outW = Impl::devicePixels(w, scale);
+    outH = Impl::devicePixels(h, scale);
+    out.resize(static_cast<size_t>(outW) * outH * 4);
+    window.captureFrame(out.data(), out.size());
+    impl_->device.waitForAllFramesInFlight();
+    ok = true;
+  } catch (const std::exception &ex) {
+    std::cerr << "Application::renderImage: " << ex.what() << '\n';
+  }
+  retireFrames();
+  return ok;
+}
+
 bool Application::repaint(uint32_t windowId) {
   ZoneScopedN("Application::repaint");
   {
