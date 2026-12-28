@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 import CSQLite
 
 public struct NoteHit: Sendable {
@@ -25,7 +26,7 @@ public final class OrgIndex {
     private var db: OpaquePointer?
 
     public init(root: URL, cache: URL) throws {
-        self.root = root.standardizedFileURL
+        self.root = root.normalizedFileURL
         try FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         guard sqlite3_open(cache.path, &db) == SQLITE_OK else { throw failure() }

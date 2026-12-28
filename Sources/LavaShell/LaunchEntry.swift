@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 
 #if canImport(Glibc)
 import Glibc
@@ -129,16 +130,10 @@ extension DesktopEntry {
         // application stays in the process group of a launcher that is about
         // to exit — so anything signalling that group hits it too.
         //
-        // The constant is spelled out because Swift's Glibc overlay does not
-        // export it: it is a `#define` in `spawn.h` rather than an enum, and
-        // the importer only brings across the latter. glibc has had it at
-        // 0x80 since 2.26; a kernel or libc without it ignores the bit, which
-        // costs the new session and nothing else.
-        let spawnSetsid: Int16 = 0x80
-        var attributes = posix_spawnattr_t()
+        var attributes = Spawning.attributes()
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, spawnSetsid)
+        posix_spawnattr_setflags(&attributes, Spawning.newSession)
 
         let cArgv: [UnsafeMutablePointer<CChar>?] =
             argv.map { strdup($0) } + [nil]
@@ -161,7 +156,7 @@ extension DesktopEntry {
             if !workingDirectory.isEmpty { return workingDirectory }
             return ProcessInfo.processInfo.environment["HOME"] ?? ""
         }()
-        var actions = posix_spawn_file_actions_t()
+        var actions = Spawning.fileActions()
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         var isDirectory: ObjCBool = false

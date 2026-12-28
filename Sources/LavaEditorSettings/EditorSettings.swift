@@ -46,8 +46,17 @@ public struct EditorPreferences: Equatable, Sendable {
     /// pattern (`*.mustache`, `Jenkinsfile`) to a language id (`html`).
     public let fileAssociations: [String: String]
 
+    /// A fixed-width face the system can be expected to have.
+    public static var defaultFontFamily: String {
+        #if os(macOS)
+        "Menlo"
+        #else
+        "Noto Sans Mono"
+        #endif
+    }
+
     public static let defaults = Self(
-        fontFamily: "Noto Sans Mono", fontSize: 14, lineHeight: 1.5,
+        fontFamily: defaultFontFamily, fontSize: 14, lineHeight: 1.5,
         cursorBlink: true, vimMode: false, eldocMode: true,
         wordWrap: false, lineNumbers: true, highlightChangedLines: true,
         tabSize: 4, insertSpaces: true, detectIndentation: true, warmSemanticTokens: true, languageIndentation: [:],

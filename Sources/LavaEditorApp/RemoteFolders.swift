@@ -1,5 +1,6 @@
 import Foundation
 import LavaShell
+import LavaSystem
 import LavaUI
 import Observation
 
@@ -229,7 +230,7 @@ final class RemoteOpening {
     static let connectedLine = "LavaEditor: Connected to "
 
     private static var executable: String {
-        (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")) ?? CommandLine.arguments[0]
+        ExecutablePath.own ?? CommandLine.arguments[0]
     }
 
     /// `$XDG_CACHE_HOME/lavaeditor/remote/<destination>.log`, emptied: the

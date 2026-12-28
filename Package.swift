@@ -448,7 +448,7 @@ var targets: [Target] = [
     // which applications are installed, and which picture belongs to each.
     // Pure Foundation — no engine, no control plane — so it is testable
     // without either. See Sources/LavaShell/DesktopEntry.swift.
-    .target(name: "LavaShell"),
+    .target(name: "LavaShell", dependencies: ["LavaSystem"]),
     // libpulse client for the panel volume applet (PulseAudio / PipeWire-Pulse).
     .target(
         name: "CPulse",
@@ -950,7 +950,7 @@ var targets: [Target] = [
         name: "LavaGuestHost",
         dependencies: [
             "LavaUI",
-            .target(name: "CxxCanvas", condition: .when(platforms: [.linux])),
+            .target(name: "CxxCanvas", condition: .when(platforms: [.linux, .macOS])),
         ],
         swiftSettings: interopCxx
     ),
@@ -1013,7 +1013,7 @@ var targets: [Target] = [
         swiftSettings: interopCxx
     ),
     .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
-    .target(name: "LavaOrgNotes", dependencies: ["CSQLite"]),
+    .target(name: "LavaOrgNotes", dependencies: ["CSQLite", "LavaSystem"]),
     .testTarget(name: "LavaOrgNotesTests", dependencies: ["LavaOrgNotes", "LavaEditorSettings"]),
     .target(
         name: "LavaEditorApp",
@@ -1023,7 +1023,7 @@ var targets: [Target] = [
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaSettingsLanguageServer",
             "LavaTerminal", "LavaEditorSyntax",
             "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime", "LavaExtensionProtocol",
-            "LavaBinaryCoding", "LavaImageViewer", "LavaViewCore",
+            "LavaBinaryCoding", "LavaImageViewer", "LavaViewCore", "LavaSystem",
         ] + (haveNprpc ? [Target.Dependency("LavaClient"),
                            "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
@@ -1265,7 +1265,10 @@ if ProcessInfo.processInfo.environment["LAVA_ALL_TARGETS"] != "1" {
         FileManager.default.fileExists(atPath: $0 + "/include/vulkan/vulkan.h")
     }
     if haveVulkan {
-        queue += ["HelloWorld", "LavaCalcApp", "LavaUITests", "LavaTextTests", "LavaMenuTests"]
+        queue += ["HelloWorld", "LavaCalcApp", "LavaUITests", "LavaTextTests", "LavaMenuTests",
+                  "LavaEditor", "LavaEditorAppTests", "LavaEditorSyntaxTests", "LavaEditorSettingsTests",
+                  "LavaTerminalTests", "LavaGuestHostTests", "LavaGuestRuntimeTests", "LavaAgentCoreTests",
+                  "LavaDiffCoreTests", "LavaShellTests", "LavaViewCoreTests", "LavaOrgNotesTests"]
     }
     while let name = queue.popLast() {
         guard let target = byName[name], kept.insert(name).inserted else { continue }

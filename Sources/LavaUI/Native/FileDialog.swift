@@ -23,7 +23,8 @@ import UniformTypeIdentifiers
 /// Blocks the calling thread until the user picks or cancels, same as any
 /// native modal dialog; call it from the main loop between frames, not from
 /// a paint closure. Returns `nil` on cancel, on a platform with no backend,
-/// or with no picker installed (macOS uses the system's panel) — callers should treat all three the same way
+/// or with no picker installed (macOS uses the system's panel, unless
+/// `LAVA_FILE_CHOOSER` names another) — callers should treat all three the same way
 /// ("no file chosen"), not surface them as distinct errors.
 public enum FileDialog {
     /// A named group of file types the picker can restrict itself to, such as
@@ -118,6 +119,10 @@ public enum FileDialog {
         }
         return chosen
         #elseif os(macOS)
+        if ProcessInfo.processInfo.environment["LAVA_FILE_CHOOSER"]?.isEmpty == false,
+           let explorer = explorerBinary() {
+            return runExplorer(explorer, request)
+        }
         return MainActor.assumeIsolated { runPanel(request) }
         #else
         return []

@@ -102,6 +102,12 @@ struct TabContextMenu: View {
 
     // Match the panel's desktop program lookup and leave Explorer running on its own.
     static func launchExplorer(at folder: URL) -> Bool {
+        #if os(macOS)
+        let finder = Process()
+        finder.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        finder.arguments = [folder.path]
+        return (try? finder.run()) != nil
+        #else
         let name = "LavaExplorer"
         let directory = CommandLine.arguments.first.map {
             URL(fileURLWithPath: $0).deletingLastPathComponent()
@@ -124,5 +130,6 @@ struct TabContextMenu: View {
             if (try? process.run()) != nil { return true }
         }
         return false
+        #endif
     }
 }

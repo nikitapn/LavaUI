@@ -70,6 +70,9 @@ final class GuestViewPreview: @unchecked Sendable {
             "/usr/local/share/fonts",
             home + "/.local/share/fonts",
             home + "/.fonts",
+            "/System/Library/Fonts",
+            "/Library/Fonts",
+            home + "/Library/Fonts",
         ]
     }()
 

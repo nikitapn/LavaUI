@@ -207,13 +207,7 @@ public struct KeyEvent {
     public var control: Bool { KeyMods.contains(mods, KeyMods.control) }
     /// Whether the key that goes with C, V, Z and A was held: Control, and on
     /// macOS Command too. Control keeps working there, for hands that know it.
-    public var editShortcut: Bool {
-        #if os(macOS)
-        control || superKey
-        #else
-        control
-        #endif
-    }
+    public var editShortcut: Bool { KeyMods.primary(mods) }
     /// Whether Alt was held.
     public var alt: Bool { KeyMods.contains(mods, KeyMods.alt) }
     /// Whether Super (the Windows or Command key) was held.

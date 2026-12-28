@@ -24,11 +24,14 @@ final class WorkspaceTerminalsTests: XCTestCase {
             }))
         XCTAssertNotNil(shell.shellPid)
         shell.resize(cols: 100, rows: 30)
-        shell.write(Data("echo here-$(pwd | wc -c); exit 3\n".utf8))
+        shell.write(Data("echo here-$(($(pwd | wc -c))); exit 3\n".utf8))
         wait(for: [exited], timeout: 10)
         let text = String(decoding: output.data, as: UTF8.self)
         // `pwd` with its newline is the folder's path plus one.
-        XCTAssertTrue(text.contains("here-\(folder.resolvingSymlinksInPath().path.utf8.count + 1)")
+        // macOS has the temporary folder behind /private.
+        let real = folder.path.withCString { realpath($0, nil) }.map { String(cString: $0) } ?? folder.path
+        XCTAssertTrue(text.contains("here-\(real.utf8.count + 1)")
+                      || text.contains("here-\(folder.resolvingSymlinksInPath().path.utf8.count + 1)")
                       || text.contains("here-\(folder.path.utf8.count + 1)"), text)
         XCTAssertEqual(status.data, Data([3]))
         shell.stop()

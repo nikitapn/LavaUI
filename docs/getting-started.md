@@ -41,14 +41,21 @@ The first time, it asks which GPU and keyboard layout to use.
 
 LavaUI apps run on macOS 15 or later in ordinary windows, drawn by the same
 Vulkan engine through MoltenVK. The desktop itself (compositor, panel, dock) is
-Linux only, and so far only HelloWorld and LavaCalc of the apps are built here.
+Linux only, and so far LavaEditor, LavaCalc and HelloWorld are the apps built here.
 
 ```bash
 brew install molten-vk vulkan-loader vulkan-headers glfw freetype harfbuzz \
-    fontconfig pkgconf libarchive libgit2
+    fontconfig pkgconf libarchive libgit2 ripgrep
 git submodule update --init
 swift run HelloWorld
+swift run LavaEditor path/to/a/project
 ```
+
+LavaEditor's project search needs `ripgrep`, and agents that outlive its window
+need `tmux`. Its settings are in `~/Library/Application Support/LavaEditor`.
+Command does what Control does for menus, the clipboard and links under the
+pointer; in its terminal Command+C and V are the clipboard's and Control+C is
+the program's.
 
 `CANVAS_VK_VALIDATION=1` works here too, with `brew install
 vulkan-validationlayers` and its directories named:

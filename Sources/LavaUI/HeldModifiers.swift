@@ -18,16 +18,19 @@ public enum HeldModifiers {
     /// Returns whether `control` changed.
     @discardableResult
     static func noteKey(_ key: Int32, isPress: Bool, mods: Int32) -> Bool {
-        let held = key == KeyCode.leftControl || key == KeyCode.rightControl
-            ? isPress
-            : KeyMods.contains(mods, KeyMods.control)
+        var own = key == KeyCode.leftControl || key == KeyCode.rightControl
+        #if os(macOS)
+        // Command, which is what a Mac user holds for a link.
+        own = own || key == KeyCode.leftSuper || key == KeyCode.rightSuper
+        #endif
+        let held = own ? isPress : KeyMods.primary(mods)
         return set(held)
     }
 
     /// From a press, whose modifiers are the state at the press.
     @discardableResult
     static func notePress(mods: Int32) -> Bool {
-        set(KeyMods.contains(mods, KeyMods.control))
+        set(KeyMods.primary(mods))
     }
 
     /// The pointer left the window; see the type's note.

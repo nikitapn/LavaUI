@@ -1,5 +1,4 @@
 import Foundation
-import Glibc
 import LavaModelRuntime
 import LavaUI
 import Observation
@@ -247,7 +246,7 @@ final class ExtensionLogFiles: @unchecked Sendable {
         var bytes = Array(text.utf8)
         var offset = 0
         while offset < bytes.count {
-            let n = bytes.withUnsafeMutableBytes { Glibc.write(fd, $0.baseAddress! + offset, $0.count - offset) }
+            let n = bytes.withUnsafeMutableBytes { Foundation.write(fd, $0.baseAddress! + offset, $0.count - offset) }
             guard n > 0 else { return }
             offset += n
         }

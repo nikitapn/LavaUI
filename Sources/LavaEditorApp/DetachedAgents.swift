@@ -1,5 +1,5 @@
 import Foundation
-import Glibc
+import LavaSystem
 import LavaTermCore
 
 enum AgentTerminalKind: String, Codable, Sendable {
@@ -46,7 +46,7 @@ struct DetachedAgents: Sendable {
     static let local: DetachedAgents? = {
         let environment = ProcessInfo.processInfo.environment
         let path = environment["PATH"] ?? ""
-        let directories = path.split(separator: ":").map(String.init) + ["/usr/bin", "/usr/local/bin"]
+        let directories = path.split(separator: ":").map(String.init) + ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
         var socket = ["-L", "lavaeditor-agents"]
         if let runtime = environment["XDG_RUNTIME_DIR"], runtime.hasPrefix("/") {
             let path = URL(fileURLWithPath: runtime).appendingPathComponent("lavaeditor-agents.sock").path
@@ -126,16 +126,19 @@ struct DetachedAgents: Sendable {
         let argv = ([program] + commandArguments(args)).map { strdup($0) } + [nil]
         defer { for arg in argv { free(arg) } }
 
-        var actions = posix_spawn_file_actions_t()
+        var actions = Spawning.fileActions()
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, ends[1], STDOUT_FILENO)
         posix_spawn_file_actions_adddup2(&actions, ends[1], STDERR_FILENO)
-        posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+        var attributes = Spawning.attributes()
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        Spawning.keepOnlyStdio(&actions, &attributes)
 
         var client: pid_t = 0
-        let failure = posix_spawn(&client, program, &actions, nil, argv, Glibc.environ)
+        let failure = posix_spawn(&client, program, &actions, &attributes, argv, Spawning.environment)
         close(ends[1])
         guard failure == 0 else { throw commandError(failure) }
         let data = FileHandle(fileDescriptor: ends[0]).readDataToEndOfFile()

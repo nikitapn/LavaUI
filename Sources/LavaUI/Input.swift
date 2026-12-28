@@ -201,6 +201,16 @@ public enum KeyMods {
         (mods & flag) != 0
     }
 
+    /// Whether the key that goes with C and V, and turns a name under the
+    /// pointer into a link, is held: Control, and on macOS Command too.
+    public static func primary(_ mods: Int32) -> Bool {
+        #if os(macOS)
+        contains(mods, control | superKey)
+        #else
+        contains(mods, control)
+        #endif
+    }
+
     /// Whether both Control and Shift are held.
     public static func controlShift(_ mods: Int32) -> Bool {
         contains(mods, control) && contains(mods, shift)

@@ -1,5 +1,4 @@
 import Foundation
-import Glibc
 
 /// Read-only queries over the Codex CLI's newline-delimited stdio protocol.
 public struct CodexAppServer {
@@ -203,6 +202,11 @@ public struct CodexAppServer {
             data.append(10)
             // If the CLI exits before reading the request, write must report
             // EPIPE without delivering SIGPIPE to the editor.
+            #if canImport(Darwin)
+            // No sigtimedwait to take a blocked one back with; the descriptor
+            // can be told not to raise it.
+            _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
+            #endif
             var mask = sigset_t()
             var previous = sigset_t()
             sigemptyset(&mask)
@@ -215,12 +219,14 @@ public struct CodexAppServer {
                 var offset = 0
                 while offset < buffer.count {
                     try wait(input, for: Int16(POLLOUT))
-                    let count = Glibc.write(input.fileDescriptor, base.advanced(by: offset), buffer.count - offset)
+                    let count = Foundation.write(input.fileDescriptor, base.advanced(by: offset), buffer.count - offset)
                     if count < 0, errno == EINTR || errno == EAGAIN { continue }
+                    #if canImport(Glibc)
                     if count < 0, errno == EPIPE, sigismember(&previous, SIGPIPE) == 0 {
                         var immediate = timespec()
                         _ = sigtimedwait(&mask, nil, &immediate)
                     }
+                    #endif
                     guard count > 0 else { throw RPCFailure.disconnected }
                     offset += count
                 }
@@ -236,7 +242,7 @@ public struct CodexAppServer {
                     return line
                 }
                 try wait(output, for: Int16(POLLIN))
-                let count = Glibc.read(output.fileDescriptor, &chunk, chunk.count)
+                let count = Foundation.read(output.fileDescriptor, &chunk, chunk.count)
                 if count < 0, errno == EINTR || errno == EAGAIN { continue }
                 guard count > 0 else { throw RPCFailure.disconnected }
                 incoming.append(contentsOf: chunk.prefix(count))
@@ -248,7 +254,7 @@ public struct CodexAppServer {
                 let remaining = Int64(deadline.uptimeNanoseconds) - Int64(DispatchTime.now().uptimeNanoseconds)
                 guard remaining > 0 else { throw RPCFailure.timedOut }
                 var descriptor = pollfd(fd: handle.fileDescriptor, events: events, revents: 0)
-                let result = Glibc.poll(&descriptor, 1, Int32((remaining + 999_999) / 1_000_000))
+                let result = Foundation.poll(&descriptor, 1, Int32((remaining + 999_999) / 1_000_000))
                 if result < 0, errno == EINTR { continue }
                 guard result > 0 else { throw RPCFailure.timedOut }
                 return

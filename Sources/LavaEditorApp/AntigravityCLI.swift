@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 
 struct AntigravityConversation: Equatable, Identifiable, Sendable {
     let id: UUID
@@ -45,20 +46,11 @@ enum AntigravityCLI {
         // agy holds a presence lock for the conversation shown in its TUI.
         // The pane's launch metadata has no ID for a new TUI and can be stale
         // after switching conversations inside it.
-        let process = "/proc/\(panePID)"
-        let descriptors = "\(process)/fd"
-        let files = FileManager.default
-        guard let entries = try? files.contentsOfDirectory(atPath: descriptors) else { return [] }
-        return Set(entries.compactMap { fd in
-            guard let path = try? files.destinationOfSymbolicLink(atPath: "\(descriptors)/\(fd)") else { return nil }
+        return Set(ProcessTable.lockedFiles(of: panePID).compactMap { path in
             let file = URL(fileURLWithPath: path)
             guard file.deletingLastPathComponent().path.hasSuffix("/antigravity-cli/presence"),
                   file.pathExtension == "lock",
-                  let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
-                  let info = try? String(contentsOfFile: "\(process)/fdinfo/\(fd)", encoding: .utf8),
-                  info.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix("lock:") }) else {
-                return nil
-            }
+                  let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { return nil }
             return id
         })
     }

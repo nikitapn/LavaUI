@@ -64,6 +64,9 @@ struct TerminalChoiceTests {
             if let written, !written.isEmpty { break }
             usleep(20_000)
         }
-        #expect(written?.trimmingCharacters(in: .newlines) == folder)
+        // `pwd` in a child knows the folder by its real name.
+        let real = folder.withCString { realpath($0, nil) }
+        defer { free(real) }
+        #expect(written?.trimmingCharacters(in: .newlines) == real.map { String(cString: $0) })
     }
 }

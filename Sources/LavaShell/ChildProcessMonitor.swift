@@ -1,5 +1,4 @@
 import Foundation
-import Glibc
 
 /// Owns only children handed to it by DesktopEntry.launch. Other subprocess
 /// users (including Foundation.Process) keep their own exit statuses.

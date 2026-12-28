@@ -13,7 +13,7 @@ swift build --product lava-editor-host
 swift test
 ```
 
-On macOS the package holds only the host, what it depends on and their tests; `LAVA_ALL_TARGETS=1` brings the rest back. What differs there is in [LavaSystem](../Sources/LavaSystem/Platform.swift) (arguments and paths that Foundation would alter), [LavaFolderEvents](../Sources/LavaFolderEvents/FolderEvents.swift) (FSEvents for inotify) and [PtySession](../Sources/LavaTermCore/PtySession.swift) (`posix_spawn` for `fork`). The sections below are the assessment as written before the port.
+On macOS the package holds the host, LavaUI with the apps built there ([Getting started](getting-started.md#lavaui-on-a-mac)), what those depend on and their tests; `LAVA_ALL_TARGETS=1` brings the rest back. What differs there is in [LavaSystem](../Sources/LavaSystem/Platform.swift) (arguments and paths that Foundation would alter), [LavaFolderEvents](../Sources/LavaFolderEvents/FolderEvents.swift) (FSEvents for inotify) and [PtySession](../Sources/LavaTermCore/PtySession.swift) (`posix_spawn` for `fork`). The sections below are the assessment as written before the port.
 
 ## What runs where
 
