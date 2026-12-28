@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import CoreServices
+#endif
 
 /// Which terminal "Open Terminal Here" starts, and starting it in a folder.
 ///
@@ -39,8 +42,26 @@ public enum TerminalChoice {
     public static func open(
         in directory: String, entries: [DesktopEntry] = DesktopEntry.installed()
     ) -> Bool {
+        #if os(macOS)
+        // No desktop entries there: LavaTerm.app, or the system's Terminal.
+        // The first is a window to a process, hence `-n`.
+        if choose(from: entries) == nil {
+            let house = LSCopyApplicationURLsForBundleIdentifier("dev.lavaui.LavaTerm" as CFString, nil)
+            return openFolder(directory, with: house != nil
+                ? ["-n", "-b", "dev.lavaui.LavaTerm"] : ["-b", "com.apple.Terminal"])
+        }
+        #endif
         guard var entry = choose(from: entries) else { return false }
         entry.workingDirectory = directory
         return entry.launch()
     }
+
+    #if os(macOS)
+    private static func openFolder(_ directory: String, with application: [String]) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = application + [directory]
+        return (try? process.run()) != nil
+    }
+    #endif
 }

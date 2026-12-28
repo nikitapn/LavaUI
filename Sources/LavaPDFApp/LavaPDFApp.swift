@@ -36,6 +36,9 @@ struct LavaPDFApp {
         if let path = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) {
             session.open(path: path)
         }
+        LavaHost.onOpenFiles { paths in
+            if let path = paths.first { session.open(path: path) }
+        }
 
         LavaHost.run(
             editor: editor,

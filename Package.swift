@@ -1018,7 +1018,7 @@ var targets: [Target] = [
     // Runtime host selection stays above LavaUI so NPRPC remains optional.
     .target(
         name: "LavaHost",
-        dependencies: ["LavaUI"]
+        dependencies: ["LavaUI", "LavaSystem"]
             + (haveNprpc ? [Target.Dependency("LavaClient"),
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
         swiftSettings: interopCxx + (haveNprpc ? [.define("LAVA_HAS_CLIENT")] : [])

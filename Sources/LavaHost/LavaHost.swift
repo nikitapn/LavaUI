@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 import LavaUI
 #if LAVA_HAS_CLIENT
 import LavaClient
@@ -35,6 +36,9 @@ public enum LavaHost {
         let serverFrame =
             ProcessInfo.processInfo.environment["LAVA_FRAME"] == "server"
         guard isClient else {
+            #if os(macOS)
+            prepareForFinder()
+            #endif
             return LavaApp.open(
                 title: title, assetsRoot: assetsRoot,
                 width: width, height: height, ownFrame: !serverFrame
@@ -54,6 +58,41 @@ public enum LavaHost {
             Data("LAVA_CLIENT=1 requires the LavaClient product\n".utf8)
         )
         return nil
+        #endif
+    }
+
+    #if os(macOS)
+    /// What a shell gives an app and Finder does not: a language, so that
+    /// file names are not taken for bytes, and a folder to be in.
+    private static func prepareForFinder() {
+        LaunchEnvironment.completeLanguage()
+        if Bundle.main.bundleURL.pathExtension == "app",
+           FileManager.default.currentDirectoryPath == "/" {
+            FileManager.default.changeCurrentDirectoryPath(NSHomeDirectory())
+        }
+        CocoaOpenFiles.install()
+    }
+    #endif
+
+    /// The files and folders Finder started this app with, once `open` has
+    /// returned. Finder does not pass them as arguments. Empty elsewhere, where
+    /// they are in `CommandLine.arguments`.
+    public static func takeLaunchFiles() -> [String] {
+        #if os(macOS)
+        CocoaOpenFiles.takePending().map(\.path)
+        #else
+        []
+        #endif
+    }
+
+    /// Hears files opened with this app: the ones it was started with, at once,
+    /// and those opened, or dropped on its Dock icon, while it runs. Only ever
+    /// called on macOS; elsewhere each open starts a process of its own.
+    public static func onOpenFiles(_ open: @escaping ([String]) -> Void) {
+        #if os(macOS)
+        let started = takeLaunchFiles()
+        if !started.isEmpty { open(started) }
+        CocoaOpenFiles.onOpen { open($0.map(\.path)) }
         #endif
     }
 

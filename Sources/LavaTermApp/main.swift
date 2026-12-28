@@ -42,7 +42,14 @@ guard let mono else {
     exit(1)
 }
 
-let session = TerminalSession()
+// "Open Terminal Here" and a folder dropped on the Dock icon, on macOS.
+// Elsewhere the folder is the one this process was started in.
+let session = TerminalSession(workingDirectory: LavaHost.takeLaunchFiles().first.map {
+    var isFolder: ObjCBool = false
+    let url = URL(fileURLWithPath: $0)
+    return FileManager.default.fileExists(atPath: $0, isDirectory: &isFolder) && isFolder.boolValue
+        ? url : url.deletingLastPathComponent()
+})
 FrameTasks.after {
     session.start {
         LavaApp.closeWindow(.main)

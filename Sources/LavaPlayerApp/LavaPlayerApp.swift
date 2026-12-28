@@ -50,6 +50,7 @@ struct LavaPlayerApp {
         FrameTasks.after {
             started = session.start()
             if !started { exit(1) }
+            LavaHost.onOpenFiles { session.open(paths: $0) }
         }
 
         LavaHost.run(

@@ -16,17 +16,22 @@ package enum LaunchEnvironment {
     /// Call once, before anything reads the environment. Does nothing when
     /// `PATH` is not launchd's: a terminal, or the user, already set it.
     package static func complete() {
-        let environment = ProcessInfo.processInfo.environment
-        guard isLaunchdDefault(environment["PATH"]) else { return }
-        if ["LC_ALL", "LC_CTYPE", "LANG"].allSatisfy({ environment[$0] == nil }) {
-            setenv("LANG", language(), 1)
-        }
+        guard isLaunchdDefault(ProcessInfo.processInfo.environment["PATH"]) else { return }
+        completeLanguage()
         reading.enter()
         Thread.detachNewThread {
             defer { reading.leave() }
             guard let path = loginPath(shell: shell()) else { return }
             setenv("PATH", merged(path, with: getenv("PATH").map { String(cString: $0) } ?? ""), 1)
         }
+    }
+
+    /// The locale alone, for an app that looks no programs up. Leaves one that
+    /// is set.
+    package static func completeLanguage() {
+        let environment = ProcessInfo.processInfo.environment
+        guard ["LC_ALL", "LC_CTYPE", "LANG"].allSatisfy({ environment[$0] == nil }) else { return }
+        setenv("LANG", language(), 1)
     }
 
     /// Blocks until `PATH` is the user's, or their shell has had its time.
