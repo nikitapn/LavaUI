@@ -2,6 +2,7 @@ import Foundation
 import LavaShell
 import LavaHost
 import LavaPlayerCore
+import LavaSystem
 import LavaUI
 import Observation
 
@@ -178,7 +179,7 @@ final class PlayerSession: @unchecked Sendable {
         let folder = (path as NSString).deletingLastPathComponent
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["xdg-open", folder]
+        process.arguments = [Desktop.openProgram, folder]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] process in

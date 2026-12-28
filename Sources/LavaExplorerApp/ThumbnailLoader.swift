@@ -1,9 +1,9 @@
 import Foundation
 import LavaExplorerCore
+import LavaSystem
 import LavaUI
 
 #if canImport(Glibc)
-import Glibc
 #endif
 
 /// Thumbnails for the rows on screen, made on workers and kept in the shared
@@ -74,10 +74,8 @@ final class ThumbnailLoader: @unchecked Sendable {
 
     private let cacheRoot = ThumbnailCache.root
     private let linkFolder: String? = {
-        guard let runtime = ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"],
-              runtime.hasPrefix("/")
-        else { return nil }
-        let folder = runtime + "/lava-thumbnails"
+        guard let runtime = Desktop.runtimeFolder else { return nil }
+        let folder = (runtime as NSString).appendingPathComponent("lava-thumbnails")
         mkdir(folder, 0o700)
         return folder
     }()

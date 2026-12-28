@@ -1,5 +1,4 @@
 import Foundation
-import Glibc
 import KDBXKit
 
 public enum VaultError: Error, LocalizedError {
@@ -399,7 +398,7 @@ private enum PrivateVaultFile {
         try data.withUnsafeBytes { bytes in
             var written = 0
             while written < bytes.count {
-                let count = Glibc.write(fd, bytes.baseAddress!.advanced(by: written), bytes.count - written)
+                let count = Foundation.write(fd, bytes.baseAddress!.advanced(by: written), bytes.count - written)
                 if count < 0 && errno == EINTR { continue }
                 guard count > 0 else { throw VaultError.cannotSave }
                 written += count

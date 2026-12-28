@@ -223,7 +223,11 @@ public final class SpotifyOAuth: @unchecked Sendable {
 
     private func openBrowser(_ url: URL) {
         let process = Process()
+        #if os(macOS)
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        #else
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xdg-open")
+        #endif
         process.arguments = [url.absoluteString]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

@@ -64,7 +64,7 @@ private func syntheticLog(lines: Int) -> Data {
     } catch let error as LogFile.LoadError {
         #expect("\(error)".contains(url.path))
         // The underlying reason, not just "could not read".
-        #expect("\(error)".lowercased().contains("doesn’t exist"))
+        #expect(["doesn’t exist", "no such file"].contains { "\(error)".lowercased().contains($0) })
     } catch {
         Issue.record("wrong error type: \(error)")
     }

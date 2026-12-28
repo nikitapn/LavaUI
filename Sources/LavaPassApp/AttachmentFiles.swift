@@ -1,7 +1,7 @@
 import Foundation
-import Glibc
 import LavaPassCore
 import LavaShell
+import LavaSystem
 
 /// Only explicit attachment-open actions create these owner-only directories.
 /// Track them before exporting so a simultaneous lock cannot leave a cleartext copy behind.
@@ -34,7 +34,7 @@ enum AttachmentFiles {
             return app.launch(files: [file.path])
         }
         for directory in (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":") {
-            let binary = String(directory) + "/xdg-open"
+            let binary = String(directory) + "/" + Desktop.openProgram
             guard FileManager.default.isExecutableFile(atPath: binary) else { continue }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: binary)

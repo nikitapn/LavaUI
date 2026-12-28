@@ -41,7 +41,8 @@ The first time, it asks which GPU and keyboard layout to use.
 
 LavaUI apps run on macOS 15 or later in ordinary windows, drawn by the same
 Vulkan engine through MoltenVK. The desktop itself (compositor, panel, dock) is
-Linux only, and so far LavaEditor, LavaCalc and HelloWorld are the apps built here.
+Linux only, and so are LavaShot and LavaFind, which are part of it. LavaForge is
+not ported yet.
 
 ```bash
 brew install molten-vk vulkan-loader vulkan-headers glfw freetype harfbuzz \
@@ -49,7 +50,20 @@ brew install molten-vk vulkan-loader vulkan-headers glfw freetype harfbuzz \
 git submodule update --init
 swift run HelloWorld
 swift run LavaEditor path/to/a/project
+swift run LavaTerm          # LavaCalc, LavaView, LavaWeather, TraceLoom, LavaPass, LavaSpotify
 ```
+
+Three more apps are built when their libraries are there:
+
+```bash
+brew install poppler        # LavaPDF
+brew install mpv            # LavaPlayer
+brew install curl libssh2   # LavaExplorer: the system's curl has no SFTP
+```
+
+LavaPass and LavaExplorer keep passwords in the Keychain. LavaPlayer draws its
+video through mpv's software renderer. LavaSpotify plays on a Spotify Connect
+device through the Web API, since spotifyd is controlled over D-Bus.
 
 LavaEditor's project search needs `ripgrep`, and agents that outlive its window
 need `tmux`. Its settings are in `~/Library/Application Support/LavaEditor`.

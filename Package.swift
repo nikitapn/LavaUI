@@ -302,6 +302,36 @@ var products: [Product] = [
     .library(name: "LavaPlayerCore", targets: ["LavaPlayerCore"]),
 ]
 
+#if os(macOS)
+let homebrew = ["/opt/homebrew", "/usr/local"].first { FileManager.default.fileExists(atPath: $0 + "/bin/brew") }
+    ?? "/opt/homebrew"
+/// Homebrew's folder, for headers and libraries whose pkg-config file does not
+/// name it: not on the compiler's path as /usr/include is on Linux. For targets
+/// only the apps here use; LavaUI itself stays free of unsafe flags.
+let localC: [CSetting] = [.unsafeFlags(["-I" + homebrew + "/include"])]
+let localCxx: [CXXSetting] = [.unsafeFlags(["-I" + homebrew + "/include"])]
+let localSwift: [SwiftSetting] = [.unsafeFlags(["-Xcc", "-I" + homebrew + "/include"])]
+let localLink: [LinkerSetting] = [.unsafeFlags(["-L" + homebrew + "/lib"])]
+/// Linked to on macOS where Linux has libsecret.
+let keyring: [Target.Dependency] = ["CLavaKeychain"]
+// The system's curl has no SFTP, and Homebrew keeps its own out of the way.
+let remoteCSettings: [CSetting] = [.unsafeFlags(["-I" + homebrew + "/opt/curl/include"])] + localC
+let remoteLink: [LinkerSetting] = [.unsafeFlags(["-L" + homebrew + "/opt/curl/lib", "-L" + homebrew + "/lib"]),
+                                   .linkedLibrary("curl"), .linkedLibrary("ssh2")]
+#else
+let localC: [CSetting] = [], localCxx: [CXXSetting] = []
+let localSwift: [SwiftSetting] = [], localLink: [LinkerSetting] = []
+let keyring: [Target.Dependency] = ["CSecret"]
+let remoteCSettings: [CSetting] = []
+let remoteLink: [LinkerSetting] = [
+    .linkedLibrary("curl"),
+    .linkedLibrary("secret-1"),
+    .linkedLibrary("ssh2"),
+    .linkedLibrary("glib-2.0"),
+    .linkedLibrary("gobject-2.0"),
+]
+#endif
+
 var targets: [Target] = [
     // ── Canvas C++ engine, Yoga layout, Tracy client & SPIR-V resources ────
     // Checked-in shader bytecode only — no C++. Fonts/images belong on
@@ -532,13 +562,19 @@ var targets: [Target] = [
     // Folder listing, sort, history and the FileSource seam. No engine —
     // a file manager that lists the wrong names is a test, not a screenshot.
     .target(name: "LavaPassCore", dependencies: [.product(name: "KDBXKit", package: "KDBXKit")]),
-    .target(name: "CLavaPass", dependencies: ["CSecret"], publicHeadersPath: "include"),
+    .target(name: "CLavaPass", dependencies: keyring, publicHeadersPath: "include"),
+    // The macOS Keychain, for LavaPass and LavaExplorer's network folders.
+    .target(
+        name: "CLavaKeychain",
+        linkerSettings: [.linkedFramework("Security", .when(platforms: [.macOS])),
+                         .linkedFramework("CoreFoundation", .when(platforms: [.macOS]))]
+    ),
     .executableTarget(
-        name: "LavaPassApp", dependencies: ["LavaUI", "LavaHost", "LavaPassCore", "CLavaPass", "LavaShell"],
+        name: "LavaPassApp", dependencies: ["LavaUI", "LavaHost", "LavaPassCore", "CLavaPass", "LavaShell", "LavaSystem"],
         swiftSettings: interopCxx
     ),
     .testTarget(
-        name: "LavaPassCoreTests", dependencies: ["LavaPassCore", .product(name: "KDBXKit", package: "KDBXKit")],
+        name: "LavaPassCoreTests", dependencies: ["LavaPassCore", "LavaSystem", .product(name: "KDBXKit", package: "KDBXKit")],
         resources: [.copy("Resources")]
     ),
     .target(name: "LavaPaneCore"),
@@ -553,7 +589,9 @@ var targets: [Target] = [
     .target(
         name: "CUDisks",
         publicHeadersPath: "include",
-        linkerSettings: [.linkedLibrary("systemd", .when(platforms: [.linux]))]
+        linkerSettings: [.linkedLibrary("systemd", .when(platforms: [.linux])),
+                         .linkedFramework("DiskArbitration", .when(platforms: [.macOS])),
+                         .linkedFramework("CoreFoundation", .when(platforms: [.macOS]))]
     ),
     // libarchive, for reading and writing zip, tar and the rest. A system
     // library like CPulse, but header-only on our side: nothing to compile.
@@ -585,11 +623,9 @@ var targets: [Target] = [
     // gives them fixed signatures. See Sources/CLavaRemote/include/lava_remote.h.
     .target(
         name: "CLavaRemote",
-        dependencies: ["CCurl", "CSecret"],
-        linkerSettings: [
-            .linkedLibrary("curl"), .linkedLibrary("secret-1"), .linkedLibrary("ssh2"),
-            .linkedLibrary("glib-2.0"), .linkedLibrary("gobject-2.0"),
-        ]
+        dependencies: ["CCurl"] + keyring,
+        cSettings: remoteCSettings,
+        linkerSettings: remoteLink
     ),
     // libnm, NetworkManager's own client library, for the panel's network
     // applet: the object model, kept current, and a secret-agent base class.
@@ -649,7 +685,7 @@ var targets: [Target] = [
         name: "CPoppler",
         path: "Sources/CPoppler",
         pkgConfig: "poppler-cpp",
-        providers: [.apt(["libpoppler-cpp-dev"])]
+        providers: [.apt(["libpoppler-cpp-dev"]), .brew(["poppler"])]
     ),
     // The one C++ file that talks to poppler, behind a C API so the model
     // above it needs no interop. See Sources/CLavaPDF/include/lava_pdf.h.
@@ -678,7 +714,8 @@ var targets: [Target] = [
     .target(
         name: "CLavaPDF",
         dependencies: ["CPoppler", "CPopplerGlib", "CCairo"],
-        linkerSettings: [.linkedLibrary("poppler-glib")]
+        cxxSettings: localCxx,
+        linkerSettings: localLink + [.linkedLibrary("poppler-glib")]
     ),
     // Pages, tiles, and the text on a page: what to render, at what scale,
     // and what a drag across a page selects. No engine — a reader that
@@ -689,7 +726,7 @@ var targets: [Target] = [
         name: "CMpv",
         path: "Sources/CMpv",
         pkgConfig: "mpv",
-        providers: [.apt(["libmpv-dev"])]
+        providers: [.apt(["libmpv-dev"]), .brew(["mpv"])]
     ),
     // mpv's render thread: a windowless GL context on the compositor's GPU,
     // rendering into dma-bufs the compositor imports. C, for the reason
@@ -697,7 +734,8 @@ var targets: [Target] = [
     .target(
         name: "CLavaVideo",
         dependencies: ["CMpv"],
-        linkerSettings: [.linkedLibrary("EGL"), .linkedLibrary("gbm")]
+        cSettings: localC,
+        linkerSettings: localLink + [.linkedLibrary("EGL", .when(platforms: [.linux])), .linkedLibrary("gbm", .when(platforms: [.linux]))]
     ),
     // The queue and the clock: what plays next, and how a time is written.
     // No mpv — what a player *decides* is a test, not a screenshot.
@@ -1096,13 +1134,13 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "LavaPDFApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaPDFCore", "LavaShell"],
+        dependencies: ["LavaUI", "LavaHost", "LavaPDFCore", "LavaShell", "LavaSystem"],
         swiftSettings: interopCxx
     ),
     .executableTarget(
         name: "LavaPlayerApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaPlayerCore", "CLavaVideo", "CMpv", "LavaShell"],
-        swiftSettings: interopCxx
+        dependencies: ["LavaUI", "LavaHost", "LavaPlayerCore", "CLavaVideo", "CMpv", "LavaShell", "LavaSystem"],
+        swiftSettings: interopCxx + localSwift
     ),
     .executableTarget(
         name: "LavaShotApp",
@@ -1111,7 +1149,7 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "LavaExplorerApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaExplorerCore", "LavaRemote", "LavaShell", "CUDisks"],
+        dependencies: ["LavaUI", "LavaHost", "LavaExplorerCore", "LavaRemote", "LavaShell", "CUDisks", "LavaSystem"],
         resources: [
             .process("Resources"),
         ],
@@ -1268,7 +1306,19 @@ if ProcessInfo.processInfo.environment["LAVA_ALL_TARGETS"] != "1" {
         queue += ["HelloWorld", "LavaCalcApp", "LavaUITests", "LavaTextTests", "LavaMenuTests",
                   "LavaEditor", "LavaEditorAppTests", "LavaEditorSyntaxTests", "LavaEditorSettingsTests",
                   "LavaTerminalTests", "LavaGuestHostTests", "LavaGuestRuntimeTests", "LavaAgentCoreTests",
-                  "LavaDiffCoreTests", "LavaShellTests", "LavaViewCoreTests", "LavaOrgNotesTests"]
+                  "LavaDiffCoreTests", "LavaShellTests", "LavaViewCoreTests", "LavaOrgNotesTests",
+                  "LavaTermApp", "LavaViewApp", "WeatherApp", "TraceLoomApp",
+                  "WeatherCoreTests", "TraceLoomCoreTests", "SpotifyApp"]
+        // The rest each need a library more, and are left out without it.
+        func has(_ header: String) -> Bool {
+            FileManager.default.fileExists(atPath: homebrew + "/" + header)
+        }
+        queue += ["LavaPassApp", "LavaPassCoreTests"]
+        if has("include/poppler/cpp/poppler-document.h") { queue += ["LavaPDFApp", "LavaPDFCoreTests"] }
+        if has("include/mpv/client.h") { queue += ["LavaPlayerApp", "LavaPlayerCoreTests"] }
+        if has("opt/curl/include/curl/curl.h") && has("include/libssh2.h") {
+            queue += ["LavaExplorerApp", "LavaRemoteTests"]
+        }
     }
     while let name = queue.popLast() {
         guard let target = byName[name], kept.insert(name).inserted else { continue }

@@ -4,6 +4,7 @@ import LavaExplorerCore
 import LavaHost
 import LavaRemote
 import LavaShell
+import LavaSystem
 import LavaUI
 import Observation
 
@@ -2933,9 +2934,9 @@ enum OpenLocation {
             LavaHost.noteOpened(path, appId: "LavaExplorer")
             return true
         }
-        guard let xdgOpen = which("xdg-open") else { return false }
+        guard let opener = which(Desktop.openProgram) else { return false }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: xdgOpen)
+        process.executableURL = URL(fileURLWithPath: opener)
         process.arguments = [path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
