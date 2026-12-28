@@ -90,6 +90,11 @@ final class LocalProcess: WorkspaceProcess, @unchecked Sendable {
             environment["PWD"] = directory.path
             process.environment = environment
         }
+        #if os(macOS)
+        // SIGPIPE goes to the whole process here, so blocking it on the
+        // writing thread, as `write` does, leaves another one to die of it.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif
         process.standardInput = input
         process.standardOutput = stdout
         process.standardError = stderr
@@ -132,7 +137,8 @@ final class LocalProcess: WorkspaceProcess, @unchecked Sendable {
 
     func write(_ data: Data) throws {
         // A server can exit between queuing a write and reaching the pipe:
-        // SIGPIPE is blocked for this write, and one it raised is consumed,
+        // SIGPIPE is blocked for this write, and one it raised is consumed
+        // (on macOS the pipe raises none),
         // so the failure is an error here rather than the editor's death.
         var blocked = sigset_t()
         var previous = sigset_t()
