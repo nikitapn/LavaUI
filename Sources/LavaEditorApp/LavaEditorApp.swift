@@ -1,6 +1,7 @@
 import Foundation
 import LavaHost
 import LavaProjectCore
+import LavaSystem
 import LavaUI
 
 /// A plain text editor: tabs, find and replace, syntax colouring, soft wrap.
@@ -26,6 +27,10 @@ public struct LavaEditorApp {
 
     public static func main() {
         forgetLaunchingAgentSession()
+        #if os(macOS)
+        LaunchEnvironment.complete()
+        CocoaOpenFiles.install()
+        #endif
         // Before the session, which reads the wrap and line-number settings
         // out of it in its initialiser.
         AppSettings.configure(appName: "LavaEditor")
@@ -55,6 +60,10 @@ public struct LavaEditorApp {
         let workspaceName = LavaHost.workspace()?.name
         guard let editor = LavaHost.open(title: title, width: 1040, height: 640) else { exit(1) }
         LavaHost.setMinimumSize(editor: editor, width: 480, height: 280)
+        #if os(macOS)
+        // What Finder started the app with, which arrived as the window opened.
+        arguments += CocoaOpenFiles.takePending().map(\.path)
+        #endif
 
         let session = EditorSession(editor: editor, seam: seam, workspaceName: workspaceName)
         let fontDialog = EditorFontDialog()
@@ -84,6 +93,17 @@ public struct LavaEditorApp {
                   session.visibleDiff == nil else { return }
             session.controller.focus()
         }
+
+        #if os(macOS)
+        CocoaOpenFiles.onOpen { urls in
+            // They are this Mac's, and the window shows another machine's.
+            guard !session.isRemote else {
+                session.notice = "This window shows a remote folder. Open local files in another window."
+                return
+            }
+            session.openArguments(urls.map(\.path), relativeTo: launchDirectory)
+        }
+        #endif
 
         session.onConfirmExit = { action in
             switch action {

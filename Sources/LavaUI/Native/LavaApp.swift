@@ -42,6 +42,16 @@ public enum LavaApp {
         FileHandle.standardError.write(Data("engine assets: \(engineRoot)\n".utf8))
         FileHandle.standardError.write(Data("lava fonts: \(LavaResources.fontsDirectory)\n".utf8))
 
+        #if os(macOS)
+        // An app bundle has a Vulkan driver of its own. The loader looks there
+        // first but loads what else it finds too, and a second MoltenVK, from
+        // Homebrew, would share its Objective-C classes with ours. Named only
+        // while the engine starts, since the programs an app runs inherit it.
+        let driver = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"].allSatisfy({ ProcessInfo.processInfo.environment[$0] == nil })
+            ? Bundle.main.url(forResource: "MoltenVK_icd", withExtension: "json", subdirectory: "vulkan/icd.d") : nil
+        if let driver { setenv("VK_DRIVER_FILES", driver.path, 1) }
+        defer { if driver != nil { unsetenv("VK_DRIVER_FILES") } }
+        #endif
         guard let editor = Editor.open(
             assetsRoot: engineRoot,
             width: Int32(width),

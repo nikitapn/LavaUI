@@ -2220,6 +2220,9 @@ void RenderDevice::init(const char *applicationName, bool presentCapable)
     // The loader this is linked to. Left to itself GLFW opens one by name, and
     // Homebrew's directory is not one dyld looks in.
     glfwInitVulkanLoader(vkGetInstanceProcAddr);
+    // In an app bundle GLFW moves to Contents/Resources, away from the assets
+    // folder the caller has just moved to.
+    glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
 #endif
     if (!glfwInit()) {
       throw std::runtime_error("glfwInit failed");

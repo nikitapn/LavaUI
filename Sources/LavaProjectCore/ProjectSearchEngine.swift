@@ -76,6 +76,9 @@ public enum ProjectSearchEngine {
     ) throws -> ProjectSearchResult {
         try cancellation.check()
         guard !options.query.isEmpty, paths?.isEmpty != true else { return ProjectSearchResult() }
+        #if os(macOS)
+        LaunchEnvironment.waitForPath()
+        #endif
         guard let executable = findRipgrep() else { throw ProjectSearchError.missingRipgrep }
         return try search(root: root, options: options, cancellation: cancellation,
                           limit: limit, executable: executable, paths: paths)

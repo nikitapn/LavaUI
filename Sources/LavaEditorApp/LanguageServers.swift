@@ -3,6 +3,7 @@ import LavaEditorSettings
 import LavaLSPCore
 import LavaProjectCore
 import LavaShell
+import LavaSystem
 import LavaText
 import LavaUI
 import Observation
@@ -996,6 +997,10 @@ final class LanguageServers {
             let match = await LanguageServerConfig.select(
                 for: file, in: root, configs: configs, language: language, files: disk
             )
+            #if os(macOS)
+            // The server is about to be looked up on it.
+            LaunchEnvironment.waitForPath()
+            #endif
             MainQueue.async {
                 guard let servers = owner.servers else { return }
                 servers.lookingUp.remove(id)

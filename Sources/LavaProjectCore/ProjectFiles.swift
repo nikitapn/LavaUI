@@ -8,6 +8,9 @@ public enum ProjectFiles {
     /// Absolute paths under `root`, or nil when ripgrep is not installed or
     /// failed. Blocking: call it off the main thread.
     public static func list(root: URL) -> [String]? {
+        #if os(macOS)
+        LaunchEnvironment.waitForPath()
+        #endif
         guard let executable = ProjectSearchEngine.findRipgrep() else { return nil }
         let process = Process()
         let output = Pipe()

@@ -123,7 +123,9 @@ public struct FontCatalog: Sendable {
         for field in [FC_FAMILY, FC_FILE, FC_INDEX, FC_SPACING, FC_WEIGHT, FC_SLANT] {
             FcObjectSetAdd(fields, field)
         }
-        guard let fonts = FcFontList(nil, query, fields) else {
+        let configuration = bundledConfiguration()
+        defer { if let configuration { FcConfigDestroy(configuration) } }
+        guard let fonts = FcFontList(configuration, query, fields) else {
             return FontCatalog(patterns: [], started: started)
         }
         defer { FcFontSetDestroy(fonts) }
@@ -131,6 +133,26 @@ public struct FontCatalog: Sendable {
             fonts.pointee.fonts[index].flatMap(FontPattern.init)
         }
         return FontCatalog(patterns: patterns, started: started)
+    }
+
+    /// The configuration a macOS app bundle carries, or nil for fontconfig's
+    /// own. The library there was built to look in Homebrew's directories,
+    /// which the machine may not have. Passed to it rather than named in
+    /// `FONTCONFIG_FILE`, which programs run in the terminal would inherit.
+    private static func bundledConfiguration() -> OpaquePointer? {
+        #if os(macOS)
+        guard ProcessInfo.processInfo.environment["FONTCONFIG_FILE"] == nil,
+              let file = Bundle.main.url(forResource: "fonts", withExtension: "conf", subdirectory: "fontconfig"),
+              let configuration = FcConfigCreate() else { return nil }
+        guard FcConfigParseAndLoad(configuration, file.path, FcTrue) == FcTrue,
+              FcConfigBuildFonts(configuration) == FcTrue else {
+            FcConfigDestroy(configuration)
+            return nil
+        }
+        return configuration
+        #else
+        return nil
+        #endif
     }
 }
 

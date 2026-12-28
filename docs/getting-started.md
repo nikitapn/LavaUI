@@ -57,6 +57,23 @@ Command does what Control does for menus, the clipboard and links under the
 pointer; in its terminal Command+C and V are the clipboard's and Control+C is
 the program's.
 
+To have LavaEditor as an app, for Finder and the Dock:
+
+```bash
+packaging/macos/make-app.sh          # .build/LavaEditor.app; -o FOLDER for elsewhere
+```
+
+The app carries its libraries, MoltenVK and resources, and needs neither this
+checkout nor Homebrew. It runs on the macOS its libraries were built for and
+later, and Homebrew's are built for the system they were installed on; the
+script prints which that is. It is signed ad hoc: fine on the Mac that made it,
+while a downloaded copy would be stopped by Gatekeeper.
+
+Files and folders open in it from Finder's Open With or dropped on its Dock
+icon. `ripgrep`, language servers and `tmux` are still the ones installed on
+the Mac, found on the `PATH` of your login shell. Opening remote folders is
+left out of the app: the host program it would copy over is not in it.
+
 `CANVAS_VK_VALIDATION=1` works here too, with `brew install
 vulkan-validationlayers` and its directories named:
 
