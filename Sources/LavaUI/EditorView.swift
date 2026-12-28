@@ -1,4 +1,7 @@
 #if !os(WASI)
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 #endif
 

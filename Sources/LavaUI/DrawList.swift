@@ -7,6 +7,9 @@ import CYoga
 #if os(WASI)
 import WASILibc
 #else
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 #endif
 

@@ -184,13 +184,15 @@ final class MenuTests: XCTestCase {
     }
 
     func testShortcutsResolveAndMatch() {
+        // Control, or Command on a Mac.
+        let primary = KeyShortcut.platformPrimaryMod
         let save = KeyShortcut(K.s, .primary)
         let saveAs = KeyShortcut(K.s, .primary, .shift)
-        XCTAssertEqual(save.resolvedMods(), MenuKeyMods.control) // Linux primary
-        XCTAssertEqual(saveAs.resolvedMods(), MenuKeyMods.control | MenuKeyMods.shift)
-        XCTAssertTrue(save.matches(key: K.s, mods: MenuKeyMods.control))
-        XCTAssertFalse(save.matches(key: K.s, mods: MenuKeyMods.control | MenuKeyMods.shift))
-        XCTAssertTrue(saveAs.matches(key: K.s, mods: MenuKeyMods.control | MenuKeyMods.shift))
+        XCTAssertEqual(save.resolvedMods(), primary)
+        XCTAssertEqual(saveAs.resolvedMods(), primary | MenuKeyMods.shift)
+        XCTAssertTrue(save.matches(key: K.s, mods: primary))
+        XCTAssertFalse(save.matches(key: K.s, mods: primary | MenuKeyMods.shift))
+        XCTAssertTrue(saveAs.matches(key: K.s, mods: primary | MenuKeyMods.shift))
 
         var opened = false
         let bar = MenuBar {
@@ -206,12 +208,12 @@ final class MenuTests: XCTestCase {
             controller.activate(matchingKey: K.o, mods: 0)
         )
         XCTAssertTrue(
-            controller.activate(matchingKey: K.o, mods: MenuKeyMods.control)
+            controller.activate(matchingKey: K.o, mods: primary)
         )
         XCTAssertTrue(opened)
         // Disabled items are skipped by matchingKey.
         XCTAssertFalse(
-            controller.activate(matchingKey: K.n, mods: MenuKeyMods.control)
+            controller.activate(matchingKey: K.n, mods: primary)
         )
     }
 

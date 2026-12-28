@@ -255,11 +255,7 @@ public final class AgentServer: @unchecked Sendable {
                 pfds.append(pollfd(fd: client, events: Int16(POLLIN), revents: 0))
             }
             let n = pfds.withUnsafeMutableBufferPointer { buf in
-                #if canImport(Glibc)
-                Glibc.poll(buf.baseAddress, nfds_t(buf.count), 200)
-                #else
-                Darwin.poll(buf.baseAddress, nfds_t(buf.count), 200)
-                #endif
+                sysPoll(buf.baseAddress, nfds_t(buf.count), 200)
             }
             if stopWatcher { break }
             if n > 0 {
@@ -388,14 +384,23 @@ public final class AgentServer: @unchecked Sendable {
             }
             if n > 0 {
                 offset += n
+            } else if n < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
+                // A full socket, not a dead one: a screenshot is far larger
+                // than its buffer. A client that reads nothing for this long
+                // is dropped rather than holding the frame loop.
+                var pfd = pollfd(fd: clientFd, events: Int16(POLLOUT), revents: 0)
+                if sysPoll(&pfd, 1, 5000) == 0 { return dropClient() }
             } else {
-                fdLock.lock()
-                _ = sysClose(clientFd)
-                clientFd = -1
-                fdLock.unlock()
-                break
+                return dropClient()
             }
         }
+    }
+
+    private func dropClient() {
+        fdLock.lock()
+        _ = sysClose(clientFd)
+        clientFd = -1
+        fdLock.unlock()
     }
 
     // MARK: - protocol
@@ -707,7 +712,13 @@ public final class AgentServer: @unchecked Sendable {
 
 #if canImport(Glibc)
 private func sysClose(_ fd: Int32) -> Int32 { close(fd) }
+private func sysPoll(_ fds: UnsafeMutablePointer<pollfd>?, _ n: nfds_t, _ ms: Int32) -> Int32 {
+    poll(fds, n, ms)
+}
 #else
 private func sysClose(_ fd: Int32) -> Int32 { Darwin.close(fd) }
+private func sysPoll(_ fds: UnsafeMutablePointer<pollfd>?, _ n: nfds_t, _ ms: Int32) -> Int32 {
+    Darwin.poll(fds, n, ms)
+}
 #endif
 #endif

@@ -37,6 +37,27 @@ compositor/scripts/start-lava-compositor
 
 The first time, it asks which GPU and keyboard layout to use.
 
+## LavaUI on a Mac
+
+LavaUI apps run on macOS 15 or later in ordinary windows, drawn by the same
+Vulkan engine through MoltenVK. The desktop itself (compositor, panel, dock) is
+Linux only, and so far only HelloWorld and LavaCalc of the apps are built here.
+
+```bash
+brew install molten-vk vulkan-loader vulkan-headers glfw freetype harfbuzz \
+    fontconfig pkgconf libarchive libgit2
+git submodule update --init
+swift run HelloWorld
+```
+
+`CANVAS_VK_VALIDATION=1` works here too, with `brew install
+vulkan-validationlayers` and its directories named:
+
+```bash
+export VK_LAYER_PATH=/opt/homebrew/opt/vulkan-validationlayers/share/vulkan/explicit_layer.d
+export DYLD_LIBRARY_PATH=/opt/homebrew/opt/vulkan-validationlayers/lib
+```
+
 ## Your first app
 
 A LavaUI app is a Swift package. Create one next to the `LavaUI` folder:

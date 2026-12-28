@@ -136,7 +136,7 @@ let tracyCxxSettings: [CXXSetting] = !tracyEnabled ? [] : [
     .headerSearchPath("../../third-party/tracy/public"),
 ] + tracyDefines
 let lavaUISwiftSettings: [SwiftSetting] = [
-    .interoperabilityMode(.Cxx, .when(platforms: [.linux])),
+    .interoperabilityMode(.Cxx, .when(platforms: [.linux, .macOS])),
 ] + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])
 
 // ── Canvas C++ sources (mirrors canvas/meson.build) ────────────────────────
@@ -519,7 +519,7 @@ var targets: [Target] = [
     .systemLibrary(
         name: "CFontconfig",
         pkgConfig: "fontconfig",
-        providers: [.apt(["libfontconfig-dev"])]
+        providers: [.apt(["libfontconfig-dev"]), .brew(["fontconfig"])]
     ),
     .target(name: "LavaFontCore", dependencies: ["CFontconfig"]),
     // What a search row says about a file: size, date, badge, `~` paths,
@@ -865,23 +865,23 @@ var targets: [Target] = [
     .target(
         name: "LavaUI",
         dependencies: [
-            .target(name: "LavaFontCore", condition: .when(platforms: [.linux])),
-            .target(name: "LavaUIResources", condition: .when(platforms: [.linux])),
+            .target(name: "LavaFontCore", condition: .when(platforms: [.linux, .macOS])),
+            .target(name: "LavaUIResources", condition: .when(platforms: [.linux, .macOS])),
             "LavaText",
             "LavaMenu",
             "LavaPaneCore",
             .target(
                 name: "CxxCanvas",
-                condition: .when(platforms: [.linux])
+                condition: .when(platforms: [.linux, .macOS])
             ),
             "CYoga",
             .target(
                 name: "CanvasResources",
-                condition: .when(platforms: [.linux])
+                condition: .when(platforms: [.linux, .macOS])
             ),
             .target(
                 name: "CTracy",
-                condition: .when(platforms: [.linux])
+                condition: .when(platforms: [.linux, .macOS])
             ),
             .target(name: "CLavaUIHost", condition: .when(platforms: [.wasi])),
             "LavaGuestCanvas",
@@ -1248,8 +1248,9 @@ if haveNprpc {
 }
 
 #if os(macOS)
-// The editor host and what it is made of (docs/lavaeditor-macos-host.md): most
-// of the rest needs the engine or a Linux library, and a plain `swift build` or
+// The editor host and what it is made of (docs/lavaeditor-macos-host.md), and
+// LavaUI with the apps known to build on it: most of the rest needs the
+// compositor or a Linux library, and a plain `swift build` or
 // `swift test` builds all there is. `LAVA_ALL_TARGETS=1` keeps everything, for
 // building WASI guests on a Mac.
 if ProcessInfo.processInfo.environment["LAVA_ALL_TARGETS"] != "1" {
@@ -1258,6 +1259,14 @@ if ProcessInfo.processInfo.environment["LAVA_ALL_TARGETS"] != "1" {
     var queue = haveNprpc ? ["LavaEditorHost", "LavaEditorRemoteTests"] : []
     queue += ["LavaArchiveTests", "LavaExplorerCoreTests", "LavaGitCoreTests", "LavaLSPCoreTests",
               "LavaModelRuntimeTests", "LavaPaneCoreTests", "LavaProjectCoreTests", "LavaTermCoreTests"]
+    // The canvas engine draws through MoltenVK. Left out where the Vulkan
+    // loader is not installed, so the host builds without it.
+    let haveVulkan = ["/opt/homebrew", "/usr/local"].contains {
+        FileManager.default.fileExists(atPath: $0 + "/include/vulkan/vulkan.h")
+    }
+    if haveVulkan {
+        queue += ["HelloWorld", "LavaCalcApp", "LavaUITests", "LavaTextTests", "LavaMenuTests"]
+    }
     while let name = queue.popLast() {
         guard let target = byName[name], kept.insert(name).inserted else { continue }
         for dependency in target.dependencies {

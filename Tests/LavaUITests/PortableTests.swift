@@ -61,7 +61,12 @@ final class PortableTests: XCTestCase {
                 )
             }
         }
-        for path in ["", "/", "a", "/a/b.ttf", "/a/b/", "a//b", "//"] {
+        var paths = ["", "/", "a", "/a/b.ttf", "/a/b/", "a//b"]
+        #if !os(macOS)
+        // Darwin's answer is "/", corelibs' and ours the empty string.
+        paths.append("//")
+        #endif
+        for path in paths {
             XCTAssertEqual(FilePath.lastComponent(path), (path as NSString).lastPathComponent, path)
         }
         XCTAssertTrue(FilePath.exists("/"))
