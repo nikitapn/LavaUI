@@ -469,9 +469,9 @@ struct Application::Impl
     const std::string &assetsRoot, const std::string &title)
   {
     try {
-      if (!assetsRoot.empty()) {
-        std::filesystem::current_path(assetsRoot);
-      }
+      // Named rather than moved to: a relative path the app was given, and a
+      // shell it starts, mean the folder it was started in.
+      if (!assetsRoot.empty()) device.setShaderBaseDir(assetsRoot);
       device.init("2d shenanigans!", /*presentCapable=*/true);
       deviceUp = true;
       std::cout << "Vulkan initialized (windowed).\n";
