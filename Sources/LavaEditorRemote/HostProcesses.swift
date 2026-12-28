@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 import LavaEditorHostAPI
 import LavaLSPCore
 import LavaTermCore

@@ -1238,12 +1238,40 @@ if haveNprpc {
     ])
 }
 
+#if os(macOS)
+// The editor host and what it is made of (docs/lavaeditor-macos-host.md): most
+// of the rest needs the engine or a Linux library, and a plain `swift build` or
+// `swift test` builds all there is. `LAVA_ALL_TARGETS=1` keeps everything, for
+// building WASI guests on a Mac.
+if ProcessInfo.processInfo.environment["LAVA_ALL_TARGETS"] != "1" {
+    let byName = Dictionary(uniqueKeysWithValues: targets.map { ($0.name, $0) })
+    var kept = Set<String>()
+    var queue = haveNprpc ? ["LavaEditorHost", "LavaEditorRemoteTests"] : []
+    queue += ["LavaArchiveTests", "LavaExplorerCoreTests", "LavaGitCoreTests", "LavaLSPCoreTests",
+              "LavaModelRuntimeTests", "LavaPaneCoreTests", "LavaProjectCoreTests", "LavaTermCoreTests"]
+    while let name = queue.popLast() {
+        guard let target = byName[name], kept.insert(name).inserted else { continue }
+        for dependency in target.dependencies {
+            switch dependency {
+            case .targetItem(let name, _), .byNameItem(let name, _): queue.append(name)
+            default: break
+            }
+        }
+    }
+    targets.removeAll { !kept.contains($0.name) }
+    products.removeAll { product in
+        let parts = (product as? Product.Library)?.targets ?? (product as? Product.Executable)?.targets ?? []
+        return !kept.isSuperset(of: parts)
+    }
+}
+#endif
+
 // Post-SwiftCrossUI: C++ interop (CxxCanvas). No Gtk.
 // LavaUI = declarative View DSL + Yoga + draw list + engine bridge.
 // Canvas engine is built by SwiftPM via the `CxxCanvas` target in this package.
 let package = Package(
     name: "HelloWorld",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v15)],
     products: products,
     dependencies: packageDependencies,
     targets: targets,

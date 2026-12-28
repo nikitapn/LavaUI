@@ -48,7 +48,7 @@ final class EditorHostServerTests: XCTestCase {
         let url = Self.scratch!.appendingPathComponent(name.filter { $0.isLetter || $0.isNumber })
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url.resolvingSymlinksInPath()
+        return url.realPath
     }
 
     private func hello(_ host: EditorHost, machine: String) async throws {
@@ -96,7 +96,11 @@ final class EditorHostServerTests: XCTestCase {
         XCTAssertEqual(hello.protocolVersion, HostProtocolVersion.current)
         XCTAssertEqual(hello.version, "test")
         XCTAssertFalse(hello.user.isEmpty)
+        #if os(macOS)
+        XCTAssertTrue(hello.system.hasPrefix("Darwin"))
+        #else
         XCTAssertTrue(hello.system.hasPrefix("Linux"))
+        #endif
 
         do {
             _ = try await Self.overShm!.hello(
@@ -290,7 +294,7 @@ final class EditorHostServerTests: XCTestCase {
         let object = try await remoteGit.repository(path: file)
         let repository = try XCTUnwrap(narrow(try XCTUnwrap(object), to: RemoteRepository.self))
         let repositoryRoot = try await repository.root()
-        XCTAssertEqual(repositoryRoot, root.path)
+        XCTAssertEqual(URL(fileURLWithPath: repositoryRoot).realPath.path, root.path)
         let outside = try await remoteGit.repository(path: Self.scratch!.path)
         XCTAssertNil(outside)
 

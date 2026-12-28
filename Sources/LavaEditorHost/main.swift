@@ -20,7 +20,11 @@
 // protocol); `--stop` only stops it.
 
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 import LavaEditorHostAPI
 import LavaEditorRemote
 import NPRPC
@@ -141,7 +145,13 @@ if detach {
     var pipeEnds: [Int32] = [0, 0]
     guard pipe(&pipeEnds) == 0 else { fail("pipe: \(errorText())") }
     let log = open(state + "/host.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+    #if canImport(Darwin)
+    var actions: posix_spawn_file_actions_t?
+    var attributes: posix_spawnattr_t?
+    #else
     var actions = posix_spawn_file_actions_t()
+    var attributes = posix_spawnattr_t()
+    #endif
     posix_spawn_file_actions_init(&actions)
     posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
     posix_spawn_file_actions_adddup2(&actions, pipeEnds[1], 1)
@@ -149,15 +159,18 @@ if detach {
     // Nothing else the starter had open goes along: a descriptor of the
     // ssh session's own pipes held by the host keeps that session — and the
     // bootstrap waiting on it — open for as long as the host runs.
+    #if canImport(Darwin)
+    let flags = POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT
+    #else
     posix_spawn_file_actions_addclosefrom_np(&actions, 3)
-    var attributes = posix_spawnattr_t()
+    let flags = POSIX_SPAWN_SETSID
+    #endif
     posix_spawnattr_init(&attributes)
-    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
-    let executable = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
-        ?? CommandLine.arguments[0]
+    posix_spawnattr_setflags(&attributes, Int16(flags))
+    let executable = ExecutablePath.own ?? CommandLine.arguments[0]
     let argv = ([executable] + serveArguments).map { strdup($0) } + [nil]
     var child: pid_t = 0
-    let spawned = posix_spawn(&child, executable, &actions, &attributes, argv, Glibc.environ)
+    let spawned = posix_spawn(&child, executable, &actions, &attributes, argv, Foundation.environ)
     guard spawned == 0 else { fail("cannot start the host: \(String(cString: strerror(spawned)))") }
     close(pipeEnds[1])
     var line = Data()
@@ -182,8 +195,8 @@ if flock(lock, LOCK_EX | LOCK_NB) != 0 {
     // Another build of the host: this one takes its place, or a fix never
     // reaches a machine whose host keeps running. (Two laptops with
     // different builds would take turns; rare enough for now.)
-    let ownBinary = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
-    if running > 0, let theirs = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(running)/exe"),
+    let ownBinary = ExecutablePath.own
+    if running > 0, let theirs = ExecutablePath.of(running),
        let ownBinary, theirs != ownBinary {
         stopRunning()
     }
@@ -241,7 +254,12 @@ do {
 /// A UDP port nothing is bound to now. Racy, as any such choice is; the
 /// listener failing to bind is reported below.
 func freePort() -> UInt16 {
-    let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+    #if canImport(Darwin)
+    let datagram = SOCK_DGRAM
+    #else
+    let datagram = Int32(SOCK_DGRAM.rawValue)
+    #endif
+    let fd = socket(AF_INET, datagram, 0)
     guard fd >= 0 else { return 0 }
     defer { close(fd) }
     var address = sockaddr_in()
@@ -305,7 +323,7 @@ if devNull >= 0 { dup2(devNull, 1) }
 
 // SIGHUP: clients.pem (or the host's own certificate) changed — read them
 // again, then say so, for the starter waiting on it.
-Glibc.signal(SIGHUP, SIG_IGN)
+Foundation.signal(SIGHUP, SIG_IGN)
 let reload = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .main)
 reload.setEventHandler {
     if serving.rpc?.reloadCertificates() == false {
@@ -327,7 +345,7 @@ func shutDown() -> Never {
     exit(0)
 }
 let stops = [SIGTERM, SIGINT].map { signal in
-    Glibc.signal(signal, SIG_IGN)
+    Foundation.signal(signal, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: signal, queue: .main)
     source.setEventHandler { shutDown() }
     source.resume()

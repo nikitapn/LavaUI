@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 import LavaEditorHostAPI
 import LavaExplorerCore
 import LavaProjectCore
@@ -58,7 +62,7 @@ final class FilesServantImpl: RemoteFilesServant, @unchecked Sendable {
         var data = Data(capacity: max(Int(info.st_size), 0))
         var buffer = [UInt8](repeating: 0, count: chunk)
         while true {
-            let count = Glibc.read(fd, &buffer, buffer.count)
+            let count = Foundation.read(fd, &buffer, buffer.count)
             if count > 0 {
                 data.append(buffer, count: count)
             } else if count == 0 {
@@ -236,7 +240,7 @@ final class PendingWrite: @unchecked Sendable {
         try bytes.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
-                let written = Glibc.write(fd, buffer.baseAddress! + offset, buffer.count - offset)
+                let written = Foundation.write(fd, buffer.baseAddress! + offset, buffer.count - offset)
                 if written < 0 {
                     if errno == EINTR { continue }
                     throw HostError(path: path, message: String(cString: strerror(errno)))
@@ -301,7 +305,7 @@ final class PendingWrite: @unchecked Sendable {
             throw HostError(path: path, message: String(cString: strerror(errno)))
         }
         fd = -1
-        guard Glibc.rename(temporary, path) == 0 else {
+        guard Foundation.rename(temporary, path) == 0 else {
             throw HostError(path: path, message: String(cString: strerror(errno)))
         }
         renamed = true

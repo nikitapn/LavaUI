@@ -1,6 +1,19 @@
 # Developing on a Mac from LavaEditor on Linux
 
-**Feasibility assessment, 2 December 2026.** A Linux LavaEditor should be able to open a checkout on an Apple Silicon Mac, show diagnostics for an unsaved edit, and run that checkout’s tests with the Mac’s toolchain. The existing remote-workspace boundary already puts the editor and its tools on the right machines. The estimate is **3–7 working days for a manually started demo, or 2–4 engineer-weeks total for a daily-use host**. These are planning estimates for one developer familiar with the repository and with a Mac available from day one. The assessment is based on source inspection. A Darwin build and a cross-machine run are still outstanding.
+**Feasibility assessment, 2 December 2026.** A Linux LavaEditor should be able to open a checkout on an Apple Silicon Mac, show diagnostics for an unsaved edit, and run that checkout’s tests with the Mac’s toolchain. The existing remote-workspace boundary already puts the editor and its tools on the right machines. The estimate is **3–7 working days for a manually started demo, or 2–4 engineer-weeks total for a daily-use host**. These are planning estimates for one developer familiar with the repository and with a Mac available from day one. The assessment is based on source inspection. A cross-machine run is still outstanding.
+
+**Status, 28 December 2026.** `lava-editor-host` builds and runs on macOS (Apple Silicon, Xcode’s Swift 6.4), and the suites of everything it is made of pass there: files, search, Git, folder watching, terminals, language servers (including a real `sourcekit-lsp`), WASM models, and the host itself over mutual-TLS QUIC on one machine. Not done: a Linux editor connecting to it, installation over SSH, and a relocatable binary.
+
+```bash
+brew install boost cmake ninja pkgconf openssl@3 libarchive libgit2 ripgrep
+# nprpc beside this checkout, with its macOS port, QUIC on: see its docs/BUILD.md
+NPIDL=../nprpc/.build/npidl/npidl scripts/gen_stubs.sh
+export NPRPC_BUILD_DIR=.build       # nprpc's build folder
+swift build --product lava-editor-host
+swift test
+```
+
+On macOS the package holds only the host, what it depends on and their tests; `LAVA_ALL_TARGETS=1` brings the rest back. What differs there is in [LavaSystem](../Sources/LavaSystem/Platform.swift) (arguments and paths that Foundation would alter), [LavaFolderEvents](../Sources/LavaFolderEvents/FolderEvents.swift) (FSEvents for inotify) and [PtySession](../Sources/LavaTermCore/PtySession.swift) (`posix_spawn` for `fork`). The sections below are the assessment as written before the port.
 
 ## What runs where
 
@@ -31,6 +44,8 @@ A click on Run in the Swift Test Runner illustrates the split. The Linux view se
 **Automate installation after the manual demo.** The SSH bootstrap probes the destination with `uname -sm` and checks it against the local system before uploading a missing binary. A Linux editor therefore needs a way to select and deploy a Darwin arm64 artifact with its required libraries. Host startup and replacement also inspect `/proc/self/exe` and `/proc/<pid>/exe`. Replace those checks with Darwin equivalents and test an upgrade while an older host is running. [SSH bootstrap](../Sources/LavaEditorRemote/SSHBootstrap.swift) · [Host entry point](../Sources/LavaEditorHost/main.swift)
 
 ## Local NPRPC shared memory on macOS
+
+*Done in NPRPC’s macOS port, descriptor passing included: rings are files in the user’s cache directory. What follows is the analysis from before it.*
 
 Darwin offers the POSIX primitives used by the ring, including `shm_open` and `mmap`. NPRPC already reads the system page size and has a non-Linux wakeup path using a Boost interprocess condition variable. Three details determine how much of the existing transport works on a Mac.
 

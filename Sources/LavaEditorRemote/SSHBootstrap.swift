@@ -41,8 +41,7 @@ public struct SSHBootstrap: Sendable {
         if let path = ProcessInfo.processInfo.environment["LAVA_EDITOR_HOST_BINARY"], !path.isEmpty {
             return URL(fileURLWithPath: path)
         }
-        let executable = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
-            ?? CommandLine.arguments[0]
+        let executable = ExecutablePath.own ?? CommandLine.arguments[0]
         return URL(fileURLWithPath: executable).deletingLastPathComponent()
             .appendingPathComponent("lava-editor-host")
     }

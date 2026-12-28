@@ -196,7 +196,7 @@ final class LavaEditorHostTests: XCTestCase {
         func runningBinary() throws -> String {
             let pid = try String(contentsOf: runtime.appendingPathComponent("lava-editor-host/host.lock"),
                                  encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            return try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")
+            return try XCTUnwrap(pid_t(pid).flatMap(ExecutablePath.of))
         }
         defer {
             let stop = Process()
