@@ -24,14 +24,10 @@ std::string utils::stackTrace()
 
 #else
 
-// Prefer a widely-packaged backend: many distros ship
-// libboost_stacktrace_basic but not libbacktrace.
-#define BOOST_STACKTRACE_DYN_LINK
-#if !defined(BOOST_STACKTRACE_USE_BACKTRACE) \
-    && !defined(BOOST_STACKTRACE_USE_ADDR2LINE) \
-    && !defined(BOOST_STACKTRACE_USE_NOOP)
-#define BOOST_STACKTRACE_USE_BASIC
-#endif
+// Header-only basic backend (uses _Unwind_Backtrace and dladdr).
+// Do not define BOOST_STACKTRACE_DYN_LINK: Boost 1.92 split frame collection
+// into libboost_stacktrace_dump, which is absent on older Boost and not
+// linked by meson/SwiftPM.
 #include <boost/stacktrace.hpp>
 
 std::string utils::stackTrace()
