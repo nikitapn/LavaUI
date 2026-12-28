@@ -1,4 +1,7 @@
 #if !os(WASI)
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 #endif
 
@@ -1542,7 +1545,7 @@ public struct EditorView: PrimitiveView {
                     leaf.adoptVimMouseSelection(wholeLine: true)
                     leaf.reportCaretDeparture(departure)
                 }
-            } else if KeyMods.contains(mods, KeyMods.control), let follow = leaf.onFollow,
+            } else if KeyMods.primary(mods), let follow = leaf.onFollow,
                       let offset = leaf.linkOffset(
                           localX: localX - leaf.gutterWidth + leaf.scrollX,
                           localY: Double(localY) + leaf.scrollY

@@ -1,0 +1,37 @@
+  <!-- Alternate: offered in Open With, never the default unless chosen. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>TraceLoom workspace</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>dev.lavaui.traceloom</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Log or text file</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.plain-text</string>
+        <string>com.apple.log</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.lavaui.traceloom</string>
+      <key>UTTypeDescription</key><string>TraceLoom workspace</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>traceloom</string></array>
+      </dict>
+    </dict>
+  </array>

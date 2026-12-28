@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 
 public struct FindFileEntry: Equatable, Sendable {
     public let name: String

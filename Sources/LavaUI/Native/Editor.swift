@@ -36,6 +36,9 @@ public final class Editor: @unchecked Sendable {
     /// Per-window frame destinations. See `frames(for:)`.
     private var frameSinks: [WindowID: any FrameSink] = [:]
 
+    /// Whether the windows are this process's, rather than a compositor's.
+    private var hasWindows = false
+
     private init() {}
 
     /// Opens a window with its own Vulkan renderer and shows it.
@@ -47,18 +50,25 @@ public final class Editor: @unchecked Sendable {
     /// - width: Initial width of the window, in pixels.
     /// - height: Initial height of the window, in pixels.
     /// - title: The window title.
+    /// - ownFrame: Leaves out the title bar, for an app that draws its own
+    ///   controls. macOS only; elsewhere the window manager keeps its frame.
     public static func open(
         assetsRoot: String,
         width: Int32 = 1280,
         height: Int32 = 800,
-        title: String = "FBD Editor"
+        title: String = "FBD Editor",
+        ownFrame: Bool = false
     ) -> Editor? {
         let editor = Editor()
         let opened = editor.engine.openWindow(
             std.string(assetsRoot), UInt32(width), UInt32(height), std.string(title)
         ).has_value()
         guard opened else { return nil }
+        #if os(macOS)
+        editor.prepareCocoaWindow(.main, ownFrame: ownFrame)
+        #endif
         editor.engine.setWindowVisible(true)
+        editor.hasWindows = true
         return editor
     }
 
@@ -163,7 +173,36 @@ public final class Editor: @unchecked Sendable {
     /// Drive the window from this thread. `timeout` < 0 blocks until an event
     /// arrives, 0 polls, > 0 waits at most that long. Blocking is what keeps
     /// an idle UI at zero CPU while still waking immediately on input.
-    public func pumpEvents(timeout: Double) { engine.pumpEvents(timeout) }
+    public func pumpEvents(timeout: Double) {
+        #if os(macOS)
+        // Without the engine: AppKit runs a dragging session inside this
+        // wait, and `LavaApp.turnWhileWaiting` draws frames from there. A
+        // second access to `engine` during the first would stop the process.
+        if hasWindows {
+            canvas.Engine.waitEvents(timeout)
+            return
+        }
+        #endif
+        engine.pumpEvents(timeout)
+    }
+
+    /// Ends the press that became a drag somebody else carries.
+    func releasePointer(x: Float, y: Float, window: WindowID) {
+        engine.pointerButton(PointerButton.left, false, x, y, window.raw, 0)
+    }
+
+    /// Draws a drag chip at `scale`: premultiplied RGBA. Nil when this engine
+    /// draws nothing itself, or the chip would not draw.
+    func render(_ chip: DragChipImage, scale: Float) -> (rgba: [UInt8], width: Int, height: Int)? {
+        var width: UInt32 = 0
+        var height: UInt32 = 0
+        let bytes = engine.renderImage(
+            chip.commands, chip.commands.count, chip.glyphs, chip.glyphs.count,
+            chip.meshVertices, chip.meshVertices.count, chip.gradients, chip.gradients.count,
+            chip.width, chip.height, scale, &width, &height)
+        guard bytes.size() > 0 else { return nil }
+        return ((0..<bytes.size()).map { bytes[$0] }, Int(width), Int(height))
+    }
 
     /// Unblock a waiting `pumpEvents` from any thread (agent socket watcher).
     public func wakeEventLoop() { engine.wakeEventLoop() }
@@ -185,11 +224,22 @@ public final class Editor: @unchecked Sendable {
     /// queue, and nothing on screen. Asking the compositor for a surface is
     /// `LavaApp.openWindow`, which is what an app should call.
     public func openWindow(
-        width: Float = 800, height: Float = 600, title: String
+        width: Float = 800, height: Float = 600, title: String, ownFrame: Bool = false
     ) -> WindowID? {
-        let id = engine.openWindow(UInt32(width), UInt32(height), std.string(title))
-        return id == 0 ? nil : WindowID(raw: id)
+        let raw = engine.openWindow(UInt32(width), UInt32(height), std.string(title))
+        guard raw != 0 else { return nil }
+        let id = WindowID(raw: raw)
+        #if os(macOS)
+        prepareCocoaWindow(id, ownFrame: ownFrame)
+        #endif
+        return id
     }
+
+    #if os(macOS)
+    private func prepareCocoaWindow(_ id: WindowID, ownFrame: Bool) {
+        CocoaWindows.adopt(UInt(engine.cocoaWindow(id.raw)), as: id, ownFrame: ownFrame)
+    }
+    #endif
 
     /// Closes one window. Every other window, and the device, survive it.
     public func closeWindow(_ window: WindowID) {

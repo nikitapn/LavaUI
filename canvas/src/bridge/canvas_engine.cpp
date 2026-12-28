@@ -22,6 +22,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <type_traits>
 #include <unordered_map>
@@ -272,6 +273,11 @@ void Engine::pumpEvents(double timeoutSeconds)
   if (impl_->window) impl_->window->pumpEvents(timeoutSeconds);
 }
 
+void Engine::waitEvents(double timeoutSeconds)
+{
+  CanvasWindowHost::waitEvents(timeoutSeconds);
+}
+
 void Engine::wakeEventLoop()
 {
   if (impl_->mode == Impl::Mode::Client) {
@@ -470,6 +476,49 @@ U8Vector Engine::capturePng(int x, int y, int w, int h, int maxSide,
     if (!app.capturePng(out, x, y, w, h, maxSide, outW, outH, windowId)) {
       out.clear();
     }
+  });
+  return out;
+}
+
+U8Vector Engine::renderImage(const uint8_t *commands, size_t commandBytes,
+                             const uint8_t *glyphs, size_t glyphBytes,
+                             const uint8_t *meshVertices, size_t meshVertexBytes,
+                             const uint8_t *gradients, size_t gradientBytes,
+                             uint32_t width, uint32_t height, float scale,
+                             uint32_t *outW, uint32_t *outH)
+{
+  // Copied into arrays of their own type: bytes promise no alignment.
+  const auto whole = []<typename T>(const uint8_t *bytes, size_t size,
+                                    std::vector<T> &into) {
+    if (size % sizeof(T) != 0) return false;
+    into.resize(size / sizeof(T));
+    if (size > 0) std::memcpy(static_cast<void *>(into.data()), bytes, size);
+    return true;
+  };
+  std::vector<DrawCommand> cmds;
+  std::vector<GlyphInstance> glyphList;
+  std::vector<MeshVertex> meshes;
+  std::vector<GradientDesc> fills;
+  U8Vector out;
+  if (!whole(commands, commandBytes, cmds) || !whole(glyphs, glyphBytes, glyphList) ||
+      !whole(meshVertices, meshVertexBytes, meshes) ||
+      !whole(gradients, gradientBytes, fills)) {
+    return out;
+  }
+  const DrawList list{
+    .commands = cmds.data(), .commandCount = cmds.size(),
+    .glyphs = glyphList.data(), .glyphCount = glyphList.size(),
+    .meshVertices = meshes.data(), .meshVertexCount = meshes.size(),
+    .gradients = fills.data(), .gradientCount = fills.size(),
+  };
+  impl_->withApp([&](Application &app) {
+    uint32_t w = 0, h = 0;
+    if (!app.renderImage(list, width, height, scale, out, w, h)) {
+      out.clear();
+      return;
+    }
+    if (outW) *outW = w;
+    if (outH) *outH = h;
   });
   return out;
 }
@@ -890,6 +939,15 @@ bool Engine::textureSize(uint32_t textureId, float &outW, float &outH) const
 }
 
 Application *Engine::application() { return impl_->app(); }
+
+uint64_t Engine::cocoaWindow(uint32_t windowId) const
+{
+  uint64_t window = 0;
+  const_cast<Engine *>(this)->impl_->withApp([&](Application &app) {
+    window = reinterpret_cast<uintptr_t>(app.cocoaWindow(windowId));
+  });
+  return window;
+}
 
 uint32_t Engine::x11WindowId() const
 {

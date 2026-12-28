@@ -38,7 +38,7 @@ final class RemoteWorkspaceTests: XCTestCase {
             .appendingPathComponent("remote-" + name.filter { $0.isLetter || $0.isNumber })
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url.resolvingSymlinksInPath()
+        return url.realPath
     }
 
     private func open(_ root: URL, over host: EditorHost = overShm!, machine: String = "laptop",

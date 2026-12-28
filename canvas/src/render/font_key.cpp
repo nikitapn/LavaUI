@@ -155,7 +155,11 @@ bool fontFileDigest(const std::string &path, FontDigest &outDigest,
     stamp.device = info.st_dev;
     stamp.inode = info.st_ino;
     stamp.size = info.st_size;
+#if defined(__APPLE__)
+    stamp.modified = info.st_mtimespec;
+#else
     stamp.modified = info.st_mtim;
+#endif
     stamped = true;
 
     std::lock_guard lock(mutex);

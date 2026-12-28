@@ -2,6 +2,7 @@ import CLavaPass
 import Foundation
 import LavaHost
 import LavaPassCore
+import LavaSystem
 import LavaUI
 import Observation
 
@@ -559,7 +560,7 @@ final class PassSession: @unchecked Sendable {
         activity()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["xdg-open", url.absoluteString]
+        process.arguments = [Desktop.openProgram, url.absoluteString]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do { try process.run() }

@@ -1,4 +1,20 @@
 #include "lava_pass.h"
+
+#if defined(__APPLE__)
+#include "lava_keychain.h"
+
+static const char *const service = "org.lavaui.LavaPass.MasterPassword";
+
+char *lava_pass_keyring_lookup(const char *vault, int *failed) {
+    return lava_keychain_lookup(service, vault, failed);
+}
+int lava_pass_keyring_store(const char *vault, const char *password) {
+    return lava_keychain_store(service, vault, password, "LavaPass vault unlock");
+}
+int lava_pass_keyring_forget(const char *vault) { return lava_keychain_clear(service, vault) >= 0; }
+void lava_pass_keyring_free(char *password) { lava_keychain_free(password); }
+
+#else
 #include <libsecret/secret.h>
 
 static const SecretSchema schema = {
@@ -28,3 +44,4 @@ int lava_pass_keyring_forget(const char *vault) {
     return success;
 }
 void lava_pass_keyring_free(char *password) { secret_password_free(password); }
+#endif

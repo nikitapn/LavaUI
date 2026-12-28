@@ -185,6 +185,15 @@ public:
 
   /// X11 Window id for AppMenu Registrar, or 0 if not X11 / no window.
   uint32_t x11WindowId(uint32_t windowId = 0) const;
+  /// See `AppWindow::cocoaWindow`.
+  void *cocoaWindow(uint32_t windowId = 0) const;
+
+  /// Draws `list` once, `w`×`h` layout pixels at `scale`, into a picture of
+  /// its own on this window's device: RGBA, premultiplied, on nothing. What a
+  /// drag chip is where the system wants a bitmap. False without a device.
+  bool renderImage(const canvas::DrawList &list, uint32_t w, uint32_t h,
+                   float scale, std::vector<uint8_t> &out, uint32_t &outW,
+                   uint32_t &outH);
 
   // Renders the current retained scene. Offscreen: to the readback target.
   // Windowed: blit to swapchain and present. Returns false on error.

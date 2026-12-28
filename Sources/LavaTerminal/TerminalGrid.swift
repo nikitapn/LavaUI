@@ -55,7 +55,7 @@ public struct TerminalGrid: View {
     /// about first.
     static func keyHandler(_ session: TerminalSession) -> (KeyEvent) -> Bool {
         { [session] event in
-            let clipboard = event.control && event.shift && (event.key == KeyCode.c || event.key == KeyCode.v)
+            let clipboard = TerminalSession.isClipboardChord(event) && (event.key == KeyCode.c || event.key == KeyCode.v)
             if !clipboard, session.declinesKey?(event) == true { return false }
             return session.handleKey(event)
         }

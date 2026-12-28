@@ -361,6 +361,12 @@ public enum AppSettings {
 
     private static func configRoot(for name: String) -> URL {
         #if os(macOS)
+        // Asked for by name, it is where they are wanted; tests rely on it to
+        // stay out of the user's own.
+        if let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], xdg.hasPrefix("/") {
+            return URL(fileURLWithPath: xdg, isDirectory: true)
+                .appendingPathComponent(name, isDirectory: true)
+        }
         let base = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         ).first

@@ -1,7 +1,10 @@
 import Foundation
+import LavaSystem
 
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 /// The freedesktop thumbnail cache: where a picture's thumbnail lives, whether
@@ -90,8 +93,8 @@ public enum ThumbnailCache {
         public init?(ofFileAt path: String) {
             var info = stat()
             guard stat(path, &info) == 0 else { return nil }
-            seconds = Int(info.st_mtim.tv_sec)
-            microseconds = Int(info.st_mtim.tv_nsec) / 1000
+            seconds = Int(info.modification.tv_sec)
+            microseconds = Int(info.modification.tv_nsec) / 1000
         }
 
         /// What goes in `Thumb::MTime`: seconds and six digits of fraction,

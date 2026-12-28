@@ -1,5 +1,15 @@
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
+
+#if canImport(Darwin)
+private let streamSocket = SOCK_STREAM
+#else
+private let streamSocket = Int32(SOCK_STREAM.rawValue)
+#endif
 import LavaEditorHostAPI
 @testable import LavaEditorRemote
 @testable import LavaLSPCore
@@ -48,7 +58,7 @@ final class RemoteProcessesTests: XCTestCase {
             .appendingPathComponent("processes-" + name.filter { $0.isLetter || $0.isNumber })
         try? FileManager.default.removeItem(at: root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let resolved = root.resolvingSymlinksInPath()
+        let resolved = root.realPath
         let host = Self.host!
         let workspace = try waitFor {
             try await RemoteWorkspace.open(host, root: resolved.path, machine: "laptop", takeOver: true)
@@ -258,7 +268,7 @@ final class CuttableProxy: @unchecked Sendable {
 
     init(to target: UInt16) throws {
         self.target = target
-        let listener = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        let listener = socket(AF_INET, streamSocket, 0)
         self.listener = listener
         var yes: Int32 = 1
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -299,15 +309,15 @@ final class CuttableProxy: @unchecked Sendable {
 
     private func accept() {
         while true {
-            let client = Glibc.accept(listener, nil, nil)
+            let client = Foundation.accept(listener, nil, nil)
             if client < 0 {
                 if errno == EINTR { continue }
                 return
             }
             let (refusing, done) = lock.withLock { (Date() < refusingUntil, closed) }
-            if done { Glibc.close(client); return }
-            if refusing { Glibc.close(client); continue }
-            let upstream = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            if done { Foundation.close(client); return }
+            if refusing { Foundation.close(client); continue }
+            let upstream = socket(AF_INET, streamSocket, 0)
             var address = sockaddr_in()
             address.sin_family = sa_family_t(AF_INET)
             address.sin_port = target.bigEndian
@@ -318,8 +328,8 @@ final class CuttableProxy: @unchecked Sendable {
                 }
             }
             guard connected else {
-                Glibc.close(client)
-                Glibc.close(upstream)
+                Foundation.close(client)
+                Foundation.close(upstream)
                 continue
             }
             lock.withLock { open += [client, upstream] }

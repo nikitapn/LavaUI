@@ -14,14 +14,25 @@
 #include <time.h>
 #include <unistd.h>
 
+// Frames shared with the renderer as dma-bufs, drawn through EGL. Elsewhere
+// there is the software renderer alone, and `dmabuf` is never set.
+#if defined(__linux__)
+#define LAVA_VIDEO_DMABUF 1
+#else
+#define LAVA_VIDEO_DMABUF 0
+#endif
+
+#if LAVA_VIDEO_DMABUF
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <gbm.h>
+#endif
 
 #include <mpv/client.h>
 #include <mpv/render.h>
+#if LAVA_VIDEO_DMABUF
 #include <mpv/render_gl.h>
 
 // gbm.h spells the FourCCs, with the same values as drm_fourcc.h, which lives
@@ -65,6 +76,7 @@ typedef struct {
   GLuint fbo;
   uint32_t handle;  // the renderer's name for it; 0 = not attached
 } Buffer;
+#endif // LAVA_VIDEO_DMABUF
 
 struct LavaVideo {
   mpv_handle *mpv;
@@ -101,6 +113,7 @@ struct LavaVideo {
   bool dmabuf;
 
   // Render thread only from here down.
+#if LAVA_VIDEO_DMABUF
   int drm_fd;
   struct gbm_device *gbm;
   EGLDisplay display;
@@ -133,6 +146,7 @@ struct LavaVideo {
   bool has_retired;
   // Whether the app has drawn from `buffers` yet.
   bool current_shown;
+#endif
 
   // Pixel mode.
   void *pixels;
@@ -156,6 +170,7 @@ static void set_error(LavaVideo *video, const char *format, ...) {
   va_end(args);
 }
 
+#if LAVA_VIDEO_DMABUF
 // ─── EGL ─────────────────────────────────────────────────────────────────────
 
 static bool has_extension(const char *list, const char *name) {
@@ -533,6 +548,7 @@ static void *get_proc_address(void *ctx, const char *name) {
   (void)ctx;
   return (void *)eglGetProcAddress(name);
 }
+#endif // LAVA_VIDEO_DMABUF
 
 static void on_render_update(void *ctx) {
   LavaVideo *video = ctx;
@@ -547,6 +563,7 @@ static void on_mpv_wakeup(void *ctx) {
   if (video->cb.wakeup) video->cb.wakeup(video->cb.ctx);
 }
 
+#if LAVA_VIDEO_DMABUF
 static bool create_gl_render(LavaVideo *video) {
   mpv_opengl_init_params gl_init = {
       .get_proc_address = get_proc_address,
@@ -578,6 +595,8 @@ static bool create_gl_render(LavaVideo *video) {
   return true;
 }
 
+#endif
+
 static bool create_sw_render(LavaVideo *video) {
   mpv_render_param params[] = {
       {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW},
@@ -595,6 +614,7 @@ static bool create_sw_render(LavaVideo *video) {
 
 // ─── The render thread ───────────────────────────────────────────────────────
 
+#if LAVA_VIDEO_DMABUF
 /// Gives up on dma-bufs for the life of this video: GL renderer, buffers and
 /// EGL go, and mpv's software renderer takes over. mpv allows a render
 /// context to be replaced; the player does not notice beyond the frame rate.
@@ -647,6 +667,8 @@ static bool render_dmabuf(LavaVideo *video, uint32_t width, uint32_t height) {
   return true;
 }
 
+#endif // LAVA_VIDEO_DMABUF
+
 static void render_pixels(LavaVideo *video, uint32_t width, uint32_t height) {
   if (width != video->pixel_width || height != video->pixel_height) {
     free(video->pixels);
@@ -696,6 +718,7 @@ static void *render_main(void *arg) {
   // Everything GL is made on this thread and used only here: mpv requires
   // its render calls on the thread that created the render context, and the
   // context is current nowhere else.
+#if LAVA_VIDEO_DMABUF
   if (video->dmabuf) {
     if (!bring_up_egl(video) || !create_gl_render(video)) {
       say("no dma-buf path (%s); rendering in software", video->error);
@@ -703,6 +726,7 @@ static void *render_main(void *arg) {
       video->dmabuf = false;
     }
   }
+#endif
   if (!video->dmabuf && !create_sw_render(video)) {
     signal_ready(video, true);
     return NULL;
@@ -735,19 +759,26 @@ static void *render_main(void *arg) {
     }
     const bool update = video->update_pending;
     bool draw = video->redraw_pending;
+#if LAVA_VIDEO_DMABUF
     const bool shown = video->shown_pending;
+#endif
     video->update_pending = false;
     video->redraw_pending = false;
     uint32_t width = video->want_width;
     uint32_t height = video->want_height;
+#if LAVA_VIDEO_DMABUF
     const int64_t changed_at = video->size_changed_at;
+#endif
     pthread_mutex_unlock(&video->lock);
 
+#if LAVA_VIDEO_DMABUF
     if (shown) absorb_shown(video);
+#endif
     if (update) {
       const uint64_t flags = mpv_render_context_update(video->render);
       draw = draw || (flags & MPV_RENDER_UPDATE_FRAME);
     }
+#if LAVA_VIDEO_DMABUF
     if (video->dmabuf && video->buffer_width != 0 &&
         (width != video->buffer_width || height != video->buffer_height)) {
       const int64_t due = changed_at + SETTLE_NS;
@@ -763,24 +794,29 @@ static void *render_main(void *arg) {
     } else {
       settle_at = 0;
     }
+#endif
     if (!draw || width == 0 || height == 0) continue;
 
+#if LAVA_VIDEO_DMABUF
     if (video->dmabuf && !render_dmabuf(video, width, height)) {
       if (!fall_back_to_pixels(video)) {
         say("no renderer left: %s", video->error);
         break;
       }
     }
+#endif
     if (!video->dmabuf && video->render) render_pixels(video, width, height);
   }
 
   // Before EGL goes: mpv's GL objects live in this context.
   if (video->render) mpv_render_context_free(video->render);
   video->render = NULL;
+#if LAVA_VIDEO_DMABUF
   if (video->dmabuf) {
     free_buffers(video);
     tear_down_egl(video);
   }
+#endif
   free(video->pixels);
   video->pixels = NULL;
   return NULL;
@@ -795,6 +831,7 @@ LavaVideo *lava_video_create(LavaVideoTarget target,
   LavaVideo *video = calloc(1, sizeof *video);
   if (video == NULL) return NULL;
   video->cb = callbacks;
+#if LAVA_VIDEO_DMABUF
   video->drm_fd = -1;
   video->display = EGL_NO_DISPLAY;
   video->context = EGL_NO_CONTEXT;
@@ -804,16 +841,21 @@ LavaVideo *lava_video_create(LavaVideoTarget target,
     video->retired[i].fd = -1;
     video->retired[i].image = EGL_NO_IMAGE_KHR;
   }
+#endif
   pthread_mutex_init(&video->lock, NULL);
   // Monotonic, so the settle deadline is not moved by a clock change.
   pthread_condattr_t wake_attr;
   pthread_condattr_init(&wake_attr);
+#if !defined(__APPLE__)
+  // macOS has no such call, and no dma-bufs to settle.
   pthread_condattr_setclock(&wake_attr, CLOCK_MONOTONIC);
+#endif
   pthread_cond_init(&video->wake, &wake_attr);
   pthread_condattr_destroy(&wake_attr);
   pthread_mutex_init(&video->ready_lock, NULL);
   pthread_cond_init(&video->ready_cond, NULL);
 
+#if LAVA_VIDEO_DMABUF
   video->dmabuf = target.render_node != NULL && target.render_node[0] != '\0' &&
                   callbacks.attach && callbacks.present;
   if (video->dmabuf) {
@@ -830,6 +872,9 @@ LavaVideo *lava_video_create(LavaVideoTarget target,
       video->modifier_count = 1;
     }
   }
+#else
+  (void)target;
+#endif
 
   video->mpv = mpv_create();
   if (video->mpv == NULL) {
@@ -879,7 +924,10 @@ LavaVideo *lava_video_create(LavaVideoTarget target,
     return NULL;
   }
   video->thread_started = true;
+#if !defined(__APPLE__)
+  // Only a thread itself can do this there.
   pthread_setname_np(video->thread, "lava-video");
+#endif
 
   pthread_mutex_lock(&video->ready_lock);
   while (!video->ready) pthread_cond_wait(&video->ready_cond, &video->ready_lock);

@@ -1,5 +1,10 @@
 import Foundation
+import LavaSystem
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 import LavaExtensionProtocol
 
 /// A model's file access: inside its workspace root, links resolved, on the
@@ -60,7 +65,7 @@ public struct WorkspaceScope: Sendable {
         var bytes: [UInt8] = []
         var chunk = [UInt8](repeating: 0, count: 64 << 10)
         while true {
-            let count = chunk.withUnsafeMutableBytes { Glibc.read(fd, $0.baseAddress, $0.count) }
+            let count = chunk.withUnsafeMutableBytes { Foundation.read(fd, $0.baseAddress, $0.count) }
             if count < 0 {
                 if errno == EINTR { continue }
                 return .failure(Errno(errno))
@@ -150,7 +155,7 @@ public struct WorkspaceScope: Sendable {
         case S_IFDIR: .directory
         default: .other
         }
-        let modified = UInt64(max(0, info.st_mtim.tv_sec)) &* 1_000_000_000 &+ UInt64(max(0, info.st_mtim.tv_nsec))
+        let modified = UInt64(max(0, info.modification.tv_sec)) &* 1_000_000_000 &+ UInt64(max(0, info.modification.tv_nsec))
         return FileStatus(kind: kind, size: UInt64(max(0, info.st_size)), modified: modified,
                           identity: UInt64(info.st_ino))
     }
@@ -173,7 +178,7 @@ public struct WorkspaceScope: Sendable {
         guard fd >= 0 else { return .failure(Errno(errno)) }
         var written = 0
         while written < bytes.count {
-            let count = bytes.withUnsafeBytes { Glibc.write(fd, $0.baseAddress! + written, $0.count - written) }
+            let count = bytes.withUnsafeBytes { Foundation.write(fd, $0.baseAddress! + written, $0.count - written) }
             if count < 0 {
                 if errno == EINTR { continue }
                 let failure = Errno(errno)
@@ -228,7 +233,7 @@ public struct WorkspaceScope: Sendable {
     }
 
     static func realpath(_ path: String) -> String? {
-        guard let resolved = Glibc.realpath(path, nil) else { return nil }
+        guard let resolved = Foundation.realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
     }

@@ -1,7 +1,9 @@
 import Foundation
 
-#if os(Linux)
+#if canImport(Glibc)
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 /// Pseudo-terminal session: fork a shell, pump output, accept keystrokes.
@@ -39,7 +41,7 @@ public final class PtySession: @unchecked Sendable {
         defer { lock.unlock() }
         guard !isRunning else { return true }
 
-        #if os(Linux)
+        #if os(Linux) || os(macOS)
         var master: Int32 = -1
         var slave: Int32 = -1
         var win = winsize(
@@ -93,13 +95,18 @@ public final class PtySession: @unchecked Sendable {
         }
         argv.append(nil)
 
+        #if os(macOS)
+        let pid = Self.spawn(program, argv, on: slave, in: workingDirectory)
+        #else
         let pid = fork()
+        #endif
         if pid < 0 {
             close(master)
             close(slave)
             return false
         }
 
+        #if !os(macOS)
         if pid == 0 {
             // Child
             close(master)
@@ -116,7 +123,7 @@ public final class PtySession: @unchecked Sendable {
             // SIGPIPE — and then so does the shell and everything it runs:
             // Ctrl+C echoed `^C` and stopped nothing.
             for signal in 1..<Int32(NSIG) where signal != SIGKILL && signal != SIGSTOP {
-                Glibc.signal(signal, SIG_DFL)
+                Foundation.signal(signal, SIG_DFL)
             }
             var none = sigset_t()
             sigemptyset(&none)
@@ -128,6 +135,7 @@ public final class PtySession: @unchecked Sendable {
             execvp(program, &argv)
             _exit(127)
         }
+        #endif
 
         // Parent
         close(slave)
@@ -151,15 +159,59 @@ public final class PtySession: @unchecked Sendable {
         #endif
     }
 
+    #if os(macOS)
+    /// What the child does for itself on Linux, asked of `posix_spawn`: Swift
+    /// has no `fork` on macOS. Returns -1 when the program cannot be started.
+    private static func spawn(
+        _ program: UnsafeMutablePointer<CChar>, _ argv: [UnsafeMutablePointer<CChar>?],
+        on slave: Int32, in directory: UnsafeMutablePointer<CChar>?
+    ) -> pid_t {
+        guard let terminal = ttyname(slave) else { return -1 }
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        // Opened by name, in the new session and without O_NOCTTY: that is
+        // what makes it the child's controlling terminal.
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, terminal, O_RDWR, 0)
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO)
+        if let directory, access(directory, X_OK) == 0 {
+            posix_spawn_file_actions_addchdir_np(&actions, directory)
+        }
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        // Every signal at its default and none blocked, as on Linux.
+        var all = sigset_t(), none = sigset_t()
+        sigfillset(&all)
+        sigemptyset(&none)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setflags(&attributes, Int16(
+            POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
+        ))
+
+        var environment = ProcessInfo.processInfo.environment
+        environment["TERM"] = "xterm-256color"
+        environment["COLORTERM"] = "truecolor"
+        let variables = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { for variable in variables { free(variable) } }
+
+        var pid: pid_t = -1
+        return posix_spawnp(&pid, program, &actions, &attributes, argv, variables) == 0 ? pid : -1
+    }
+    #endif
+
     public func write(_ data: Data) {
-        #if os(Linux)
+        #if os(Linux) || os(macOS)
         guard isRunning, masterFd >= 0, !data.isEmpty else { return }
         data.withUnsafeBytes { raw in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
             var written = 0
             let total = data.count
             while written < total {
-                let n = Glibc.write(masterFd, base.advanced(by: written), total - written)
+                let n = Foundation.write(masterFd, base.advanced(by: written), total - written)
                 if n < 0 {
                     if errno == EAGAIN || errno == EINTR { continue }
                     break
@@ -175,7 +227,7 @@ public final class PtySession: @unchecked Sendable {
     }
 
     public func resize(cols: Int, rows: Int) {
-        #if os(Linux)
+        #if os(Linux) || os(macOS)
         guard masterFd >= 0 else { return }
         var win = winsize(
             ws_row: UInt16(clamping: rows),
@@ -188,7 +240,7 @@ public final class PtySession: @unchecked Sendable {
     }
 
     public func stop() {
-        #if os(Linux)
+        #if os(Linux) || os(macOS)
         lock.lock()
         let fd = masterFd
         let pid = childPid
@@ -210,7 +262,7 @@ public final class PtySession: @unchecked Sendable {
         #endif
     }
 
-    #if os(Linux)
+    #if os(Linux) || os(macOS)
     private func readerLoop() {
         var buffer = [UInt8](repeating: 0, count: 8192)
         while true {

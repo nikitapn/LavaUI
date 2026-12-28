@@ -2062,7 +2062,7 @@ final class EditorSession {
     }
 }
 
-/// Launch the desktop file manager or browser via `xdg-open`. Same shape as
+/// Launch the desktop file manager or browser via `xdg-open` (`open` on macOS). Same shape as
 /// `FileDialog`: a subprocess, not Yoga, not a draw list.
 private enum FileLocation {
     static func open(_ url: URL) -> Bool {
@@ -2070,9 +2070,14 @@ private enum FileLocation {
     }
 
     static func openTarget(_ target: String) -> Bool {
-        guard let xdgOpen = which("xdg-open") else { return false }
+        #if os(macOS)
+        let opener: String? = "/usr/bin/open"
+        #else
+        let opener = which("xdg-open")
+        #endif
+        guard let opener else { return false }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: xdgOpen)
+        process.executableURL = URL(fileURLWithPath: opener)
         process.arguments = [target]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

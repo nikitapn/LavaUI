@@ -1,3 +1,5 @@
+#if defined(__linux__)
+
 #include "lava_udisks.h"
 #include <systemd/sd-bus.h>
 #include <errno.h>
@@ -189,3 +191,5 @@ done:
     sd_bus_error_free(&error); sd_bus_message_unref(call); sd_bus_message_unref(reply); sd_bus_unref(bus);
     return r;
 }
+
+#endif

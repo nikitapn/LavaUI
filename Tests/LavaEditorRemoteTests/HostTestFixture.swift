@@ -3,6 +3,16 @@ import LavaEditorHostAPI
 import LavaEditorRemote
 import NPRPC
 
+extension URL {
+    /// Every link resolved. `resolvingSymlinksInPath()` leaves macOS's
+    /// `/private` out.
+    var realPath: URL {
+        guard let resolved = realpath(path, nil) else { return self }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved))
+    }
+}
+
 /// What every test here shares: a process has one `Rpc`. It serves TCP and
 /// shared memory for the in-process host, and its QUIC client presents a
 /// certificate made here — the laptop's — and trusts a host certificate
@@ -23,7 +33,9 @@ final class HostTestFixture: @unchecked Sendable {
     let extensionTable: HostExtensionTable
 
     private init() {
-        scratch = FileManager.default.temporaryDirectory
+        // Links resolved, as the host reports paths: macOS keeps temporary
+        // files under /var, a link to /private/var.
+        scratch = FileManager.default.temporaryDirectory.realPath
             .appendingPathComponent("lava-editor-host-tests-\(getpid())")
         try? FileManager.default.removeItem(at: scratch)
         state = scratch.appendingPathComponent("state")
@@ -84,5 +96,15 @@ final class HostTestFixture: @unchecked Sendable {
         try! openssl.run()
         openssl.waitUntilExit()
         precondition(openssl.terminationStatus == 0, "openssl could not make a certificate")
+    }
+}
+
+extension Process {
+    /// `waitUntilExit` for an async test. Foundation's, on macOS, waits in the
+    /// calling thread's run loop and now and then misses the end of a process
+    /// another thread started, which is what a test resumed after an `await`
+    /// has.
+    func waitForExit() {
+        while isRunning { usleep(5_000) }
     }
 }

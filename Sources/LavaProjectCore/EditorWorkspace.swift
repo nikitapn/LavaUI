@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 #if canImport(Glibc)
 import Glibc
 #elseif canImport(Darwin)
@@ -142,7 +143,7 @@ public enum EditorWorkspace {
     public static let pathExtension = "lava-workspace"
 
     public static func encode(_ snapshot: EditorSessionSnapshot, at workspace: URL) throws -> Data {
-        let directory = workspace.standardizedFileURL.deletingLastPathComponent().pathComponents
+        let directory = workspace.normalizedFileURL.deletingLastPathComponent().pathComponents
         let project = snapshot.projectRoot.map { absoluteURL($0).pathComponents }
         let relative = snapshot.mappingPaths { path in
             guard path.hasPrefix("/") else { return path }
@@ -165,16 +166,16 @@ public enum EditorWorkspace {
     }
 
     public static func decode(_ data: Data, at workspace: URL) throws -> EditorSessionSnapshot {
-        let directory = workspace.standardizedFileURL.deletingLastPathComponent()
+        let directory = workspace.normalizedFileURL.deletingLastPathComponent()
         return try JSONDecoder().decode(EditorSessionSnapshot.self, from: data).mappingPaths { path in
             guard !path.isEmpty else { return path }
             if path.hasPrefix("/") { return absoluteURL(path).path }
-            return directory.appendingPathComponent(path).standardizedFileURL.path
+            return directory.appendingPathComponent(path).normalizedFileURL.path
         }
     }
 
     private static func absoluteURL(_ path: String) -> URL {
-        URL(fileURLWithPath: path).standardizedFileURL
+        URL(fileURLWithPath: path).normalizedFileURL
     }
 }
 
@@ -183,7 +184,7 @@ public enum EditorWorkspace {
 /// projects never clobber each other.
 public enum FolderSessionStore {
     public static func canonicalPath(for folder: URL) -> String {
-        let path = folder.standardizedFileURL.path
+        let path = folder.normalizedFileURL.path
         if path.count > 1, path.hasSuffix("/") {
             return String(path.dropLast())
         }

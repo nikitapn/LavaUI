@@ -16,6 +16,10 @@ public enum TerminalFont {
             "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
             "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
             "/usr/share/fonts/TTF/NotoMonoNerdFontMono-Regular.ttf",
+            // macOS: a Nerd Font installed by hand or by Homebrew, then Menlo.
+            NSHomeDirectory() + "/Library/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf",
+            "/Library/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
         ]
         for path in candidates {
             if let font = UIFont(path: path, pixelSize: pixelSize) {

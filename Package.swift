@@ -136,7 +136,7 @@ let tracyCxxSettings: [CXXSetting] = !tracyEnabled ? [] : [
     .headerSearchPath("../../third-party/tracy/public"),
 ] + tracyDefines
 let lavaUISwiftSettings: [SwiftSetting] = [
-    .interoperabilityMode(.Cxx, .when(platforms: [.linux])),
+    .interoperabilityMode(.Cxx, .when(platforms: [.linux, .macOS])),
 ] + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])
 
 // ── Canvas C++ sources (mirrors canvas/meson.build) ────────────────────────
@@ -161,6 +161,16 @@ let yogaSources: [String] = [
     "include/yoga/node/LayoutResults.cpp",
     "include/yoga/node/Node.cpp",
 ]
+
+// GLib's D-Bus menus and dma-buf's format names. The sources that use them are
+// stubs elsewhere, and so is any need for the libraries.
+let canvasLinuxLibraries: [Target.Dependency] = {
+    #if os(Linux)
+    ["CGIO", "CDbusMenu", "CDrm"]
+    #else
+    []
+    #endif
+}()
 
 let canvasEngineSources: [String] = [
     "application.cpp",
@@ -194,6 +204,7 @@ let canvasEngineSources: [String] = [
     "render/render_device.cpp",
     "render/render_window.cpp",
     "util/cout_ext.cpp",
+    "util/stack_trace.cpp",
     "util/util.cpp",
     "window/app_window.cpp",
     "window/canvas_window.cpp",
@@ -291,6 +302,36 @@ var products: [Product] = [
     .library(name: "LavaPlayerCore", targets: ["LavaPlayerCore"]),
 ]
 
+#if os(macOS)
+let homebrew = ["/opt/homebrew", "/usr/local"].first { FileManager.default.fileExists(atPath: $0 + "/bin/brew") }
+    ?? "/opt/homebrew"
+/// Homebrew's folder, for headers and libraries whose pkg-config file does not
+/// name it: not on the compiler's path as /usr/include is on Linux. For targets
+/// only the apps here use; LavaUI itself stays free of unsafe flags.
+let localC: [CSetting] = [.unsafeFlags(["-I" + homebrew + "/include"])]
+let localCxx: [CXXSetting] = [.unsafeFlags(["-I" + homebrew + "/include"])]
+let localSwift: [SwiftSetting] = [.unsafeFlags(["-Xcc", "-I" + homebrew + "/include"])]
+let localLink: [LinkerSetting] = [.unsafeFlags(["-L" + homebrew + "/lib"])]
+/// Linked to on macOS where Linux has libsecret.
+let keyring: [Target.Dependency] = ["CLavaKeychain"]
+// The system's curl has no SFTP, and Homebrew keeps its own out of the way.
+let remoteCSettings: [CSetting] = [.unsafeFlags(["-I" + homebrew + "/opt/curl/include"])] + localC
+let remoteLink: [LinkerSetting] = [.unsafeFlags(["-L" + homebrew + "/opt/curl/lib", "-L" + homebrew + "/lib"]),
+                                   .linkedLibrary("curl"), .linkedLibrary("ssh2")]
+#else
+let localC: [CSetting] = [], localCxx: [CXXSetting] = []
+let localSwift: [SwiftSetting] = [], localLink: [LinkerSetting] = []
+let keyring: [Target.Dependency] = ["CSecret"]
+let remoteCSettings: [CSetting] = []
+let remoteLink: [LinkerSetting] = [
+    .linkedLibrary("curl"),
+    .linkedLibrary("secret-1"),
+    .linkedLibrary("ssh2"),
+    .linkedLibrary("glib-2.0"),
+    .linkedLibrary("gobject-2.0"),
+]
+#endif
+
 var targets: [Target] = [
     // ── Canvas C++ engine, Yoga layout, Tracy client & SPIR-V resources ────
     // Checked-in shader bytecode only — no C++. Fonts/images belong on
@@ -335,7 +376,7 @@ var targets: [Target] = [
         pkgConfig: "vulkan",
         providers: [
             .apt(["libvulkan-dev"]),
-            .brew(["vulkan-headers", "vulkan-loader"]),
+            .brew(["vulkan-headers", "vulkan-loader", "molten-vk"]),
         ]
     ),
     .systemLibrary(
@@ -402,11 +443,8 @@ var targets: [Target] = [
             "CHarfBuzz",
             "CGLFW",
             "CVulkan",
-            "CGIO",
-            "CDbusMenu",
-            "CDrm",
             "CTracy",
-        ],
+        ] + canvasLinuxLibraries,
         path: "canvas/src",
         exclude: [
             "main.cpp",
@@ -440,7 +478,7 @@ var targets: [Target] = [
     // which applications are installed, and which picture belongs to each.
     // Pure Foundation — no engine, no control plane — so it is testable
     // without either. See Sources/LavaShell/DesktopEntry.swift.
-    .target(name: "LavaShell"),
+    .target(name: "LavaShell", dependencies: ["LavaSystem"]),
     // libpulse client for the panel volume applet (PulseAudio / PipeWire-Pulse).
     .target(
         name: "CPulse",
@@ -492,24 +530,26 @@ var targets: [Target] = [
     .systemLibrary(
         name: "CGit2",
         pkgConfig: "libgit2",
-        providers: [.apt(["libgit2-dev"])]
+        providers: [.apt(["libgit2-dev"]), .brew(["libgit2"])]
     ),
     // A git working tree through libgit2: a file at HEAD, status, staging,
     // commits. No engine.
-    .target(name: "LavaGitCore", dependencies: ["CGit2"]),
+    .target(name: "LavaGitCore", dependencies: ["CGit2", "LavaSystem"]),
     // An editor's project folder: the lazily listed tree and what git says
     // about each row of it. No engine.
-    .target(name: "LavaProjectCore", dependencies: ["LavaExplorerCore", "LavaGitCore", "LavaExtensionProtocol"]),
+    .target(name: "LavaProjectCore", dependencies: [
+        "LavaExplorerCore", "LavaGitCore", "LavaExtensionProtocol", "LavaSystem",
+    ]),
     // A language server client: JSON-RPC over a child's stdio, document sync,
     // positions. No engine, no UI — tested against a fake server.
-    .target(name: "LavaLSPCore"),
+    .target(name: "LavaLSPCore", dependencies: ["LavaSystem"]),
     // LavaEditor's hand-edited settings: defaults, then the user's
     // `editor.json`, then a folder's `.lava/settings.json`.
     .target(name: "LavaEditorSettings"),
     .systemLibrary(
         name: "CFontconfig",
         pkgConfig: "fontconfig",
-        providers: [.apt(["libfontconfig-dev"])]
+        providers: [.apt(["libfontconfig-dev"]), .brew(["fontconfig"])]
     ),
     .target(name: "LavaFontCore", dependencies: ["CFontconfig"]),
     // What a search row says about a file: size, date, badge, `~` paths,
@@ -522,21 +562,36 @@ var targets: [Target] = [
     // Folder listing, sort, history and the FileSource seam. No engine —
     // a file manager that lists the wrong names is a test, not a screenshot.
     .target(name: "LavaPassCore", dependencies: [.product(name: "KDBXKit", package: "KDBXKit")]),
-    .target(name: "CLavaPass", dependencies: ["CSecret"], publicHeadersPath: "include"),
+    .target(name: "CLavaPass", dependencies: keyring, publicHeadersPath: "include"),
+    // The macOS Keychain, for LavaPass and LavaExplorer's network folders.
+    .target(
+        name: "CLavaKeychain",
+        linkerSettings: [.linkedFramework("Security", .when(platforms: [.macOS])),
+                         .linkedFramework("CoreFoundation", .when(platforms: [.macOS]))]
+    ),
     .executableTarget(
-        name: "LavaPassApp", dependencies: ["LavaUI", "LavaHost", "LavaPassCore", "CLavaPass", "LavaShell"],
+        name: "LavaPassApp", dependencies: ["LavaUI", "LavaHost", "LavaPassCore", "CLavaPass", "LavaShell", "LavaSystem"],
         swiftSettings: interopCxx
     ),
     .testTarget(
-        name: "LavaPassCoreTests", dependencies: ["LavaPassCore", .product(name: "KDBXKit", package: "KDBXKit")],
+        name: "LavaPassCoreTests", dependencies: ["LavaPassCore", "LavaSystem", .product(name: "KDBXKit", package: "KDBXKit")],
         resources: [.copy("Resources")]
     ),
     .target(name: "LavaPaneCore"),
-    .target(name: "LavaExplorerCore", dependencies: ["LavaArchive", "LavaPaneCore"]),
+    // Small differences between Linux and macOS, under the headless code.
+    .target(name: "LavaSystem"),
+    // FSEvents, for what watches folders with inotify on Linux.
+    .target(name: "LavaFolderEvents"),
+    .target(name: "LavaExplorerCore", dependencies: [
+        "LavaArchive", "LavaPaneCore", "LavaSystem",
+        .target(name: "LavaFolderEvents", condition: .when(platforms: [.macOS])),
+    ]),
     .target(
         name: "CUDisks",
         publicHeadersPath: "include",
-        linkerSettings: [.linkedLibrary("systemd", .when(platforms: [.linux]))]
+        linkerSettings: [.linkedLibrary("systemd", .when(platforms: [.linux])),
+                         .linkedFramework("DiskArbitration", .when(platforms: [.macOS])),
+                         .linkedFramework("CoreFoundation", .when(platforms: [.macOS]))]
     ),
     // libarchive, for reading and writing zip, tar and the rest. A system
     // library like CPulse, but header-only on our side: nothing to compile.
@@ -544,7 +599,7 @@ var targets: [Target] = [
         name: "CArchive",
         path: "Sources/CArchive",
         pkgConfig: "libarchive",
-        providers: [.apt(["libarchive-dev"])]
+        providers: [.apt(["libarchive-dev"]), .brew(["libarchive"])]
     ),
     // List, extract, create — blocking, for a worker thread. No engine, so
     // hostile archives are a unit test. See Sources/LavaArchive/Archive.swift.
@@ -568,11 +623,9 @@ var targets: [Target] = [
     // gives them fixed signatures. See Sources/CLavaRemote/include/lava_remote.h.
     .target(
         name: "CLavaRemote",
-        dependencies: ["CCurl", "CSecret"],
-        linkerSettings: [
-            .linkedLibrary("curl"), .linkedLibrary("secret-1"), .linkedLibrary("ssh2"),
-            .linkedLibrary("glib-2.0"), .linkedLibrary("gobject-2.0"),
-        ]
+        dependencies: ["CCurl"] + keyring,
+        cSettings: remoteCSettings,
+        linkerSettings: remoteLink
     ),
     // libnm, NetworkManager's own client library, for the panel's network
     // applet: the object model, kept current, and a secret-agent base class.
@@ -632,7 +685,7 @@ var targets: [Target] = [
         name: "CPoppler",
         path: "Sources/CPoppler",
         pkgConfig: "poppler-cpp",
-        providers: [.apt(["libpoppler-cpp-dev"])]
+        providers: [.apt(["libpoppler-cpp-dev"]), .brew(["poppler"])]
     ),
     // The one C++ file that talks to poppler, behind a C API so the model
     // above it needs no interop. See Sources/CLavaPDF/include/lava_pdf.h.
@@ -661,7 +714,8 @@ var targets: [Target] = [
     .target(
         name: "CLavaPDF",
         dependencies: ["CPoppler", "CPopplerGlib", "CCairo"],
-        linkerSettings: [.linkedLibrary("poppler-glib")]
+        cxxSettings: localCxx,
+        linkerSettings: localLink + [.linkedLibrary("poppler-glib")]
     ),
     // Pages, tiles, and the text on a page: what to render, at what scale,
     // and what a drag across a page selects. No engine — a reader that
@@ -672,7 +726,7 @@ var targets: [Target] = [
         name: "CMpv",
         path: "Sources/CMpv",
         pkgConfig: "mpv",
-        providers: [.apt(["libmpv-dev"])]
+        providers: [.apt(["libmpv-dev"]), .brew(["mpv"])]
     ),
     // mpv's render thread: a windowless GL context on the compositor's GPU,
     // rendering into dma-bufs the compositor imports. C, for the reason
@@ -680,7 +734,8 @@ var targets: [Target] = [
     .target(
         name: "CLavaVideo",
         dependencies: ["CMpv"],
-        linkerSettings: [.linkedLibrary("EGL"), .linkedLibrary("gbm")]
+        cSettings: localC,
+        linkerSettings: localLink + [.linkedLibrary("EGL", .when(platforms: [.linux])), .linkedLibrary("gbm", .when(platforms: [.linux]))]
     ),
     // The queue and the clock: what plays next, and how a time is written.
     // No mpv — what a player *decides* is a test, not a screenshot.
@@ -689,6 +744,7 @@ var targets: [Target] = [
     // allocator and CLavaForgeCMS allocates its compute buffers from it.
     .target(
         name: "CLavaVma",
+        dependencies: ["CVulkan"],
         cxxSettings: [.headerSearchPath("../../third-party/vma/include")],
         linkerSettings: [.linkedLibrary("vulkan")]
     ),
@@ -847,23 +903,23 @@ var targets: [Target] = [
     .target(
         name: "LavaUI",
         dependencies: [
-            .target(name: "LavaFontCore", condition: .when(platforms: [.linux])),
-            .target(name: "LavaUIResources", condition: .when(platforms: [.linux])),
+            .target(name: "LavaFontCore", condition: .when(platforms: [.linux, .macOS])),
+            .target(name: "LavaUIResources", condition: .when(platforms: [.linux, .macOS])),
             "LavaText",
             "LavaMenu",
             "LavaPaneCore",
             .target(
                 name: "CxxCanvas",
-                condition: .when(platforms: [.linux])
+                condition: .when(platforms: [.linux, .macOS])
             ),
             "CYoga",
             .target(
                 name: "CanvasResources",
-                condition: .when(platforms: [.linux])
+                condition: .when(platforms: [.linux, .macOS])
             ),
             .target(
                 name: "CTracy",
-                condition: .when(platforms: [.linux])
+                condition: .when(platforms: [.linux, .macOS])
             ),
             .target(name: "CLavaUIHost", condition: .when(platforms: [.wasi])),
             "LavaGuestCanvas",
@@ -932,7 +988,7 @@ var targets: [Target] = [
         name: "LavaGuestHost",
         dependencies: [
             "LavaUI",
-            .target(name: "CxxCanvas", condition: .when(platforms: [.linux])),
+            .target(name: "CxxCanvas", condition: .when(platforms: [.linux, .macOS])),
         ],
         swiftSettings: interopCxx
     ),
@@ -954,13 +1010,15 @@ var targets: [Target] = [
     // view<->model channel. Usable in both LavaEditor and headless LavaEditorHost.
     .target(
         name: "LavaModelRuntime",
-        dependencies: ["LavaExtensionProtocol"] + wasmKit("WasmKit", "WasmKitWASI"),
+        dependencies: ["LavaExtensionProtocol", "LavaSystem",
+                       .target(name: "LavaFolderEvents", condition: .when(platforms: [.macOS]))]
+            + wasmKit("WasmKit", "WasmKitWASI"),
         linkerSettings: wasmKitLink
     ),
     // Runtime host selection stays above LavaUI so NPRPC remains optional.
     .target(
         name: "LavaHost",
-        dependencies: ["LavaUI"]
+        dependencies: ["LavaUI", "LavaSystem"]
             + (haveNprpc ? [Target.Dependency("LavaClient"),
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
         swiftSettings: interopCxx + (haveNprpc ? [.define("LAVA_HAS_CLIENT")] : [])
@@ -993,7 +1051,7 @@ var targets: [Target] = [
         swiftSettings: interopCxx
     ),
     .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
-    .target(name: "LavaOrgNotes", dependencies: ["CSQLite"]),
+    .target(name: "LavaOrgNotes", dependencies: ["CSQLite", "LavaSystem"]),
     .testTarget(name: "LavaOrgNotesTests", dependencies: ["LavaOrgNotes", "LavaEditorSettings"]),
     .target(
         name: "LavaEditorApp",
@@ -1003,7 +1061,7 @@ var targets: [Target] = [
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaSettingsLanguageServer",
             "LavaTerminal", "LavaEditorSyntax",
             "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime", "LavaExtensionProtocol",
-            "LavaBinaryCoding", "LavaImageViewer", "LavaViewCore",
+            "LavaBinaryCoding", "LavaImageViewer", "LavaViewCore", "LavaSystem",
         ] + (haveNprpc ? [Target.Dependency("LavaClient"),
                            "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
@@ -1076,13 +1134,13 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "LavaPDFApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaPDFCore", "LavaShell"],
+        dependencies: ["LavaUI", "LavaHost", "LavaPDFCore", "LavaShell", "LavaSystem"],
         swiftSettings: interopCxx
     ),
     .executableTarget(
         name: "LavaPlayerApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaPlayerCore", "CLavaVideo", "CMpv", "LavaShell"],
-        swiftSettings: interopCxx
+        dependencies: ["LavaUI", "LavaHost", "LavaPlayerCore", "CLavaVideo", "CMpv", "LavaShell", "LavaSystem"],
+        swiftSettings: interopCxx + localSwift
     ),
     .executableTarget(
         name: "LavaShotApp",
@@ -1091,7 +1149,7 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "LavaExplorerApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaExplorerCore", "LavaRemote", "LavaShell", "CUDisks"],
+        dependencies: ["LavaUI", "LavaHost", "LavaExplorerCore", "LavaRemote", "LavaShell", "CUDisks", "LavaSystem"],
         resources: [
             .process("Resources"),
         ],
@@ -1227,12 +1285,64 @@ if haveNprpc {
     ])
 }
 
+#if os(macOS)
+// The editor host and what it is made of (docs/lavaeditor-macos-host.md), and
+// LavaUI with the apps known to build on it: most of the rest needs the
+// compositor or a Linux library, and a plain `swift build` or
+// `swift test` builds all there is. `LAVA_ALL_TARGETS=1` keeps everything, for
+// building WASI guests on a Mac.
+if ProcessInfo.processInfo.environment["LAVA_ALL_TARGETS"] != "1" {
+    let byName = Dictionary(uniqueKeysWithValues: targets.map { ($0.name, $0) })
+    var kept = Set<String>()
+    var queue = haveNprpc ? ["LavaEditorHost", "LavaEditorRemoteTests"] : []
+    queue += ["LavaArchiveTests", "LavaExplorerCoreTests", "LavaGitCoreTests", "LavaLSPCoreTests",
+              "LavaModelRuntimeTests", "LavaPaneCoreTests", "LavaProjectCoreTests", "LavaTermCoreTests"]
+    // The canvas engine draws through MoltenVK. Left out where the Vulkan
+    // loader is not installed, so the host builds without it.
+    let haveVulkan = ["/opt/homebrew", "/usr/local"].contains {
+        FileManager.default.fileExists(atPath: $0 + "/include/vulkan/vulkan.h")
+    }
+    if haveVulkan {
+        queue += ["HelloWorld", "LavaCalcApp", "LavaUITests", "LavaTextTests", "LavaMenuTests",
+                  "LavaEditor", "LavaEditorAppTests", "LavaEditorSyntaxTests", "LavaEditorSettingsTests",
+                  "LavaTerminalTests", "LavaGuestHostTests", "LavaGuestRuntimeTests", "LavaAgentCoreTests",
+                  "LavaDiffCoreTests", "LavaShellTests", "LavaViewCoreTests", "LavaOrgNotesTests",
+                  "LavaTermApp", "LavaViewApp", "WeatherApp", "TraceLoomApp",
+                  "WeatherCoreTests", "TraceLoomCoreTests", "SpotifyApp"]
+        // The rest each need a library more, and are left out without it.
+        func has(_ header: String) -> Bool {
+            FileManager.default.fileExists(atPath: homebrew + "/" + header)
+        }
+        queue += ["LavaPassApp", "LavaPassCoreTests"]
+        if has("include/poppler/cpp/poppler-document.h") { queue += ["LavaPDFApp", "LavaPDFCoreTests"] }
+        if has("include/mpv/client.h") { queue += ["LavaPlayerApp", "LavaPlayerCoreTests"] }
+        if has("opt/curl/include/curl/curl.h") && has("include/libssh2.h") {
+            queue += ["LavaExplorerApp", "LavaRemoteTests"]
+        }
+    }
+    while let name = queue.popLast() {
+        guard let target = byName[name], kept.insert(name).inserted else { continue }
+        for dependency in target.dependencies {
+            switch dependency {
+            case .targetItem(let name, _), .byNameItem(let name, _): queue.append(name)
+            default: break
+            }
+        }
+    }
+    targets.removeAll { !kept.contains($0.name) }
+    products.removeAll { product in
+        let parts = (product as? Product.Library)?.targets ?? (product as? Product.Executable)?.targets ?? []
+        return !kept.isSuperset(of: parts)
+    }
+}
+#endif
+
 // Post-SwiftCrossUI: C++ interop (CxxCanvas). No Gtk.
 // LavaUI = declarative View DSL + Yoga + draw list + engine bridge.
 // Canvas engine is built by SwiftPM via the `CxxCanvas` target in this package.
 let package = Package(
     name: "HelloWorld",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v15)],
     products: products,
     dependencies: packageDependencies,
     targets: targets,

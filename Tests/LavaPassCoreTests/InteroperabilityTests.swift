@@ -1,7 +1,7 @@
 import Foundation
-import Glibc
 import Testing
 import LavaPassCore
+import LavaSystem
 
 @Suite("KeePassXC interoperability", .enabled(if: ProcessInfo.processInfo.environment["LAVA_KEEPASSXC_CLI"] != nil))
 struct InteroperabilityTests {
@@ -12,7 +12,7 @@ struct InteroperabilityTests {
         var input: [Int32] = [-1, -1], output: [Int32] = [-1, -1]
         guard pipe(&input) == 0, pipe(&output) == 0 else { throw POSIXError(.EIO) }
         defer { for fd in input + output where fd >= 0 { _ = close(fd) } }
-        var actions = posix_spawn_file_actions_t()
+        var actions = Spawning.fileActions()
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO)
@@ -30,7 +30,7 @@ struct InteroperabilityTests {
         _ = close(input[0]); input[0] = -1
         _ = close(output[1]); output[1] = -1
         let bytes = Array((password + "\n").utf8)
-        _ = bytes.withUnsafeBytes { Glibc.write(input[1], $0.baseAddress, $0.count) }
+        _ = bytes.withUnsafeBytes { Foundation.write(input[1], $0.baseAddress, $0.count) }
         _ = close(input[1]); input[1] = -1
         var exitStatus: Int32 = 0
         while waitpid(pid, &exitStatus, 0) < 0 {
@@ -39,7 +39,7 @@ struct InteroperabilityTests {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
-            let count = Glibc.read(output[0], &buffer, buffer.count)
+            let count = Foundation.read(output[0], &buffer, buffer.count)
             if count < 0 && errno == EINTR { continue }
             if count <= 0 { break }
             data.append(contentsOf: buffer.prefix(count))

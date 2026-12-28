@@ -142,7 +142,7 @@ final class ProjectSearchTests: XCTestCase {
     func testCancellationUnblocksAWorkerWaitingForOutput() throws {
         let root = try scratch()
         let stub = root.appendingPathComponent("rg")
-        try write("#!/bin/sh\ntouch started\nexec /usr/bin/sleep 30\n", "rg", in: root)
+        try write("#!/bin/sh\ntouch started\nexec /bin/sleep 30\n", "rg", in: root)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
 
         var input = ProjectSearchOptions()

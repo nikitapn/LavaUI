@@ -1,0 +1,21 @@
+  <!-- Alternate: offered in Open With, never the default unless chosen. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Picture</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.png</string>
+        <string>public.jpeg</string>
+        <string>com.compuserve.gif</string>
+        <string>com.microsoft.bmp</string>
+        <string>com.truevision.tga-image</string>
+        <string>public.pbm</string>
+        <string>public.radiance</string>
+        <string>public.svg-image</string>
+        <string>com.canon.cr2-raw-image</string>
+      </array>
+    </dict>
+  </array>

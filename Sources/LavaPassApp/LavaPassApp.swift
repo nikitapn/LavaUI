@@ -1,5 +1,4 @@
 import Foundation
-import Glibc
 import LavaHost
 import LavaUI
 
@@ -15,6 +14,9 @@ struct LavaPassApp {
         let fonts = PassFonts(editor: editor)
         let path = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("-") }
         let session = PassSession(path: path, demo: demo)
+        LavaHost.onOpenFiles { paths in
+            if let path = paths.first { session.openRecentVault(path) }
+        }
         if demo { FrameTasks.after { session.unlock() } }
         atexit { PassClipboard.clear(); AttachmentFiles.clear() }
         LavaHost.run(editor: editor, menu: {

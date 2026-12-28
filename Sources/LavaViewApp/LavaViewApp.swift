@@ -65,6 +65,8 @@ struct LavaViewApp {
             LavaHost.noteOpened(opened, appId: "LavaView")
         }
 
+        LavaHost.onOpenFiles { session.open(paths: $0) }
+
         LavaHost.run(
             editor: editor,
             menu: {

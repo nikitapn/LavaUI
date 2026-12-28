@@ -1789,7 +1789,7 @@ extension LeafNode {
             switch event.key {
             case KeyCode.backspace, KeyCode.delete, KeyCode.enter, KeyCode.tab:
                 return true
-            case let key where event.control && [KeyCode.x, KeyCode.v, KeyCode.z, KeyCode.y].contains(key):
+            case let key where event.editShortcut && [KeyCode.x, KeyCode.v, KeyCode.z, KeyCode.y].contains(key):
                 return true
             default:
                 break
@@ -1804,7 +1804,7 @@ extension LeafNode {
         // A password goes nowhere but its binding: not onto the clipboard, as
         // dots or otherwise. Undo is refused too — it restores the dots it
         // remembers, which say nothing about which characters they were.
-        if secureText != nil, event.control,
+        if secureText != nil, event.editShortcut,
            [KeyCode.c, KeyCode.x, KeyCode.z, KeyCode.y].contains(event.key)
         {
             return true
@@ -1907,23 +1907,23 @@ extension LeafNode {
             editing.setCursor(editing.selectedRange.upperBound)
         case KeyCode.escape:
             FocusManager.resignFocus(id)
-        case KeyCode.a where event.control:
+        case KeyCode.a where event.editShortcut:
             editing.selectAll()
-        case KeyCode.z where event.control && event.shift:
+        case KeyCode.z where event.editShortcut && event.shift:
             editing.redo()
-        case KeyCode.z where event.control:
+        case KeyCode.z where event.editShortcut:
             editing.undo()
         // Ctrl+Y is the Windows-style redo; both are common enough to accept.
-        case KeyCode.y where event.control:
+        case KeyCode.y where event.editShortcut:
             editing.redo()
-        case KeyCode.c where event.control:
+        case KeyCode.c where event.editShortcut:
             if editing.hasSelection { ClipboardBridge.write(editing.selectedText) }
-        case KeyCode.x where event.control:
+        case KeyCode.x where event.editShortcut:
             if editing.hasSelection {
                 ClipboardBridge.write(editing.selectedText)
                 editing.deleteBackward()
             }
-        case KeyCode.v where event.control:
+        case KeyCode.v where event.editShortcut:
             let pasted = pastable(ClipboardBridge.read())
             if !pasted.isEmpty {
                 // One `insert`, not one per line: it is one edit, so it is one

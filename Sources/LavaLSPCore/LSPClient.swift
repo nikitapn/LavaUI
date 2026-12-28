@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 
 public struct ServerExit: Sendable, Equatable {
     public let status: Int32
@@ -105,7 +106,7 @@ public final class LSPClient: @unchecked Sendable {
                 onEvent: @escaping @Sendable (LSPEvent) -> Void = { _ in }) {
         self.config = config
         self.processes = processes
-        self.root = URL(fileURLWithPath: root.path, isDirectory: true).standardizedFileURL
+        self.root = URL(fileURLWithPath: root.path, isDirectory: true).normalizedFileURL
         self.restart = restart
         self.onEvent = onEvent
     }

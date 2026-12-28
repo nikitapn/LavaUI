@@ -205,6 +205,9 @@ public struct KeyEvent {
     public var shift: Bool { KeyMods.contains(mods, KeyMods.shift) }
     /// Whether Control was held.
     public var control: Bool { KeyMods.contains(mods, KeyMods.control) }
+    /// Whether the key that goes with C, V, Z and A was held: Control, and on
+    /// macOS Command too. Control keeps working there, for hands that know it.
+    public var editShortcut: Bool { KeyMods.primary(mods) }
     /// Whether Alt was held.
     public var alt: Bool { KeyMods.contains(mods, KeyMods.alt) }
     /// Whether Super (the Windows or Command key) was held.
@@ -619,7 +622,11 @@ public enum DropRouter {
         guard let target, let handler = handlers[target] else { return false }
         Self.button = button
         point = (x, y)
-        defer { Self.button = PointerButton.left }
+        operation = DropBridge.operation?()
+        defer {
+            Self.button = PointerButton.left
+            operation = nil
+        }
         handler(paths)
         return true
     }
@@ -630,6 +637,15 @@ public enum DropRouter {
     /// other drop, foreign drags included — Wayland says nothing of buttons.
     /// Left again once the handler returns.
     nonisolated(unsafe) public private(set) static var button: Int32 = PointerButton.left
+
+    /// Whether the drag over this process's windows is aimed at something that
+    /// takes drops.
+    static var isOverTarget: Bool { hovered != nil }
+
+    /// What the drop being delivered is to do, for an `.onDrop` handler to
+    /// read, when the user or the drag's source said: on macOS, by the
+    /// modifiers held. Nil leaves it to the handler, and always is elsewhere.
+    nonisolated(unsafe) public private(set) static var operation: DropOperation?
 
     /// Where in the window the drop being delivered landed.
     nonisolated(unsafe) public private(set) static var point: (x: Float, y: Float) = (0, 0)

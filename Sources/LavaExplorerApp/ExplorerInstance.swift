@@ -1,5 +1,5 @@
 import Foundation
-import Glibc
+import LavaSystem
 import LavaUI
 
 /// One explorer per profile per session for folders asked for by path.
@@ -25,8 +25,7 @@ import LavaUI
 /// the new one's (`follow`).
 enum ExplorerInstance {
     static func socketPath(profile: String) -> String? {
-        guard let runtime = ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"],
-              !runtime.isEmpty else { return nil }
+        guard let runtime = Desktop.runtimeFolder else { return nil }
         let session = ProcessInfo.processInfo.environment["WAYLAND_DISPLAY"] ?? "default"
         let name = session.isEmpty ? "default" : session.replacingOccurrences(of: "/", with: "_")
         let tag = profile.replacingOccurrences(of: "/", with: "_")
@@ -41,7 +40,7 @@ enum ExplorerInstance {
     /// Hands `paths` to a running explorer. True when one took them.
     static func handOff(_ paths: [String], profile: String) -> Bool {
         guard !paths.isEmpty, let path = socketPath(profile: profile) else { return false }
-        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        let fd = socket(AF_UNIX, Desktop.streamSocket, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
         guard connect(fd, path) else { return false }
@@ -69,16 +68,16 @@ enum ExplorerInstance {
         // opened on purpose, and taking the socket would leave the first one
         // deaf. Only a file nothing listens on — left by an explorer that
         // died — is taken over.
-        let probe = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        let probe = socket(AF_UNIX, Desktop.streamSocket, 0)
         if probe >= 0 {
             let live = connect(probe, path)
             close(probe)
             if live { return }
         }
         unlink(path)
-        let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+        let fd = socket(AF_UNIX, Desktop.streamSocket, 0)
         guard fd >= 0 else { return }
-        guard bind(fd, path), Glibc.listen(fd, 4) == 0 else {
+        guard bind(fd, path), Foundation.listen(fd, 4) == 0 else {
             close(fd)
             return
         }
@@ -135,7 +134,7 @@ enum ExplorerInstance {
         guard var addr = address(path) else { return false }
         return withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Glibc.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+                Foundation.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
             }
         }
     }
@@ -144,7 +143,7 @@ enum ExplorerInstance {
         guard var addr = address(path) else { return false }
         return withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Glibc.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+                Foundation.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
             }
         }
     }

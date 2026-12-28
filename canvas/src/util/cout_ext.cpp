@@ -13,7 +13,7 @@
 
 #ifdef _WIN32
 thread_local static WORD old_color_attrs = -1;
-#elif __unix__
+#elif defined(__unix__) || defined(__APPLE__)
 static const char* getAnsiColorCode(
   const clr::color& clr)
 {
@@ -56,7 +56,7 @@ std::ostream& operator<<(std::ostream& _Ostr, const clr::color& color)
     // Restores the text color.
     SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE),
                             old_color_attrs);
-#elif __unix__
+#elif defined(__unix__) || defined(__APPLE__)
     _Ostr << "\033[m";  // Resets the terminal to default
 #endif
   } else {
@@ -64,7 +64,7 @@ std::ostream& operator<<(std::ostream& _Ostr, const clr::color& color)
     _Ostr.flush();
     SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE),
                             static_cast<WORD>(color));
-#elif __unix__
+#elif defined(__unix__) || defined(__APPLE__)
     _Ostr << "\033[0;3" << getAnsiColorCode(color) << "m";
 #endif
   }

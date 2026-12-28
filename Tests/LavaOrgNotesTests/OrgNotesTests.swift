@@ -3,8 +3,18 @@ import Testing
 import LavaOrgNotes
 import LavaEditorSettings
 
+/// Under the temporary folder's real name: macOS has it behind a link, and
+/// lists a folder's files by the real one.
+private func scratchFolder() throws -> URL {
+    let made = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+    guard let real = realpath(made.path, nil) else { return made }
+    defer { free(real) }
+    return URL(fileURLWithPath: String(cString: real), isDirectory: true)
+}
+
 @Test func fileGraphSurvivesRenamesAndCacheRebuilds() throws {
-    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let tmp = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: tmp) }
     let root = tmp.appendingPathComponent("notes")
     let cache = tmp.appendingPathComponent("cache/test.sqlite")
@@ -32,7 +42,7 @@ import LavaEditorSettings
 }
 
 @Test func unicodeSearchAndConflictingIDs() throws {
-    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let tmp = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: tmp) }
     let root = tmp.appendingPathComponent("notes")
     let db = try OrgIndex(root: root, cache: tmp.appendingPathComponent("cache/test.sqlite"))
@@ -48,7 +58,7 @@ import LavaEditorSettings
 }
 
 @Test func profileStartupOwnershipAndSeparateCaches() throws {
-    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let home = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: home) }
     let profiles = EditorProfiles.defaults
     let personal = profiles.initial(workspace: nil, rememberedName: nil)

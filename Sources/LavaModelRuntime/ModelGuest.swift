@@ -1,7 +1,12 @@
 import Dispatch
 import Foundation
+import LavaSystem
 import LavaExtensionProtocol
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 @_spi(Fuzzing) internal import WasmKit
 internal import WasmKitWASI
 
@@ -761,8 +766,7 @@ public final class ModelGuest: @unchecked Sendable {
             post: @escaping @Sendable (EventKind, Int32, Int64, [UInt8], (@Sendable () -> Void)?) -> Void
         ) throws {
             self.handle = handle
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = argv
+            process.setCommand(URL(fileURLWithPath: "/usr/bin/env"), argv)
             if let environment {
                 process.environment = environment
             }

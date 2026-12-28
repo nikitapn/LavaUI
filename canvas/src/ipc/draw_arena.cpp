@@ -1,4 +1,5 @@
 #include "ipc/draw_arena.hpp"
+#include "ipc/shm_name.hpp"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -103,7 +104,7 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free, "same");
 
 std::string shmName(const std::string &id, uint32_t generation)
 {
-  return "/lava-arena-" + id + "-" + std::to_string(generation);
+  return shmObjectName("/lava-arena-" + id + "-" + std::to_string(generation));
 }
 
 /// Byte size of one slot for `cap`, or 0 on overflow.

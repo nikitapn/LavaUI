@@ -1,5 +1,6 @@
 import CGit2
 import Foundation
+import LavaSystem
 
 /// A local branch, as the branch picker lists it.
 public struct GitBranch: Sendable, Equatable {
@@ -141,7 +142,7 @@ extension GitRepository {
 
             var out: [GitWorktree] = []
             if git_repository_is_bare(main) == 0, let workdir = git_repository_workdir(main) {
-                let root = URL(fileURLWithPath: String(cString: workdir), isDirectory: true).standardizedFileURL
+                let root = URL(fileURLWithPath: String(cString: workdir), isDirectory: true).normalizedFileURL
                 out.append(GitWorktree(name: root.lastPathComponent, root: root,
                                        branch: Self.branchName(of: main), isMain: true, isLocked: false))
             }
@@ -155,7 +156,7 @@ extension GitRepository {
                 guard git_worktree_lookup(&found, main, cName) == 0, let worktree = found else { continue }
                 defer { git_worktree_free(worktree) }
                 guard git_worktree_validate(worktree) == 0, let cPath = git_worktree_path(worktree) else { continue }
-                let root = URL(fileURLWithPath: String(cString: cPath), isDirectory: true).standardizedFileURL
+                let root = URL(fileURLWithPath: String(cString: cPath), isDirectory: true).normalizedFileURL
                 var branch: String?
                 var opened: OpaquePointer?
                 if git_repository_open_from_worktree(&opened, worktree) == 0, let opened {
@@ -182,7 +183,7 @@ extension GitRepository {
 
     /// Creates a linked worktree on the given branch. New branches start at this worktree's HEAD.
     public func addWorktree(at directory: URL, branch: String, createBranch: Bool = true) throws {
-        let path = directory.standardizedFileURL.path
+        let path = directory.normalizedFileURL.path
         let files = FileManager.default
         guard !files.fileExists(atPath: path), (try? files.destinationOfSymbolicLink(atPath: path)) == nil else {
             throw GitError.failed(command: "worktree add", message: "The destination already exists: \(path)")

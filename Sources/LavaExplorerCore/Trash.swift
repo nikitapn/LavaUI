@@ -2,6 +2,8 @@ import Foundation
 
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 // The desktop's wastebasket, as the freedesktop.org Trash specification lays
@@ -419,8 +421,11 @@ public struct TrashCan: Sendable {
     }
 
     /// From `/proc/self/mounts`; the second field, with the kernel's octal
-    /// escapes for spaces undone.
+    /// escapes for spaces undone. On macOS, the volumes Foundation lists.
     public static func mountedFilesystems() -> [String] {
+        #if canImport(Darwin)
+        return (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil) ?? []).map(\.path)
+        #else
         guard let text = try? String(contentsOfFile: "/proc/self/mounts", encoding: .utf8) else {
             return []
         }
@@ -432,6 +437,7 @@ public struct TrashCan: Sendable {
                 .replacingOccurrences(of: "\\011", with: "\t")
                 .replacingOccurrences(of: "\\134", with: "\\")
         }
+        #endif
     }
 
     static func lexists(_ path: String) -> Bool {

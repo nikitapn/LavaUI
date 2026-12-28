@@ -20,6 +20,7 @@ struct TraceLoomApp {
         // `@Observable` object — see `TraceLoomSession`.
         let session = TraceLoomSession()
         session.openArguments(Array(CommandLine.arguments.dropFirst()))
+        LavaHost.onOpenFiles { session.openArguments($0) }
 
         LavaHost.run(
             editor: editor,

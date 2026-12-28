@@ -44,7 +44,7 @@ Org notes use the active profile to choose a collection. An entry can include an
 | --- | --- | --- |
 | `cursorBlink` | Boolean | `true` |
 | `vimMode` | Boolean | `false` |
-| `fontFamily` | String | `Noto Sans Mono` |
+| `fontFamily` | String | `Noto Sans Mono` (`Menlo` on macOS) |
 | `fontSize` | Number in pixels, 1–256 | `14` |
 | `lineHeight` | Positive font-size multiple up to 10 | `1.5` |
 | `wordWrap` | Boolean | `false` |

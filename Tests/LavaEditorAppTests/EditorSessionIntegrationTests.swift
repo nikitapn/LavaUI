@@ -40,6 +40,14 @@ final class EditorSessionIntegrationTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    /// In /tmp: a socket's path has at most 104 characters on macOS, and the
+    /// temporary folder there takes most of them.
+    private func tmuxSocket() -> String {
+        let path = "/tmp/lava-\(UUID().uuidString.prefix(8)).tmux"
+        addTeardownBlock { unlink(path) }
+        return path
+    }
+
     private func writeFile(_ url: URL, _ content: String) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(content.utf8).write(to: url)
@@ -113,7 +121,7 @@ final class EditorSessionIntegrationTests: XCTestCase {
 
     func testAgentTabReattachesToLivePaneAfterEditorCloses() throws {
         guard let local = DetachedAgents.local else { throw XCTSkip("tmux is not installed") }
-        let socket = scratchRoot.appendingPathComponent("tmux").path
+        let socket = tmuxSocket()
         let backend = DetachedAgents(executable: local.executable, socket: ["-S", socket])
         let folder = scratchRoot.appendingPathComponent("project #1", isDirectory: true)
         let first = folder.appendingPathComponent("first.txt")
@@ -175,7 +183,7 @@ final class EditorSessionIntegrationTests: XCTestCase {
     func testAntigravityHistoryReattachesToPaneLaunchedWithoutConversationID() throws {
         guard let local = DetachedAgents.local else { throw XCTSkip("tmux is not installed") }
         let backend = DetachedAgents(executable: local.executable,
-                                     socket: ["-S", scratchRoot.appendingPathComponent("tmux").path])
+                                     socket: ["-S", tmuxSocket()])
         let conversation = AntigravityConversation(id: UUID(), title: "Greeting", modified: "", isActive: true)
         let lock = scratchRoot.appendingPathComponent("antigravity-cli/presence")
             .appendingPathComponent(conversation.id.uuidString.lowercased() + ".lock")
@@ -184,7 +192,14 @@ final class EditorSessionIntegrationTests: XCTestCase {
                                   name: "Test agent", directory: scratchRoot)
         // Stand in for agy's TUI with a process that owns the same kind of
         // conversation lock and survives without an editor attached.
-        try backend.launch(agent, command: "/usr/bin/flock --no-fork \(EditorSession.shellQuoted(lock.path)) /bin/sleep 60")
+        #if os(macOS)
+        // No flock command there.
+        let holdLock = "/usr/bin/perl -MFcntl=:flock -e 'open(F, \"<\", shift) && flock(F, LOCK_EX) && sleep 60' "
+            + EditorSession.shellQuoted(lock.path)
+        #else
+        let holdLock = "/usr/bin/flock --no-fork \(EditorSession.shellQuoted(lock.path)) /bin/sleep 60"
+        #endif
+        try backend.launch(agent, command: holdLock)
         defer { try? backend.stop(agent) }
         let pane = try XCTUnwrap(backend.sessions().first)
         XCTAssertTrue(waitUntil { AntigravityCLI.openConversations(in: pane.panePID).contains(conversation.id) })
@@ -743,12 +758,13 @@ final class EditorSessionIntegrationTests: XCTestCase {
         let process = Process()
         let out = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        process.arguments = ["-c", "-f", "^/bin/sleep \(seconds)$"]
+        // Counted here: macOS has no `pgrep -c`.
+        process.arguments = ["-f", "^/bin/sleep \(seconds)$"]
         process.standardOutput = out
         try? process.run()
         process.waitUntilExit()
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        return text.split(whereSeparator: \.isNewline).count
     }
 
     // MARK: - Save As starts in the window's folder

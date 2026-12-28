@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 import LavaUI
 #if LAVA_HAS_CLIENT
 import LavaClient
@@ -23,7 +24,8 @@ public enum LavaHost {
 
     /// Opens through the compositor when `LAVA_CLIENT=1`; otherwise opens a
     /// local window. Client-side chrome is the default, while
-    /// `LAVA_FRAME=server` requests compositor chrome.
+    /// `LAVA_FRAME=server` requests compositor chrome. The same goes for a
+    /// local window on macOS, where that is the system's title bar.
     public static func open(
         title: String,
         assetsRoot: String? = nil,
@@ -31,16 +33,19 @@ public enum LavaHost {
         height: Float = 800,
         dialogParent: UInt32? = nil
     ) -> Editor? {
+        let serverFrame =
+            ProcessInfo.processInfo.environment["LAVA_FRAME"] == "server"
         guard isClient else {
+            #if os(macOS)
+            prepareForFinder()
+            #endif
             return LavaApp.open(
                 title: title, assetsRoot: assetsRoot,
-                width: width, height: height
+                width: width, height: height, ownFrame: !serverFrame
             )
         }
 
         #if LAVA_HAS_CLIENT
-        let serverFrame =
-            ProcessInfo.processInfo.environment["LAVA_FRAME"] == "server"
         // A dialog is the compositor's notion; a windowed app has no
         // compositor of ours to tell, so `dialogParent` is client-only.
         return LavaClient.open(
@@ -53,6 +58,41 @@ public enum LavaHost {
             Data("LAVA_CLIENT=1 requires the LavaClient product\n".utf8)
         )
         return nil
+        #endif
+    }
+
+    #if os(macOS)
+    /// What a shell gives an app and Finder does not: a language, so that
+    /// file names are not taken for bytes, and a folder to be in.
+    private static func prepareForFinder() {
+        LaunchEnvironment.completeLanguage()
+        if Bundle.main.bundleURL.pathExtension == "app",
+           FileManager.default.currentDirectoryPath == "/" {
+            FileManager.default.changeCurrentDirectoryPath(NSHomeDirectory())
+        }
+        CocoaOpenFiles.install()
+    }
+    #endif
+
+    /// The files and folders Finder started this app with, once `open` has
+    /// returned. Finder does not pass them as arguments. Empty elsewhere, where
+    /// they are in `CommandLine.arguments`.
+    public static func takeLaunchFiles() -> [String] {
+        #if os(macOS)
+        CocoaOpenFiles.takePending().map(\.path)
+        #else
+        []
+        #endif
+    }
+
+    /// Hears files opened with this app: the ones it was started with, at once,
+    /// and those opened, or dropped on its Dock icon, while it runs. Only ever
+    /// called on macOS; elsewhere each open starts a process of its own.
+    public static func onOpenFiles(_ open: @escaping ([String]) -> Void) {
+        #if os(macOS)
+        let started = takeLaunchFiles()
+        if !started.isEmpty { open(started) }
+        CocoaOpenFiles.onOpen { open($0.map(\.path)) }
         #endif
     }
 

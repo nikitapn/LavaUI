@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 import LavaExplorerCore
 
 /// One file or folder in a project, named by its path from the project root.
@@ -51,7 +52,7 @@ public struct ProjectTree: Sendable {
     public let files: any WorkspaceFiles
 
     public init(root: URL, files: any WorkspaceFiles = LocalWorkspaceFiles()) {
-        self.root = root.standardizedFileURL
+        self.root = root.normalizedFileURL
         self.files = files
     }
 
@@ -62,7 +63,7 @@ public struct ProjectTree: Sendable {
 
     /// `url`'s path in the tree, or nil outside it.
     public func path(of url: URL) -> String? {
-        let file = url.standardizedFileURL.path
+        let file = url.normalizedFileURL.path
         let top = root.path
         if file == top { return "" }
         let prefix = top.hasSuffix("/") ? top : top + "/"

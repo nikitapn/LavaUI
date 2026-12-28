@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 import LavaBinaryCoding
 import LavaEditorHostAPI
 import LavaModelRuntime
@@ -46,7 +50,7 @@ final class RemoteExtensionsTests: XCTestCase {
             .appendingPathComponent("extensions-" + name.filter { $0.isLetter || $0.isNumber })
         try? FileManager.default.removeItem(at: root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let resolved = root.resolvingSymlinksInPath()
+        let resolved = root.realPath
         let host = Self.host!
         let workspace = try waitFor {
             try await RemoteWorkspace.open(host, root: resolved.path, machine: "laptop", takeOver: true)

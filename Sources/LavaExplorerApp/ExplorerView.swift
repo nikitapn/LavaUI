@@ -1767,13 +1767,18 @@ private struct FileRow: View, Equatable {
         } else if DragBridge.startFileDrag != nil {
             // Either button: the compositor carries the drag on whichever
             // started it, to this window or any other, and a right-button
-            // drop asks whether to copy or move (`DropRouter.button`).
+            // drop asks whether to copy or move (`DropRouter.button`). Where
+            // the right button cannot leave the window, on macOS, it still
+            // carries the rows to another pane.
             content.onFileDrag(
                 buttons: [PointerButton.left, PointerButton.right],
                 paths: { session.dragPaths(for: entry) }
             ) {
                 // Built after `paths`, so it knows how many went with this row.
                 FileDragChip(entry: entry, others: max(0, session.ownDrag.count - 1))
+            }
+            .onDragGesture(button: PointerButton.right) { value in
+                if !DragBridge.buttons.contains(PointerButton.right) { session.dragRight(entry, value) }
             }
         } else {
             // Windowed: no compositor to carry a drag, so the right button

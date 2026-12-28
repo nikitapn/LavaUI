@@ -2,6 +2,7 @@ import Foundation
 import LavaShell
 import LavaHost
 import LavaPDFCore
+import LavaSystem
 import LavaUI
 import Observation
 
@@ -460,7 +461,7 @@ final class ReaderSession: @unchecked Sendable {
         else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["xdg-open", url.absoluteString]
+        process.arguments = [Desktop.openProgram, url.absoluteString]
         try? process.run()
     }
 

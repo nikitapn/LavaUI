@@ -58,7 +58,11 @@ bool CanvasWindowHost::isOpen() const
 
 void CanvasWindowHost::pumpEvents(double timeout)
 {
-  if (!app_) return;
+  if (app_) waitEvents(timeout);
+}
+
+void CanvasWindowHost::waitEvents(double timeout)
+{
   if (timeout < 0) {
     glfwWaitEvents();
   } else if (timeout == 0) {

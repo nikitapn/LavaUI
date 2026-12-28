@@ -1,3 +1,5 @@
+#if defined(__linux__)
+
 #include "render/dmabuf_image.hpp"
 
 #include <sys/ioctl.h>
@@ -597,3 +599,39 @@ int DmabufImage::publishFence()
 }
 
 }  // namespace canvas
+
+#else // !__linux__
+
+// No dma-bufs, and no compositor of ours to hand one to: nothing is exported.
+
+#include "render/dmabuf_image.hpp"
+
+#include <iostream>
+
+namespace canvas {
+
+std::unique_ptr<DmabufImage> DmabufImage::create(
+  RenderDevice &, uint32_t, uint32_t, const std::vector<ExportFormatSupport> &)
+{
+  std::cerr << "canvas: dmabuf export is Linux only\n";
+  return nullptr;
+}
+
+DmabufImage::~DmabufImage() = default;
+
+const std::vector<uint32_t> &DmabufImage::exportFormats()
+{
+  static const std::vector<uint32_t> none;
+  return none;
+}
+
+void DmabufImage::recordAcquire(VkCommandBuffer) const {}
+void DmabufImage::recordAcquireForRendering(VkCommandBuffer) const {}
+void DmabufImage::recordAcquireForRead(VkCommandBuffer) const {}
+void DmabufImage::recordRelease(VkCommandBuffer, uint32_t, VkImageLayout) const {}
+int DmabufImage::publishFence() { return -1; }
+int DmabufImage::exportReaderFences() const { return -1; }
+
+}  // namespace canvas
+
+#endif

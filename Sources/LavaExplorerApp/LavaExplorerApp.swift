@@ -55,7 +55,7 @@ struct LavaExplorerApp {
         explorerFonts = ExplorerFonts.load(into: editor)
 
         let session = ExplorerSession(
-            paths: paths,
+            paths: paths + (chooser == nil ? LavaHost.takeLaunchFiles() : []),
             chooser: chooser,
             workspaceName: workspaceName
         )
@@ -66,6 +66,7 @@ struct LavaExplorerApp {
                 session.showHandedOver(handed)
                 LavaHost.raise()
             }
+            LavaHost.onOpenFiles { session.showHandedOver($0) }
         }
         // Closing the last tab of a picker is Cancel, not a window left open
         // with nothing in it.

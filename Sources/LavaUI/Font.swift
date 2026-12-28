@@ -291,6 +291,12 @@ public final class UIFont: @unchecked Sendable {
 
     /// Where `loadSystemFallback` would load from, without loading it.
     public static func systemFallbackPath() -> String? {
+        #if os(macOS)
+        // Arrows, geometric shapes, dingbats and CJK, some 50,000 glyphs. The
+        // system's own chains are Core Text's, which this does not go through.
+        let unicode = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
+        if FilePath.exists(unicode) { return unicode }
+        #endif
         let roots = [
             "/usr/share/fonts",
             "/usr/local/share/fonts",
@@ -354,6 +360,8 @@ public final class UIFont: @unchecked Sendable {
             "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
             "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
             "/usr/share/fonts/TTF/NotoSansMono-Regular.ttf",
+            // macOS. DejaVu Sans Mono's sibling, with most of its coverage.
+            "/System/Library/Fonts/Menlo.ttc",
         ]
         // Unverified on this machine — nothing here draws CJK at all, so
         // installing one of these is the whole fix for that half.
@@ -363,6 +371,7 @@ public final class UIFont: @unchecked Sendable {
             "/usr/share/fonts/opentype/noto-cjk/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
         ]
 
         // Existence, not loadability: opening these is what this function

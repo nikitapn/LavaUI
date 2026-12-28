@@ -1,6 +1,6 @@
 import Foundation
-import Glibc
 import LavaAgentCore
+import LavaSystem
 import LavaTerminal
 import LavaUI
 
@@ -269,13 +269,5 @@ extension EditorSession {
         return false
     }
 
-    /// The fourth field of `/proc/<pid>/stat`. The name in parentheses may
-    /// itself hold spaces and parentheses, so the fields are counted from
-    /// the last `)`.
-    static func parentPid(of pid: Int32) -> Int32? {
-        guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
-              let close = stat.lastIndex(of: ")") else { return nil }
-        let fields = stat[stat.index(after: close)...].split(separator: " ")
-        return fields.count > 1 ? Int32(fields[1]) : nil
-    }
+    static func parentPid(of pid: Int32) -> Int32? { ProcessTable.parent(of: pid) }
 }

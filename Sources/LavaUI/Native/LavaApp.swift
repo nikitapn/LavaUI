@@ -32,25 +32,46 @@ public enum LavaApp {
     /// - Parameter assetsRoot: Engine resource root (directory with
     ///   `shaders/`). Default is the SwiftPM `CanvasResources` bundle.
     ///   Fonts always load from LavaUI's own resource bundle.
+    /// - Parameter ownFrame: The app draws `WindowControls()` and marks where
+    ///   it is dragged with `.windowDrag()`, so the window needs no title bar.
+    ///   Honoured on macOS, where `WindowBridge.drawsOwnChrome` then says so.
     public static func open(
         title: String,
         assetsRoot: String? = nil,
         width: Float = 1280,
-        height: Float = 800
+        height: Float = 800,
+        ownFrame: Bool = false
     ) -> Editor? {
         let engineRoot = Self.resolveEngineAssetsRoot(assetsRoot)
         FileHandle.standardError.write(Data("engine assets: \(engineRoot)\n".utf8))
         FileHandle.standardError.write(Data("lava fonts: \(LavaResources.fontsDirectory)\n".utf8))
 
+        #if os(macOS)
+        // An app bundle has a Vulkan driver of its own. The loader looks there
+        // first but loads what else it finds too, and a second MoltenVK, from
+        // Homebrew, would share its Objective-C classes with ours. Named only
+        // while the engine starts, since the programs an app runs inherit it.
+        let driver = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"].allSatisfy({ ProcessInfo.processInfo.environment[$0] == nil })
+            ? Bundle.main.url(forResource: "MoltenVK_icd", withExtension: "json", subdirectory: "vulkan/icd.d") : nil
+        if let driver { setenv("VK_DRIVER_FILES", driver.path, 1) }
+        defer { if driver != nil { unsetenv("VK_DRIVER_FILES") } }
+        #endif
         guard let editor = Editor.open(
             assetsRoot: engineRoot,
             width: Int32(width),
             height: Int32(height),
-            title: title
+            title: title,
+            ownFrame: ownFrame
         ) else {
             FileHandle.standardError.write(Data("failed to open editor window\n".utf8))
             return nil
         }
+
+        #if os(macOS)
+        WindowScope.main.drawsOwnChrome = ownFrame
+        CocoaWindows.fillBridge()
+        CocoaDrags.fillBridge()
+        #endif
 
         // Framework fonts from LavaUI's SPM resources — not the engine tree.
         if FontStore.bootstrap(
@@ -135,33 +156,11 @@ public enum LavaApp {
 
         let agentServer = makeAgentServer(editor: editor, main: main)
 
-        while editor.isOpen, !windows.isEmpty {
-            // Work posted before this loop existed — `SubscribeWindows` is
-            // subscribed in `open`, the first snapshot races `run` — must be
-            // applied *before* we decide how long to park. Parking first with
-            // that snapshot already queued is how a switcher opens empty and
-            // stays empty until unrelated input happens to drain the queue.
-            MainQueue.drain()
-
-            // Agent wake posts an empty GLFW event, so we can still block
-            // forever when idle (zero CPU) and still answer TCP immediately.
-            //
-            // DBusMenu included: the panel's synchronous calls (GetLayout /
-            // AboutToShow) only complete when GLib is iterated, and a loop
-            // blocked forever with nothing to wake it froze the panel. It used
-            // to cap this wait at 20 ms; `GLibPump` now wakes it through
-            // `MainQueue` when a call actually arrives.
-            var wake = FrameScheduler.timeoutUntilNextWake()
-            // Not for deferred work while a frame is held for its consumer:
-            // that work is waiting for the frame, and the stall polls on its
-            // own wake. Zero here would spin for as long as the stall lasts.
-            let tasksReady = FrameTasks.hasPending && !windows.contains(where: { $0.holdsFrame })
-            if MainQueue.hasPending || ViewInvalidation.isDirty || tasksReady {
-                wake = 0
-            }
-            // Clear any D-Bus work already queued before parking in GLFW.
-            main.menuHost?.poll()
-            editor.pumpEvents(timeout: wake)
+        // One turn of the loop, without the wait.
+        let turn = {
+            guard !Self.isTurning else { return }
+            Self.isTurning = true
+            defer { Self.isTurning = false }
             // Everything from here to the park is one iteration's work. The
             // wait itself is not a zone: an idle app would be all "waiting".
             let iteration = Trace.begin("Loop iteration")
@@ -225,6 +224,38 @@ public enum LavaApp {
             // screen. Each window also marks a set of its own.
             if presented { Trace.frameMark() }
         }
+        Self.turn = turn
+
+        while editor.isOpen, !windows.isEmpty {
+            // Work posted before this loop existed — `SubscribeWindows` is
+            // subscribed in `open`, the first snapshot races `run` — must be
+            // applied *before* we decide how long to park. Parking first with
+            // that snapshot already queued is how a switcher opens empty and
+            // stays empty until unrelated input happens to drain the queue.
+            MainQueue.drain()
+
+            // Agent wake posts an empty GLFW event, so we can still block
+            // forever when idle (zero CPU) and still answer TCP immediately.
+            //
+            // DBusMenu included: the panel's synchronous calls (GetLayout /
+            // AboutToShow) only complete when GLib is iterated, and a loop
+            // blocked forever with nothing to wake it froze the panel. It used
+            // to cap this wait at 20 ms; `GLibPump` now wakes it through
+            // `MainQueue` when a call actually arrives.
+            var wake = FrameScheduler.timeoutUntilNextWake()
+            // Not for deferred work while a frame is held for its consumer:
+            // that work is waiting for the frame, and the stall polls on its
+            // own wake. Zero here would spin for as long as the stall lasts.
+            let tasksReady = FrameTasks.hasPending && !windows.contains(where: { $0.holdsFrame })
+            if MainQueue.hasPending || ViewInvalidation.isDirty || tasksReady {
+                wake = 0
+            }
+            // Clear any D-Bus work already queued before parking in GLFW.
+            main.menuHost?.poll()
+            editor.pumpEvents(timeout: wake)
+            turn()
+        }
+        Self.turn = nil
 
         for window in windows { window.teardown() }
         windows.removeAll()
@@ -237,6 +268,15 @@ public enum LavaApp {
         Self.appRawKey = nil
         agentServer?.close()
     }
+
+    /// The running loop's turn, while there is one.
+    nonisolated(unsafe) private static var turn: (() -> Void)?
+    nonisolated(unsafe) private static var isTurning = false
+
+    /// Takes in events and draws, from a callback that arrives during the
+    /// loop's wait and holds on to it. Does nothing from inside a turn: a file
+    /// panel a handler opened has a loop of its own too.
+    static func turnWhileWaiting() { turn?() }
 
     // ─── Windows ─────────────────────────────────────────────────────────
 
@@ -448,8 +488,12 @@ public enum LavaApp {
             editor: editor, title: title, width: width, height: height,
             anchor: anchor
         ) else { return nil }
+        // Without a compositor it is an ordinary window, and keeps its frame:
+        // a popup draws no controls.
         return adoptWindow(
-            editor: editor, id: id, title: title, onClose: onClose,
+            editor: editor, id: id, title: title,
+            drawsOwnChrome: ClientSurfaceBridge.open == nil ? false : nil,
+            onClose: onClose,
             makeRoot: makeRoot
         )
     }
@@ -524,7 +568,9 @@ public enum LavaApp {
         if let open = ClientSurfaceBridge.open {
             id = open(width, height, title, anchor)
         } else {
-            id = editor.openWindow(width: width, height: height, title: title)
+            id = editor.openWindow(
+                width: width, height: height, title: title,
+                ownFrame: anchor == nil && WindowScope.main.drawsOwnChrome)
         }
         guard let id else {
             FileHandle.standardError.write(

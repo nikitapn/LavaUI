@@ -1,8 +1,13 @@
 import Dispatch
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 import LavaExtensionProtocol
 
+#if canImport(Glibc)
 /// One inotify instance for every model in the process, read by one thread.
 ///
 /// Per model would be simpler and would run out: the kernel allows 128
@@ -113,6 +118,7 @@ final class InotifyHub: @unchecked Sendable {
         }
     }
 }
+#endif
 
 /// How many folders a model may have watched at once, across its watches:
 /// each is an inotify watch, from a per-user limit every program shares.
@@ -331,7 +337,15 @@ final class FileWatch: @unchecked Sendable {
         }
         switch kind {
         case .created: if !known.insert(path).inserted { kind = .modified }
-        case .deleted: known.remove(path)
+        case .deleted:
+            let existed = known.remove(path) != nil
+            #if os(macOS)
+            // FSEvents may merge a file being made and removed into one
+            // event: one never heard of was not there before either.
+            if !existed { return }
+            #else
+            _ = existed
+            #endif
         default: break
         }
         let isFolder = mask & UInt32(IN_ISDIR) != 0

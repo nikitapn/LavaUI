@@ -63,7 +63,7 @@ public final class GuestFonts {
     ///     guest's ✓ is drawn with the face the editor's ✓ is. Nil for
     ///     LavaUI's symbols face and the system's broad one.
     ///   - viewport: The editor's face for the view (`font_viewport`).
-    public init(resources: String = LavaResources.root, systemFonts: [String] = ["/usr/share/fonts"],
+    public init(resources: String = LavaResources.root, systemFonts: [String] = ["/usr/share/fonts", "/System/Library/Fonts"],
                 fallbacks: [String]? = nil, viewport: Face? = nil) {
         let roots = [("/lavaui", resources)] + systemFonts.map { ($0, $0) }
         self.roots = roots

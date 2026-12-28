@@ -42,10 +42,10 @@ public struct DragChipImage: Sendable, Equatable {
 
 /// How a view starts an OS drag.
 ///
-/// `DropBridge`'s shape, facing the other way. Unset means windowed, and there
-/// is no engine fallback this time: GLFW can receive a drop but has no way to
-/// start one. So a windowed app's `.onFileDrag` does nothing, and the press
-/// stays an ordinary press.
+/// `DropBridge`'s shape, facing the other way. There is no engine fallback this
+/// time: GLFW can receive a drop but has no way to start one. macOS fills it
+/// with AppKit (`CocoaDrags`); in a windowed app on Linux it is unset,
+/// `.onFileDrag` does nothing, and the press stays an ordinary press.
 public enum DragBridge {
     /// Starts a drag of `paths` with `chip`, if any, hung `offsetX`,`offsetY`
     /// from the pointer, while the button that pressed is still held.
@@ -62,6 +62,11 @@ public enum DragBridge {
     /// Installed by a compositor client to carry the drag to the compositor.
     /// `nil`, as in a windowed app, makes `.onFileDrag` do nothing.
     nonisolated(unsafe) public static var startFileDrag: Provider?
+
+    /// The buttons a drag can be carried on: either under the compositor, the
+    /// left alone on macOS. `.onFileDrag` leaves the press of another to
+    /// whatever else wants it.
+    nonisolated(unsafe) public static var buttons: [Int32] = [PointerButton.left, PointerButton.right]
 }
 
 /// When a press on a `.onFileDrag` view becomes a drag.
@@ -158,7 +163,7 @@ public struct FileDragSourceView<Content: View, Chip: View>: PrimitiveView {
         }
         return FileDragEntry(
             paths: paths, chip: mountChip, offsetX: offsetX, offsetY: offsetY,
-            buttons: buttons
+            buttons: buttons.filter(DragBridge.buttons.contains)
         )
     }
 

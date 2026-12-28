@@ -1,6 +1,6 @@
 import Foundation
-import Glibc
 import LavaProjectCore
+import LavaSystem
 import LavaUI
 
 enum PendingExit: Equatable {
@@ -32,7 +32,7 @@ final class WindowReload {
         if invoked.contains("/"), FileManager.default.isExecutableFile(atPath: candidate) {
             executable = candidate
         } else {
-            executable = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")) ?? candidate
+            executable = ExecutablePath.own ?? candidate
         }
     }
 
@@ -88,22 +88,20 @@ final class WindowReload {
         // of the write end lets it wait without polling a PID or racing the
         // old window's session lock and agent attachments.
         var ends: [Int32] = [0, 0]
-        guard reloadPipe(&ends, O_CLOEXEC) == 0 else { throw POSIXFailure(code: errno) }
+        guard Spawning.closedOnExecPipe(&ends) == 0 else { throw POSIXFailure(code: errno) }
         defer { close(ends[0]) }
-        var actions = posix_spawn_file_actions_t()
+        var actions = Spawning.fileActions()
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addclose(&actions, ends[1])
         posix_spawn_file_actions_adddup2(&actions, ends[0], STDIN_FILENO)
-        posix_spawn_file_actions_addclosefrom_np(&actions, 3)
         if FileManager.default.fileExists(atPath: launchDirectory.path) {
             posix_spawn_file_actions_addchdir_np(&actions, launchDirectory.path)
         }
 
-        var attributes = posix_spawnattr_t()
+        var attributes = Spawning.attributes()
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+        Spawning.keepOnlyStdio(&actions, &attributes, flags: Spawning.newSession)
 
         let shell = "/bin/sh"
         let args = [shell, "-c", #"IFS= read -r marker || :; exec "$@" </dev/null"#, "lavaeditor-reload",
@@ -111,7 +109,7 @@ final class WindowReload {
         let argv = args.map { strdup($0) } + [nil]
         defer { for arg in argv { free(arg) } }
         var pid: pid_t = 0
-        let error = posix_spawn(&pid, shell, &actions, &attributes, argv, Glibc.environ)
+        let error = posix_spawn(&pid, shell, &actions, &attributes, argv, Spawning.environment)
         guard error == 0 else {
             close(ends[1])
             throw POSIXFailure(code: error)
@@ -124,8 +122,3 @@ final class WindowReload {
         var errorDescription: String? { String(cString: strerror(code)) }
     }
 }
-
-// Glibc's Swift overlay does not expose pipe2. Set close-on-exec on both
-// descriptors atomically, since the editor also launches children on workers.
-@_silgen_name("pipe2")
-private func reloadPipe(_ descriptors: UnsafeMutablePointer<Int32>, _ flags: Int32) -> Int32

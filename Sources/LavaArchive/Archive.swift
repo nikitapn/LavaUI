@@ -97,7 +97,7 @@ public struct ArchiveEntry: Equatable, Sendable {
             kind = .hardlink
             linkTarget = ArchivePaths.tidy(hardlink)
         } else {
-            switch Int32(bitPattern: archive_entry_filetype(header)) {
+            switch Int32(archive_entry_filetype(header)) {
             case Int32(LAVA_AE_IFREG): kind = .file
             case Int32(LAVA_AE_IFDIR): kind = .directory
             case Int32(LAVA_AE_IFLNK): kind = .symlink

@@ -1,5 +1,9 @@
 #if !os(WASI)
 import Foundation
+#if os(macOS)
+import AppKit
+import UniformTypeIdentifiers
+#endif
 
 /// Native "open"/"save" file picker.
 ///
@@ -19,12 +23,13 @@ import Foundation
 /// Blocks the calling thread until the user picks or cancels, same as any
 /// native modal dialog; call it from the main loop between frames, not from
 /// a paint closure. Returns `nil` on cancel, on a platform with no backend,
-/// or with no picker installed — callers should treat all three the same way
+/// or with no picker installed (macOS uses the system's panel, unless
+/// `LAVA_FILE_CHOOSER` names another) — callers should treat all three the same way
 /// ("no file chosen"), not surface them as distinct errors.
 public enum FileDialog {
     /// A named group of file types the picker can restrict itself to, such as
     /// "Images" with `["png", "jpg"]`.
-    public struct Filter {
+    public struct Filter: Sendable {
         /// The group's name as the picker shows it.
         public var name: String
         /// Extensions without the dot, such as `"png"`.
@@ -79,8 +84,8 @@ public enum FileDialog {
     /// directory is `/` for anything a launcher started, which is nowhere.
     nonisolated(unsafe) private static var lastDirectory: String?
 
-    struct Request {
-        enum Mode: String { case open, openMultiple = "open-multiple", save, folder }
+    struct Request: Sendable {
+        enum Mode: String, Sendable { case open, openMultiple = "open-multiple", save, folder }
         var mode: Mode
         var title: String
         var filters: [Filter]
@@ -113,10 +118,44 @@ public enum FileDialog {
                 ? first.path : first.deletingLastPathComponent().path
         }
         return chosen
+        #elseif os(macOS)
+        if ProcessInfo.processInfo.environment["LAVA_FILE_CHOOSER"]?.isEmpty == false,
+           let explorer = explorerBinary() {
+            return runExplorer(explorer, request)
+        }
+        return MainActor.assumeIsolated { runPanel(request) }
         #else
         return []
         #endif
     }
+
+    #if os(macOS)
+    /// The system's own panel, modal to the app. The frame loop is on the main
+    /// thread, which is where AppKit wants it.
+    @MainActor
+    private static func runPanel(_ request: Request) -> [URL] {
+        let panel: NSSavePanel
+        if request.mode == .save {
+            panel = NSSavePanel()
+            if let name = request.defaultName { panel.nameFieldStringValue = name }
+        } else {
+            let open = NSOpenPanel()
+            open.canChooseFiles = request.mode != .folder
+            open.canChooseDirectories = request.mode == .folder
+            open.allowsMultipleSelection = request.mode == .openMultiple
+            panel = open
+        }
+        panel.message = request.title
+        panel.directoryURL = request.directory
+        panel.allowedContentTypes = request.filters.flatMap(\.extensions)
+            .compactMap { UTType(filenameExtension: $0) }
+        // The filters are a suggestion, as they are with the other pickers.
+        panel.allowsOtherFileTypes = true
+        guard panel.runModal() == .OK else { return [] }
+        if let open = panel as? NSOpenPanel { return open.urls }
+        return panel.url.map { [$0] } ?? []
+    }
+    #endif
 
     // MARK: LavaExplorer
 

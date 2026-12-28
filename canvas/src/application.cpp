@@ -469,9 +469,9 @@ struct Application::Impl
     const std::string &assetsRoot, const std::string &title)
   {
     try {
-      if (!assetsRoot.empty()) {
-        std::filesystem::current_path(assetsRoot);
-      }
+      // Named rather than moved to: a relative path the app was given, and a
+      // shell it starts, mean the folder it was started in.
+      if (!assetsRoot.empty()) device.setShaderBaseDir(assetsRoot);
       device.init("2d shenanigans!", /*presentCapable=*/true);
       deviceUp = true;
       std::cout << "Vulkan initialized (windowed).\n";
@@ -923,6 +923,11 @@ uint32_t Application::x11WindowId(uint32_t windowId) const {
   return w ? w->x11WindowId() : 0;
 }
 
+void *Application::cocoaWindow(uint32_t windowId) const {
+  const AppWindow *w = impl_->win(windowId);
+  return w ? w->cocoaWindow() : nullptr;
+}
+
 /// The device-wide half of a frame. See the header.
 void Application::prepareFrames()
 {
@@ -941,6 +946,35 @@ void Application::retireFrames()
   // taking that lock underneath the device's own would close an ABBA cycle.
   const uint64_t retired = impl_->device.collectGarbage();
   TextureManager::getInstance().collectGarbage(retired);
+}
+
+bool Application::renderImage(const canvas::DrawList &list, uint32_t w,
+                              uint32_t h, float scale,
+                              std::vector<uint8_t> &out, uint32_t &outW,
+                              uint32_t &outH) {
+  if (!impl_->deviceUp || w < 1 || h < 1) return false;
+  if (!(scale > 0.f)) scale = 1.f;
+  bool ok = false;
+  try {
+    // Glyphs of the list that no window has shown yet.
+    prepareFrames();
+    AppWindow window(impl_->device, impl_->nextWindowId++, static_cast<int>(w),
+                     static_cast<int>(h));
+    impl_->bringUpWindow(window);
+    if (scale != 1.f) window.renderWindow().resizeTo(w, h, scale);
+    window.renderWindow().setTransparent(true);
+    window.renderWindow().render(list);
+    outW = Impl::devicePixels(w, scale);
+    outH = Impl::devicePixels(h, scale);
+    out.resize(static_cast<size_t>(outW) * outH * 4);
+    window.captureFrame(out.data(), out.size());
+    impl_->device.waitForAllFramesInFlight();
+    ok = true;
+  } catch (const std::exception &ex) {
+    std::cerr << "Application::renderImage: " << ex.what() << '\n';
+  }
+  retireFrames();
+  return ok;
 }
 
 bool Application::repaint(uint32_t windowId) {

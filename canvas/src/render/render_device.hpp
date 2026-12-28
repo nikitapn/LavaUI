@@ -9,7 +9,7 @@
 #include <shared_mutex>
 #include <vector>
 
-#include <boost/stacktrace.hpp>
+#include "util/stack_trace.hpp"
 
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_core.h>
@@ -32,7 +32,7 @@ extern bool g_ValidationFromResult;
       << "Vulkan Error: " << message << '\n'  \
       << "\tVkResult: " << x << '\n'          \
       << "\tStack trace:\n"                   \
-      << boost::stacktrace::stacktrace()      \
+      << utils::stackTrace()                  \
       << clr::reset << std::endl;             \
     throw std::runtime_error(message);        \
   }
@@ -132,6 +132,11 @@ class RenderDevice
   /// Set when the physical device supports it *and* we asked for it on the
   /// logical device. Sampler creation must not enable anisotropy otherwise.
   bool samplerAnisotropy_ = false;
+  /// Whether sampled images may be bound update-after-bind: supported, and
+  /// asked for on the logical device. See `QuadRenderer::setupDescriptors`,
+  /// the one place that needs it. Never set on a borrowed device, whose owner
+  /// chose its features.
+  bool sampledImageUpdateAfterBind_ = false;
   // GPUOpen VMA — all createBuffer/createImage go through this.
   // Allocations live next to their VkBuffer/VkImage at each call site.
   VmaAllocator allocator_ = VK_NULL_HANDLE;
@@ -583,6 +588,7 @@ class RenderDevice
   {
     return graphicsAndPresentationQueueFamilyIdx_;
   }
+  bool sampledImageUpdateAfterBind() const { return sampledImageUpdateAfterBind_; }
   bool fifoLatestReadyEnabled() const { return fifoLatestReadyEnabled_; }
   /// "EXT" or "KHR" when a profiling build enabled calibrated timestamps on
   /// this device, the suffix its entry points carry; null otherwise.

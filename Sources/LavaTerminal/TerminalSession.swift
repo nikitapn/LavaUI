@@ -309,13 +309,22 @@ public final class TerminalSession: @unchecked Sendable {
         write(text)
     }
 
+    /// Whether C and V are the clipboard's with the modifiers held.
+    static func isClipboardChord(_ event: KeyEvent) -> Bool {
+        #if os(macOS)
+        if event.superKey, !event.control, !event.alt, !event.shift { return true }
+        #endif
+        return event.control && event.shift
+    }
+
     /// Key → PTY bytes (CSI where appropriate).
     public func handleKey(_ event: KeyEvent) -> Bool {
         // Before the control-byte mapping below, which would otherwise turn
         // these into ^C and ^V. Shift is what separates them: Ctrl+C has to
         // stay the interrupt, because a terminal where it copied instead
         // would be a terminal that cannot stop a runaway process.
-        if event.control, event.shift {
+        // On a Mac it is Command that does, as in every terminal there.
+        if Self.isClipboardChord(event) {
             switch event.key {
             case KeyCode.c:
                 if copySelection() { return true }

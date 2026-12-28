@@ -280,5 +280,9 @@ import Testing
 func temporaryWorkspace() throws -> URL {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LavaLSP-\(UUID())", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-    return directory
+    // Links resolved, as language servers report files: macOS keeps temporary
+    // ones under /var, a link to /private/var.
+    guard let resolved = realpath(directory.path, nil) else { return directory }
+    defer { free(resolved) }
+    return URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
 }

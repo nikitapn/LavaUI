@@ -1,0 +1,42 @@
+  <!-- Alternate: offered in Open With, never the default unless chosen. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Video or audio</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.movie</string>
+        <string>public.audio</string>
+        <string>org.matroska.mkv</string>
+        <string>org.matroska.mka</string>
+      </array>
+    </dict>
+  </array>
+  <!-- Imported: names for formats that are not ours and macOS has none for. -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.matroska.mkv</string>
+      <key>UTTypeDescription</key><string>Matroska video</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.movie</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>mkv</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.matroska.mka</string>
+      <key>UTTypeDescription</key><string>Matroska audio</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>mka</string></array>
+      </dict>
+    </dict>
+  </array>

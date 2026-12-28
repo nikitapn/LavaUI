@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 
 /// The directory and the name being completed in an editable minibuffer path.
 public struct FindFilePath: Equatable, Sendable {
@@ -39,7 +40,7 @@ public struct FindFilePath: Equatable, Sendable {
     }
 
     public static func directoryText(_ directory: URL, home: String) -> String {
-        let path = abbreviated(directory.standardizedFileURL.path, home: home)
+        let path = abbreviated(directory.normalizedFileURL.path, home: home)
         return path.hasSuffix("/") ? path : path + "/"
     }
 
@@ -67,10 +68,10 @@ public struct FindFilePath: Equatable, Sendable {
 
     private func resolve(_ path: String, relativeTo base: URL, home: String) -> URL {
         if path == "~" || path.hasPrefix("~/") {
-            return URL(fileURLWithPath: home + path.dropFirst()).standardizedFileURL
+            return URL(fileURLWithPath: home + path.dropFirst()).normalizedFileURL
         }
-        if path.hasPrefix("/") { return URL(fileURLWithPath: path).standardizedFileURL }
+        if path.hasPrefix("/") { return URL(fileURLWithPath: path).normalizedFileURL }
         guard !path.isEmpty else { return base }
-        return base.appendingPathComponent(path).standardizedFileURL
+        return base.appendingPathComponent(path).normalizedFileURL
     }
 }

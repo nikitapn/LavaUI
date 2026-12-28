@@ -4,6 +4,7 @@ import LavaExplorerCore
 import LavaHost
 import LavaRemote
 import LavaShell
+import LavaSystem
 import LavaUI
 import Observation
 
@@ -2560,7 +2561,12 @@ final class ExplorerSession: @unchecked Sendable {
             ViewInvalidation.markDirty()
             return
         }
-        transfer(urls.map(\.path), into: directory, title: title, mode: .byDevice, own: own)
+        let mode: CopyPlan.Mode = switch DropRouter.operation {
+        case .copy: .copy
+        case .move: .move
+        case nil: .byDevice
+        }
+        transfer(urls.map(\.path), into: directory, title: title, mode: mode, own: own)
     }
 
     /// Copies or moves local `paths` into `directory`: a drop, a paste, a
@@ -2933,9 +2939,9 @@ enum OpenLocation {
             LavaHost.noteOpened(path, appId: "LavaExplorer")
             return true
         }
-        guard let xdgOpen = which("xdg-open") else { return false }
+        guard let opener = which(Desktop.openProgram) else { return false }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: xdgOpen)
+        process.executableURL = URL(fileURLWithPath: opener)
         process.arguments = [path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
