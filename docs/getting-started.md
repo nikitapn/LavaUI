@@ -71,6 +71,11 @@ Command does what Control does for menus, the clipboard and links under the
 pointer; in its terminal Command+C and V are the clipboard's and Control+C is
 the program's.
 
+The windows have no title bar: each app draws its own close, minimize and
+maximize buttons, and is moved by its toolbar. `LAVA_FRAME=server` brings the
+system's title bar back. An app of yours gets the same from `LavaHost.open`, and
+draws `WindowControls()` and marks what it is dragged by with `.windowDrag()`.
+
 To have LavaEditor as an app, for Finder and the Dock:
 
 ```bash

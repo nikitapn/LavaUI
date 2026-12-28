@@ -32,11 +32,15 @@ public enum LavaApp {
     /// - Parameter assetsRoot: Engine resource root (directory with
     ///   `shaders/`). Default is the SwiftPM `CanvasResources` bundle.
     ///   Fonts always load from LavaUI's own resource bundle.
+    /// - Parameter ownFrame: The app draws `WindowControls()` and marks where
+    ///   it is dragged with `.windowDrag()`, so the window needs no title bar.
+    ///   Honoured on macOS, where `WindowBridge.drawsOwnChrome` then says so.
     public static func open(
         title: String,
         assetsRoot: String? = nil,
         width: Float = 1280,
-        height: Float = 800
+        height: Float = 800,
+        ownFrame: Bool = false
     ) -> Editor? {
         let engineRoot = Self.resolveEngineAssetsRoot(assetsRoot)
         FileHandle.standardError.write(Data("engine assets: \(engineRoot)\n".utf8))
@@ -56,11 +60,17 @@ public enum LavaApp {
             assetsRoot: engineRoot,
             width: Int32(width),
             height: Int32(height),
-            title: title
+            title: title,
+            ownFrame: ownFrame
         ) else {
             FileHandle.standardError.write(Data("failed to open editor window\n".utf8))
             return nil
         }
+
+        #if os(macOS)
+        WindowScope.main.drawsOwnChrome = ownFrame
+        CocoaWindows.fillBridge()
+        #endif
 
         // Framework fonts from LavaUI's SPM resources — not the engine tree.
         if FontStore.bootstrap(
@@ -458,8 +468,12 @@ public enum LavaApp {
             editor: editor, title: title, width: width, height: height,
             anchor: anchor
         ) else { return nil }
+        // Without a compositor it is an ordinary window, and keeps its frame:
+        // a popup draws no controls.
         return adoptWindow(
-            editor: editor, id: id, title: title, onClose: onClose,
+            editor: editor, id: id, title: title,
+            drawsOwnChrome: ClientSurfaceBridge.open == nil ? false : nil,
+            onClose: onClose,
             makeRoot: makeRoot
         )
     }
@@ -534,7 +548,9 @@ public enum LavaApp {
         if let open = ClientSurfaceBridge.open {
             id = open(width, height, title, anchor)
         } else {
-            id = editor.openWindow(width: width, height: height, title: title)
+            id = editor.openWindow(
+                width: width, height: height, title: title,
+                ownFrame: anchor == nil && WindowScope.main.drawsOwnChrome)
         }
         guard let id else {
             FileHandle.standardError.write(

@@ -253,6 +253,8 @@ class AppWindow {
   bool isIconified() const;
   void framebufferSize(float &outW, float &outH) const;
   uint32_t x11WindowId() const;
+  /// The `NSWindow`, or null elsewhere and for a client window.
+  void *cocoaWindow() const;
 
   void setViewTransform(float zoom, float panX, float panY);
 

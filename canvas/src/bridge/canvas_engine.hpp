@@ -504,6 +504,10 @@ class Engine {
   /// Low-level access for advanced use; may be null if closed.
   Application *application();
 
+  /// Address of the window's `NSWindow` on macOS, unowned; 0 elsewhere. An
+  /// integer because Swift does not import a method that returns a pointer.
+  uint64_t cocoaWindow(uint32_t windowId = 0) const;
+
   // ─── App menu (Linux DBusMenu / global panel) ───────────────────────────
 
   /// X11 window id for the GLFW surface, or 0 if not X11 / no window.

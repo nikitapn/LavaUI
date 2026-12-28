@@ -185,6 +185,8 @@ public:
 
   /// X11 Window id for AppMenu Registrar, or 0 if not X11 / no window.
   uint32_t x11WindowId(uint32_t windowId = 0) const;
+  /// See `AppWindow::cocoaWindow`.
+  void *cocoaWindow(uint32_t windowId = 0) const;
 
   // Renders the current retained scene. Offscreen: to the readback target.
   // Windowed: blit to swapchain and present. Returns false on error.

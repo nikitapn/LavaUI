@@ -47,17 +47,23 @@ public final class Editor: @unchecked Sendable {
     /// - width: Initial width of the window, in pixels.
     /// - height: Initial height of the window, in pixels.
     /// - title: The window title.
+    /// - ownFrame: Leaves out the title bar, for an app that draws its own
+    ///   controls. macOS only; elsewhere the window manager keeps its frame.
     public static func open(
         assetsRoot: String,
         width: Int32 = 1280,
         height: Int32 = 800,
-        title: String = "FBD Editor"
+        title: String = "FBD Editor",
+        ownFrame: Bool = false
     ) -> Editor? {
         let editor = Editor()
         let opened = editor.engine.openWindow(
             std.string(assetsRoot), UInt32(width), UInt32(height), std.string(title)
         ).has_value()
         guard opened else { return nil }
+        #if os(macOS)
+        editor.prepareCocoaWindow(.main, ownFrame: ownFrame)
+        #endif
         editor.engine.setWindowVisible(true)
         return editor
     }
@@ -185,11 +191,22 @@ public final class Editor: @unchecked Sendable {
     /// queue, and nothing on screen. Asking the compositor for a surface is
     /// `LavaApp.openWindow`, which is what an app should call.
     public func openWindow(
-        width: Float = 800, height: Float = 600, title: String
+        width: Float = 800, height: Float = 600, title: String, ownFrame: Bool = false
     ) -> WindowID? {
-        let id = engine.openWindow(UInt32(width), UInt32(height), std.string(title))
-        return id == 0 ? nil : WindowID(raw: id)
+        let raw = engine.openWindow(UInt32(width), UInt32(height), std.string(title))
+        guard raw != 0 else { return nil }
+        let id = WindowID(raw: raw)
+        #if os(macOS)
+        prepareCocoaWindow(id, ownFrame: ownFrame)
+        #endif
+        return id
     }
+
+    #if os(macOS)
+    private func prepareCocoaWindow(_ id: WindowID, ownFrame: Bool) {
+        CocoaWindows.adopt(UInt(engine.cocoaWindow(id.raw)), as: id, ownFrame: ownFrame)
+    }
+    #endif
 
     /// Closes one window. Every other window, and the device, survive it.
     public func closeWindow(_ window: WindowID) {

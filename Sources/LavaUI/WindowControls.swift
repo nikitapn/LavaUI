@@ -12,8 +12,9 @@
 /// Nothing here *does* anything locally. A client cannot move or hide its own
 /// window — it does not know where it is, what else is on screen, or where the
 /// panel a maximize must not cover ends — so each control asks the compositor,
-/// through `WindowBridge`. In a windowed (GLFW) app the window manager still
-/// draws a real frame and these have no work to do; see `WindowBridge`.
+/// through `WindowBridge`. In a windowed (GLFW) app on Linux the window manager
+/// still draws a real frame and these have no work to do; on macOS AppKit does
+/// the work and the system's title bar is left out. See `WindowBridge`.
 
 /// Which control. Three, because these are the three a window manager offers,
 /// and an app inventing a fourth would be inventing a window state nothing
@@ -31,8 +32,8 @@ public enum WindowControlKind: Sendable, Equatable, CaseIterable {
 ///
 /// The same shape as `ClipboardBridge`, `DropBridge` and `ScrollBridge`, and
 /// for the same reason: `LavaUI` must not know what a compositor is, so the
-/// framework declares the hole and `LavaClient` fills it. Unfilled — a
-/// windowed app, a unit test — every hook is nil and the controls become inert
+/// framework declares the hole and `LavaClient` fills it, or `CocoaWindows` on
+/// macOS. Unfilled — a windowed app on Linux, a unit test — every hook is nil and the controls become inert
 /// rather than wrong. That is the right default: a GLFW window already has a
 /// real frame with real buttons, and an app that also draws these on top of it
 /// has asked for a decoration it does not need.
@@ -58,7 +59,8 @@ public enum WindowBridge {
 
     /// Fills the screen with this window, or gives it its old shape back.
     ///
-    /// Nil in a windowed build, where the window manager owns the decision.
+    /// Nil in a windowed build on Linux, where the window manager owns the
+    /// decision.
     /// An app that must cover the screen to do its job — a screenshot tool
     /// showing a frozen desktop — should check rather than assume: without
     /// this it is a window like any other, and should say so rather than
@@ -110,7 +112,8 @@ public enum WindowBridge {
         }
     }
 
-    /// Whether the window state verbs reach anything. False in a windowed app.
+    /// Whether the window state verbs reach anything. False in a windowed app
+    /// on Linux.
     public static var canControlWindow: Bool { beginDrag != nil }
 
     /// The desktop's window corner radius, in points. 0 when windows are
@@ -504,8 +507,8 @@ extension View {
     /// Lets the window be dragged by this view's own empty space, and
     /// maximized by double-clicking it — what a title bar did, minus the bar.
     ///
-    /// A no-op in a windowed app, where the window manager's frame is still
-    /// the thing that moves the window.
+    /// A no-op in a windowed app on Linux, where the window manager's frame is
+    /// still the thing that moves the window.
     public func windowDrag(doubleClickMaximizes: Bool = true) -> WindowDragArea<Self> {
         WindowDragArea(content: self, doubleClickMaximizes: doubleClickMaximizes)
     }

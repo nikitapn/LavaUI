@@ -891,6 +891,15 @@ bool Engine::textureSize(uint32_t textureId, float &outW, float &outH) const
 
 Application *Engine::application() { return impl_->app(); }
 
+uint64_t Engine::cocoaWindow(uint32_t windowId) const
+{
+  uint64_t window = 0;
+  const_cast<Engine *>(this)->impl_->withApp([&](Application &app) {
+    window = reinterpret_cast<uintptr_t>(app.cocoaWindow(windowId));
+  });
+  return window;
+}
+
 uint32_t Engine::x11WindowId() const
 {
   uint32_t id = 0;

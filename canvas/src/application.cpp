@@ -923,6 +923,11 @@ uint32_t Application::x11WindowId(uint32_t windowId) const {
   return w ? w->x11WindowId() : 0;
 }
 
+void *Application::cocoaWindow(uint32_t windowId) const {
+  const AppWindow *w = impl_->win(windowId);
+  return w ? w->cocoaWindow() : nullptr;
+}
+
 /// The device-wide half of a frame. See the header.
 void Application::prepareFrames()
 {

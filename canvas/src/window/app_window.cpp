@@ -16,6 +16,10 @@
 #define GLFW_EXPOSE_NATIVE_X11
 #include <GLFW/glfw3native.h>
 #endif
+#if defined(__APPLE__)
+#define GLFW_EXPOSE_NATIVE_COCOA
+#include <GLFW/glfw3native.h>
+#endif
 
 AppWindow::AppWindow(RenderDevice &device, uint32_t id, int width, int height,
                      const std::string &title)
@@ -546,6 +550,15 @@ uint32_t AppWindow::x11WindowId() const
   return static_cast<uint32_t>(glfwGetX11Window(glfw_));
 #else
   return 0;
+#endif
+}
+
+void *AppWindow::cocoaWindow() const
+{
+#if defined(__APPLE__)
+  return glfw_ ? reinterpret_cast<void *>(glfwGetCocoaWindow(glfw_)) : nullptr;
+#else
+  return nullptr;
 #endif
 }
 
