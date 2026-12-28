@@ -516,7 +516,8 @@ fallback. No hard GTK dependency.
   open overlay (labels, hit targets) like any other view.
 - **DBusMenu:** manual on a machine with vala-panel-appmenu; optional CI job
   later with a mock registrar.
-- **Win32 / Cocoa:** when those platforms are first-class build targets.
+- **Cocoa:** `CocoaMenuBarTests` builds the menus and offers them key events.
+- **Win32:** when it is a first-class build target.
 
 ## Phased delivery
 
@@ -541,7 +542,11 @@ fallback. No hard GTK dependency.
      `glfwWaitEvents` freezes XFCE/the panel). Activations also
      `glfwPostEmptyEvent`.
 4. **Win32** when Windows is a real target.
-5. **Cocoa** when macOS is a real target.
+5. **Cocoa** — **done** (`CocoaMenuBar.swift`). The first menu is the
+   application menu and gains Services, Hide and Quit; a Window menu is added
+   when the app has none. Shortcuts are shown there but handled in the window
+   (`MainMenu.performKeyEquivalent`), so modals and terminals keep their place
+   ahead of the menu. `LAVA_MENU=vulkan` brings the in-window strip back.
 6. **Context menus** sharing IR (Overlay and/or `TrackPopupMenu` /
    `popUpContextMenu`).
 

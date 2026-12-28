@@ -2,6 +2,9 @@
 import CxxCanvas
 import Foundation
 import LavaMenu
+#if os(macOS)
+import AppKit
+#endif
 
 /// Which code path owns the menubar.
 public enum MenuBackendKind: Equatable, Sendable {
@@ -9,6 +12,8 @@ public enum MenuBackendKind: Equatable, Sendable {
     case vulkan
     /// System global menu via DBusMenu + AppMenu Registrar (Vala Panel, etc.).
     case dbusMenu
+    /// The macOS menu bar.
+    case cocoa
 }
 
 /// App-level menubar owner: retains `MenuController` and the active backend.
@@ -18,6 +23,7 @@ public enum MenuBackendKind: Equatable, Sendable {
 /// LAVA_MENU=vulkan → always in-window
 /// LAVA_MENU=dbus   → try DBusMenu, else vulkan
 /// (unset / auto)   → DBusMenu if registrar + X11, else vulkan
+/// macOS            → its menu bar, unless LAVA_MENU=vulkan
 /// ```
 public final class MenuHost {
     /// The id to register this app's menu under, when the window is not an
@@ -36,6 +42,9 @@ public final class MenuHost {
     public private(set) var backend: MenuBackendKind = .vulkan
     private let editor: Editor
     private var lastApplied: MenuModel?
+    #if os(macOS)
+    private var cocoa: CocoaMenuBar?
+    #endif
 
     /// Creates the menu host for `editor`'s window and picks a backend: the global
     /// menu when a registrar is on the session bus (or `LAVA_MENU=dbus`), the
@@ -54,6 +63,13 @@ public final class MenuHost {
                 self?.poll()
                 return nil
             }
+        } else if backend == .cocoa {
+            #if os(macOS)
+            cocoa = MainActor.assumeIsolated { CocoaMenuBar(wake: CocoaMenuBar.wakeEventLoop) }
+            #endif
+            FileHandle.standardError.write(
+                Data("LavaUI: menubar backend = cocoa (macOS menu bar)\n".utf8)
+            )
         } else {
             FileHandle.standardError.write(
                 Data("LavaUI: menubar backend = vulkan (in-window)\n".utf8)
@@ -84,6 +100,15 @@ public final class MenuHost {
                 exportToDBus(model)
             }
         }
+        #if os(macOS)
+        // Only when it shows something else. An item is chosen by id, so new
+        // closures behind the same items need no new menu.
+        if let cocoa, changed || lastApplied == nil {
+            let model = model
+            MainActor.assumeIsolated { cocoa.apply(model) }
+            lastApplied = model
+        }
+        #endif
         if changed {
             lastApplied = model
         }
@@ -130,6 +155,12 @@ public final class MenuHost {
 
     /// Pump GLib/DBus and run any panel activations. Call once per frame.
     public func poll() {
+        #if os(macOS)
+        if let cocoa {
+            for id in MainActor.assumeIsolated({ cocoa.takePending() }) { activate(id) }
+            return
+        }
+        #endif
         guard backend == .dbusMenu else { return }
         editor.appMenuPoll()
         while true {
@@ -157,6 +188,10 @@ public final class MenuHost {
         if forced == "vulkan" {
             return .vulkan
         }
+        #if os(macOS)
+        // `NSApp` is GLFW's doing: none in a headless engine or a test.
+        return NSApp == nil ? .vulkan : .cocoa
+        #else
         let preferDBus = forced == "dbus" || forced == "auto" || forced == nil || forced == ""
         guard preferDBus else { return .vulkan }
 
@@ -184,6 +219,7 @@ public final class MenuHost {
             return .vulkan
         }
         return .dbusMenu
+        #endif
     }
 
     // MARK: - DBus export

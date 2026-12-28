@@ -222,7 +222,7 @@ public final class LavaWindow {
             if enableDebug {
                 let label = menuHost?.showsInWindowChrome == true
                     ? "MenuChromeRoot<\(rootLabel)>"
-                    : (menuHost?.backend == .dbusMenu ? "\(rootLabel)+AppMenu" : rootLabel)
+                    : (menuHost.map { $0.backend != .vulkan } == true ? "\(rootLabel)+AppMenu" : rootLabel)
                 FileHandle.standardError.write(Data("--- \(label) structure ---\n".utf8))
                 for line in structureLinesImpl() {
                     FileHandle.standardError.write(Data((line + "\n").utf8))
