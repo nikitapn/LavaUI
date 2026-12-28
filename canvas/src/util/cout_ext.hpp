@@ -54,7 +54,7 @@ enum color {
   white = internal::WIN__FOREGROUND_BLUE | internal::WIN__FOREGROUND_GREEN |
           internal::WIN__FOREGROUND_RED | internal::WIN__FOREGROUND_INTENSITY
 };
-#elif __unix__
+#elif defined(__unix__) || defined(__APPLE__)
 enum color { reset, red, green, yellow, blue, magenta, cyan, white };
 #endif
 }  // namespace clr

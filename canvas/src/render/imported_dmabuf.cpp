@@ -1,3 +1,5 @@
+#if defined(__linux__)
+
 #include "render/imported_dmabuf.hpp"
 
 #include <sys/ioctl.h>
@@ -544,3 +546,36 @@ std::string ImportedDmabuf::renderNode(RenderDevice &device)
 }
 
 }  // namespace canvas
+
+#else // !__linux__
+
+// No dma-bufs: there is nothing to import.
+
+#include "render/imported_dmabuf.hpp"
+
+namespace canvas {
+
+std::unique_ptr<ImportedDmabuf> ImportedDmabuf::create(RenderDevice &,
+                                                       const DmabufImport &)
+{
+  return nullptr;
+}
+
+ImportedDmabuf::~ImportedDmabuf() = default;
+
+void ImportedDmabuf::waitReady(int) const {}
+bool ImportedDmabuf::exportWriteFence(int &) const { return false; }
+bool ImportedDmabuf::attachReadFence(int) const { return false; }
+void ImportedDmabuf::recordAcquire(VkCommandBuffer) const {}
+void ImportedDmabuf::recordRelease(VkCommandBuffer) const {}
+
+std::vector<uint64_t> ImportedDmabuf::importableModifiers(RenderDevice &, uint32_t)
+{
+  return {};
+}
+
+std::string ImportedDmabuf::renderNode(RenderDevice &) { return {}; }
+
+}  // namespace canvas
+
+#endif

@@ -26,8 +26,14 @@ AppWindow::AppWindow(RenderDevice &device, uint32_t id, int width, int height,
   // should not have to go through GLFW at all.
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+#if defined(__APPLE__)
+  // Showing a window is what activates the app here: without it, one started
+  // from a shell has no key window and its keys go to the terminal.
+  glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_TRUE);
+#else
   // Prefer not stealing focus from an already-open window.
   glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
+#endif
   // Created hidden and shown by setWindowVisible, so nothing is presented
   // before the first frame has been drawn into it.
   glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -46,6 +52,7 @@ AppWindow::AppWindow(RenderDevice &device, uint32_t id, int width, int height,
   }
 
   installGlfwCallbacks();
+  if (render_->deviceScale() != 1.f) queueScale(render_->deviceScale());
 }
 
 AppWindow::AppWindow(RenderDevice &device, uint32_t id, int width, int height)
@@ -107,13 +114,16 @@ canvas::DrawList AppWindow::currentDrawList() const
 void AppWindow::prepare()
 {
   if (!render_) return;
+  const float oldScale = render_->deviceScale();
   if (render_->resize()) {
+    // Another screen. First, for the reason `resizeExportedWindow` gives.
+    if (render_->deviceScale() != oldScale) queueScale(render_->deviceScale());
     // Tell the producer so it re-lays-out and resubmits. Without this the
     // old fixed-size command list is presented into the new framebuffer.
     canvas::InputEvent ev;
     ev.kind = static_cast<uint32_t>(canvas::InputEventKind::resize);
-    ev.x = static_cast<float>(render_->getExtent().width);
-    ev.y = static_cast<float>(render_->getExtent().height);
+    ev.x = static_cast<float>(render_->logicalExtent().width);
+    ev.y = static_cast<float>(render_->logicalExtent().height);
     ev.button = 0;
     std::lock_guard lock(inputMu_);
     inputEvents_.push_back(ev);
@@ -212,6 +222,20 @@ void AppWindow::noteSceneResume()
 }
 
 namespace {
+
+/// The window's size in the units its content is laid out in, live.
+///
+/// The framebuffer's pixels, except on macOS, where GLFW sizes a window and
+/// reports the pointer in points and a Retina framebuffer has two pixels to
+/// each — see `RenderWindow::createSwapchain`.
+void layoutSize(GLFWwindow *window, int &width, int &height)
+{
+#if defined(__APPLE__)
+  glfwGetWindowSize(window, &width, &height);
+#else
+  glfwGetFramebufferSize(window, &width, &height);
+#endif
+}
 
 /// Seconds on a monotonic clock, for stepping eased values.
 ///
@@ -623,6 +647,7 @@ void AppWindow::installGlfwCallbacks()
     glfwSetFramebufferSizeCallback(win, [](GLFWwindow *w, int width, int height) {
       auto *self = static_cast<AppWindow *>(glfwGetWindowUserPointer(w));
       if (!self || width < 1 || height < 1) return;
+      layoutSize(w, width, height);
       canvas::InputEvent ev;
       ev.kind = static_cast<uint32_t>(canvas::InputEventKind::resize);
       ev.x = static_cast<float>(width);
@@ -1051,14 +1076,14 @@ void AppWindow::framebufferSize(float &outW, float &outH) const
     // before ensureFramebufferSize() updates the swapchain extent.
     if (render_->isWindowed() && glfw_) {
       int fbW = 0, fbH = 0;
-      glfwGetFramebufferSize(glfw_, &fbW, &fbH);
+      layoutSize(glfw_, fbW, fbH);
       if (fbW >= 1 && fbH >= 1) {
         outW = static_cast<float>(fbW);
         outH = static_cast<float>(fbH);
         return;
       }
     }
-    const auto e = render_->getExtent();
+    const auto e = render_->logicalExtent();
     outW = static_cast<float>(e.width);
     outH = static_cast<float>(e.height);
 }

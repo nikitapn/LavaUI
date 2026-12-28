@@ -9,23 +9,14 @@
 #include <algorithm>
 #include <filesystem>
 
-// Prefer a widely-packaged backend: many distros ship
-// libboost_stacktrace_basic but not libbacktrace.
-#define BOOST_STACKTRACE_DYN_LINK
-#if !defined(BOOST_STACKTRACE_USE_BACKTRACE) \
-    && !defined(BOOST_STACKTRACE_USE_ADDR2LINE) \
-    && !defined(BOOST_STACKTRACE_USE_NOOP)
-#define BOOST_STACKTRACE_USE_BASIC
-#endif
-#include <boost/stacktrace.hpp>
-#include <boost/stacktrace/stacktrace.hpp>
-
 #include <vulkan/vulkan_core.h>
 
 // Only for `matchesExportDrmDevice`: a DRM node is identified by its device
 // number, and `fstat` is the only thing that knows one from a descriptor.
 #include <sys/stat.h>
+#if defined(__linux__)
 #include <sys/sysmacros.h>
+#endif
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -186,6 +177,20 @@ void RenderDevice::createVkInstance(
   if (enableValidationLayers_)
     instanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
+#if defined(__APPLE__)
+  // The loader keeps drivers that implement less than all of Vulkan to itself
+  // unless asked, and MoltenVK, the one driver there is here, is one. GLFW may
+  // have named the extension already.
+  if (checkExtensionsSupport({VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME})) {
+    if (std::ranges::none_of(instanceExtensions, [](const char *name) {
+          return std::strcmp(name, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0;
+        })) {
+      instanceExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    }
+    createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
+#endif
+
   if (!checkExtensionsSupport(instanceExtensions))
     throw std::runtime_error(
       "VkInstance does not support required extensions!");
@@ -324,12 +329,18 @@ void RenderDevice::selectSupportedGraphicsCard()
     std::cout << std::format("Limits:\n\tmaxPushConstantsSize: {}\n",
                 deviceProperties.limits.maxPushConstantsSize);
 
+#if defined(__APPLE__)
+    // The one GPU of an Apple silicon Mac is an integrated one, and Metal has
+    // no geometry shaders. Nothing here uses them.
+    return checkDeviceExtensionSupport();
+#else
     VkPhysicalDeviceFeatures deviceFeatures;
     vkGetPhysicalDeviceFeatures(device, &deviceFeatures);
 
     return deviceProperties.deviceType ==
              VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
            deviceFeatures.geometryShader && checkDeviceExtensionSupport();
+#endif
   };
 
   // The highest count the device supports for colour *and* depth, and then no
@@ -492,6 +503,42 @@ void RenderDevice::createLogicalDevice()
   descriptorIndexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
   descriptorIndexing.descriptorBindingPartiallyBound = VK_TRUE;
   descriptorIndexing.runtimeDescriptorArray = VK_TRUE;
+  // Optional: only a driver with a small ordinary limit needs it, and one
+  // that lacks it gets a smaller texture table.
+  {
+    VkPhysicalDeviceVulkan12Features supported12{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    };
+    VkPhysicalDeviceFeatures2 supported2{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+      .pNext = &supported12,
+    };
+    vkGetPhysicalDeviceFeatures2(physicalDevice_, &supported2);
+    sampledImageUpdateAfterBind_ =
+      supported12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE;
+    descriptorIndexing.descriptorBindingSampledImageUpdateAfterBind =
+      supported12.descriptorBindingSampledImageUpdateAfterBind;
+  }
+
+#if defined(__APPLE__)
+  // Has to be enabled wherever a device offers it. By its string: the headers
+  // kept its declarations behind a beta switch, and later ones have none.
+  // What it makes optional (triangle fans, events, a swizzled image view, a
+  // sampler's LOD bias…) nothing here uses, so no feature is asked for.
+  {
+    constexpr const char *kPortabilitySubset = "VK_KHR_portability_subset";
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(physicalDevice_, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> available(extCount);
+    vkEnumerateDeviceExtensionProperties(
+      physicalDevice_, nullptr, &extCount, available.data());
+    if (std::ranges::any_of(available, [](const VkExtensionProperties &ext) {
+          return std::strcmp(ext.extensionName, kPortabilitySubset) == 0;
+        })) {
+      deviceExtensions.push_back(kPortabilitySubset);
+    }
+  }
+#endif
 
   // Optional, windowed only: VK_PRESENT_MODE_FIFO_LATEST_READY is MAILBOX's
   // behaviour — present the most recently finished image at the next refresh
@@ -2169,6 +2216,11 @@ void RenderDevice::init(const char *applicationName, bool presentCapable)
   deviceExtensions.clear();
   if (presentCapable) {
     deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+#if defined(__APPLE__)
+    // The loader this is linked to. Left to itself GLFW opens one by name, and
+    // Homebrew's directory is not one dyld looks in.
+    glfwInitVulkanLoader(vkGetInstanceProcAddr);
+#endif
     if (!glfwInit()) {
       throw std::runtime_error("glfwInit failed");
     }

@@ -162,6 +162,16 @@ let yogaSources: [String] = [
     "include/yoga/node/Node.cpp",
 ]
 
+// GLib's D-Bus menus and dma-buf's format names. The sources that use them are
+// stubs elsewhere, and so is any need for the libraries.
+let canvasLinuxLibraries: [Target.Dependency] = {
+    #if os(Linux)
+    ["CGIO", "CDbusMenu", "CDrm"]
+    #else
+    []
+    #endif
+}()
+
 let canvasEngineSources: [String] = [
     "application.cpp",
     "bridge/canvas_engine.cpp",
@@ -194,6 +204,7 @@ let canvasEngineSources: [String] = [
     "render/render_device.cpp",
     "render/render_window.cpp",
     "util/cout_ext.cpp",
+    "util/stack_trace.cpp",
     "util/util.cpp",
     "window/app_window.cpp",
     "window/canvas_window.cpp",
@@ -335,7 +346,7 @@ var targets: [Target] = [
         pkgConfig: "vulkan",
         providers: [
             .apt(["libvulkan-dev"]),
-            .brew(["vulkan-headers", "vulkan-loader"]),
+            .brew(["vulkan-headers", "vulkan-loader", "molten-vk"]),
         ]
     ),
     .systemLibrary(
@@ -402,11 +413,8 @@ var targets: [Target] = [
             "CHarfBuzz",
             "CGLFW",
             "CVulkan",
-            "CGIO",
-            "CDbusMenu",
-            "CDrm",
             "CTracy",
-        ],
+        ] + canvasLinuxLibraries,
         path: "canvas/src",
         exclude: [
             "main.cpp",
@@ -698,6 +706,7 @@ var targets: [Target] = [
     // allocator and CLavaForgeCMS allocates its compute buffers from it.
     .target(
         name: "CLavaVma",
+        dependencies: ["CVulkan"],
         cxxSettings: [.headerSearchPath("../../third-party/vma/include")],
         linkerSettings: [.linkedLibrary("vulkan")]
     ),

@@ -1,5 +1,16 @@
 // Yoga's public API (yoga/Yoga.h and what it includes) is a plain C API
 module CYoga {
   header "Yoga.h"
+  // Yoga brings a module map of its own beside its headers. Named here, they
+  // are read as part of this module, after what Yoga.h does about __OBJC__.
+  textual header "yoga/YGConfig.h"
+  textual header "yoga/YGEnums.h"
+  textual header "yoga/YGMacros.h"
+  textual header "yoga/YGNode.h"
+  textual header "yoga/YGNodeLayout.h"
+  textual header "yoga/YGNodeStyle.h"
+  textual header "yoga/YGPixelGrid.h"
+  textual header "yoga/YGValue.h"
+  textual header "yoga/Yoga.h"
   export *
 }

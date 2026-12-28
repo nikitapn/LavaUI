@@ -163,6 +163,34 @@ void QuadRenderer::setupDescriptors() {
     kDesiredBindlessTextures,
     std::min(limits.maxPerStageDescriptorSampledImages,
              limits.maxDescriptorSetSampledImages));
+  // Each slot is a sampler too. Metal binds 16 of those directly, and more
+  // only through an argument buffer, which Vulkan spells update-after-bind
+  // and gives limits of its own.
+  const uint32_t samplers = std::min(limits.maxPerStageDescriptorSamplers,
+                                     limits.maxDescriptorSetSamplers);
+  bool updateAfterBind = false;
+  if (samplers < maxBindlessTextures_) {
+    if (device_.sampledImageUpdateAfterBind()) {
+      VkPhysicalDeviceVulkan12Properties v12{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
+      };
+      VkPhysicalDeviceProperties2 props{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &v12,
+      };
+      vkGetPhysicalDeviceProperties2(device_.physicalDevice(), &props);
+      maxBindlessTextures_ = std::min({
+        kDesiredBindlessTextures,
+        v12.maxPerStageDescriptorUpdateAfterBindSampledImages,
+        v12.maxPerStageDescriptorUpdateAfterBindSamplers,
+        v12.maxDescriptorSetUpdateAfterBindSampledImages,
+        v12.maxDescriptorSetUpdateAfterBindSamplers,
+      });
+      updateAfterBind = true;
+    } else {
+      maxBindlessTextures_ = samplers;
+    }
+  }
   if (maxBindlessTextures_ < 3) {
     throw std::runtime_error("GPU exposes fewer than three sampled-image descriptors");
   }
@@ -179,6 +207,7 @@ void QuadRenderer::setupDescriptors() {
   };
 
   VkDescriptorBindingFlags bindingFlags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+  if (updateAfterBind) bindingFlags |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
   VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsInfo{
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
     .bindingCount = 1,
@@ -187,6 +216,10 @@ void QuadRenderer::setupDescriptors() {
   VkDescriptorSetLayoutCreateInfo layoutInfo{
     .sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     .pNext        = &bindingFlagsInfo,
+    .flags        = updateAfterBind
+                      ? VkDescriptorSetLayoutCreateFlags{
+                          VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT}
+                      : 0,
     .bindingCount = 1,
     .pBindings    = &samplerBinding,
   };
@@ -201,6 +234,10 @@ void QuadRenderer::setupDescriptors() {
   };
   VkDescriptorPoolCreateInfo poolInfo{
     .sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    .flags         = updateAfterBind
+                       ? VkDescriptorPoolCreateFlags{
+                           VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT}
+                       : 0,
     .maxSets       = kMaxFramesInFlight,
     .poolSizeCount = 1,
     .pPoolSizes    = &poolSize,

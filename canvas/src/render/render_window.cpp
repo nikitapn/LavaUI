@@ -283,6 +283,18 @@ void RenderWindow::createSwapchain()
   // Keep offscreen target size in sync with the window framebuffer.
   extent_ = swapchainExtent_;
   logical_ = extent_;
+  scale_ = 1.f;
+#if defined(__APPLE__)
+  // On a Retina screen the framebuffer is twice the window in each direction.
+  // Layout and the pointer are in the window's units, as a compositor's client
+  // has them on a scaled output — see `resizeTo`.
+  int winW = 0, winH = 0;
+  glfwGetWindowSize(window_, &winW, &winH);
+  if (winW > 0 && winH > 0) {
+    logical_ = {static_cast<uint32_t>(winW), static_cast<uint32_t>(winH)};
+    scale_ = static_cast<float>(extent_.width) / static_cast<float>(winW);
+  }
+#endif
 
   uint32_t imageCount = caps.minImageCount + 1;
   if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount) {
@@ -1609,9 +1621,8 @@ bool RenderWindow::resize()
   cleanupSwapchain();
 
   extent_ = {static_cast<uint32_t>(fbW), static_cast<uint32_t>(fbH)};
-  logical_ = extent_;
 
-  createSwapchain();
+  createSwapchain(); // sets the layout size with it
   createSizedResources();
 
   std::cout << "Framebuffer resized to " << extent_.width << "x"
