@@ -98,3 +98,13 @@ final class HostTestFixture: @unchecked Sendable {
         precondition(openssl.terminationStatus == 0, "openssl could not make a certificate")
     }
 }
+
+extension Process {
+    /// `waitUntilExit` for an async test. Foundation's, on macOS, waits in the
+    /// calling thread's run loop and now and then misses the end of a process
+    /// another thread started, which is what a test resumed after an `await`
+    /// has.
+    func waitForExit() {
+        while isRunning { usleep(5_000) }
+    }
+}

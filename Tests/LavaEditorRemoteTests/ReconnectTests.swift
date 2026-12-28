@@ -47,7 +47,7 @@ final class ReconnectTests: XCTestCase {
             process.standardOutput = output
             try process.run()
             let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            process.waitForExit()
             return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         defer { _ = try? host("--stop") }
@@ -109,7 +109,7 @@ final class ReconnectTests: XCTestCase {
         process.environment = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
                                "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin"]
         try process.run()
-        process.waitUntilExit()
+        process.waitForExit()
     }
 }
 

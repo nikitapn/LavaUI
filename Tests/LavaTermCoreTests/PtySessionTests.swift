@@ -37,10 +37,13 @@ final class PtySessionTests: XCTestCase {
         session.write("echo \"now-$(stty size)\"\n")
         wait(for: "now-41 101", in: output)
 
-        session.write("echo go-$((1 + 1)); sleep 30; echo \"status-$?\"\n")
+        session.write("echo go-$((1 + 1)); sleep 30\n")
         wait(for: "go-2", in: output)
         usleep(200_000)
         session.write("\u{03}")
+        // On a line of its own: bash 5 drops the rest of an interrupted one,
+        // macOS's 3.2 goes on with it.
+        session.write("echo \"status-$?\"\n")
         wait(for: "status-130", in: output)
 
         session.write("exit 3\n")

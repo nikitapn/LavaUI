@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 import NPRPC
 
 /// Gets a host running on a machine reachable by `ssh`, and what this laptop

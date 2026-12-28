@@ -27,6 +27,7 @@ import Darwin
 #endif
 import LavaEditorHostAPI
 import LavaEditorRemote
+import LavaSystem
 import NPRPC
 
 let version = "0.1"
@@ -170,7 +171,7 @@ if detach {
     let executable = ExecutablePath.own ?? CommandLine.arguments[0]
     let argv = ([executable] + serveArguments).map { strdup($0) } + [nil]
     var child: pid_t = 0
-    let spawned = posix_spawn(&child, executable, &actions, &attributes, argv, Foundation.environ)
+    let spawned = posix_spawn(&child, executable, &actions, &attributes, argv, Spawning.environment)
     guard spawned == 0 else { fail("cannot start the host: \(String(cString: strerror(spawned)))") }
     close(pipeEnds[1])
     var line = Data()

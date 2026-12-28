@@ -1,6 +1,7 @@
 import Foundation
 import LavaEditorHostAPI
 @testable import LavaEditorRemote
+import LavaSystem
 import NPRPC
 import XCTest
 
@@ -58,7 +59,7 @@ final class LavaEditorHostTests: XCTestCase {
         while idle.isRunning && Date() < deadline { try await Task.sleep(nanoseconds: 100_000_000) }
         XCTAssertFalse(idle.isRunning, "an idle host stays")
         if idle.isRunning { idle.terminate() }
-        idle.waitUntilExit()
+        idle.waitForExit()
         XCTAssertEqual(idle.terminationStatus, 0)
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: alone.appendingPathComponent("lava-editor-host/host.ior").path))
@@ -66,7 +67,7 @@ final class LavaEditorHostTests: XCTestCase {
         let (busy, reference) = try start(runtime: try runtime("idle-busy"), "--idle-exit", "1")
         defer {
             busy.terminate()
-            busy.waitUntilExit()
+            busy.waitForExit()
         }
         let root = fixture.scratch.appendingPathComponent("idle-busy-project")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -86,13 +87,13 @@ final class LavaEditorHostTests: XCTestCase {
         let (host, reference) = try start()
         defer {
             host.terminate()
-            host.waitUntilExit()
+            host.waitForExit()
         }
         XCTAssertTrue(reference.hasPrefix("NPRPC"), reference)
 
         // A second start finds the first and says where it is.
         let (second, again) = try start()
-        second.waitUntilExit()
+        second.waitForExit()
         XCTAssertEqual(second.terminationStatus, 0)
         XCTAssertEqual(again, reference)
 
@@ -150,7 +151,7 @@ final class LavaEditorHostTests: XCTestCase {
         let (host, reference) = try start(state: state, runtime: runtime)
         defer {
             host.terminate()
-            host.waitUntilExit()
+            host.waitForExit()
         }
         let object = try XCTUnwrap(NPRPCObject.fromString(reference))
         let editorHost = try XCTUnwrap(narrow(object, to: EditorHost.self))
@@ -190,7 +191,7 @@ final class LavaEditorHostTests: XCTestCase {
             process.standardOutput = output
             try process.run()
             let line = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            process.waitForExit()
             return String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         func runningBinary() throws -> String {
@@ -206,7 +207,7 @@ final class LavaEditorHostTests: XCTestCase {
             environment["XDG_RUNTIME_DIR"] = runtime.path
             stop.environment = environment
             try? stop.run()
-            stop.waitUntilExit()
+            stop.waitForExit()
         }
 
         let first = try detach(old)
