@@ -48,6 +48,30 @@ not ported yet.
 brew install molten-vk vulkan-loader vulkan-headers glfw freetype harfbuzz \
     fontconfig pkgconf libarchive libgit2 ripgrep
 git submodule update --init
+```
+
+LavaUI links [NPRPC](https://github.com/nikitapn/nprpc), which is built first,
+beside this checkout, in the folder `swift build` looks in:
+
+```bash
+cd ..
+git -c url.https://github.com/.insteadOf=git@github.com: \
+    clone --recurse-submodules https://github.com/nikitapn/nprpc.git
+cd nprpc
+brew install boost cmake ninja
+cmake -G Ninja -S . -B .build_relwith_debinfo -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DNPRPC_BUILD_JS=OFF -DNPRPC_BUILD_TESTS=OFF \
+    -DNPRPC_USE_BORINGSSL=ON -DNPRPC_ENABLE_QUIC=ON -DNPRPC_ENABLE_HTTP3=ON
+cmake --build .build_relwith_debinfo
+BUILD_DIR=.build_relwith_debinfo nprpc_swift/gen_stubs.sh
+cd ../LavaUI
+NPIDL=../nprpc/.build_relwith_debinfo/npidl/npidl scripts/gen_stubs.sh
+```
+
+For an NPRPC built in another folder, set `NPRPC_BUILD_DIR` to its name; without
+either, the build ends in `library 'nprpc.1' not found`. Then:
+
+```bash
 swift run HelloWorld
 swift run LavaEditor path/to/a/project
 swift run LavaTerm          # LavaCalc, LavaView, LavaWeather, TraceLoom, LavaPass, LavaSpotify
