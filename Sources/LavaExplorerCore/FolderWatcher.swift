@@ -2,7 +2,6 @@ import Foundation
 
 #if canImport(Glibc)
 import Glibc
-#endif
 
 /// Says which of a set of folders changed on disk, through inotify.
 ///
@@ -209,3 +208,4 @@ public final class FolderWatcher: @unchecked Sendable {
         return changed
     }
 }
+#endif

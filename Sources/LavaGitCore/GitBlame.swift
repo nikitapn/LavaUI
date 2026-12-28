@@ -1,5 +1,6 @@
 import CGit2
 import Foundation
+import LavaSystem
 
 public struct GitBlameCommit: Sendable, Equatable {
     public let oid: String
@@ -181,7 +182,7 @@ extension GitRepository {
     public func headFolders() throws -> Set<String> {
         try withRepository { repo in
             func folder(_ pointer: UnsafePointer<CChar>?) -> URL? {
-                pointer.map { URL(fileURLWithPath: String(cString: $0), isDirectory: true).standardizedFileURL }
+                pointer.map { URL(fileURLWithPath: String(cString: $0), isDirectory: true).normalizedFileURL }
             }
             var out = Set<String>()
             guard let gitDirectory = folder(git_repository_path(repo)) else { return out }
@@ -199,7 +200,7 @@ extension GitRepository {
                           directory.path.count > common.path.count {
                         directory = directory.deletingLastPathComponent()
                     }
-                    out.insert(directory.standardizedFileURL.path)
+                    out.insert(directory.normalizedFileURL.path)
                 }
             }
             return out

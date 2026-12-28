@@ -301,7 +301,7 @@ extension LavaLSPCoreTests {
         client.start()
         _ = try await ready(events)
         #expect(processes.launches == 1)
-        #expect(processes.directory?.path == workspace.standardizedFileURL.path)
+        #expect(processes.directory?.path == URL(fileURLWithPath: workspace.path).path)
         #expect(processes.written > 0)
         #expect(processes.read > 0)
         let exit = try await stop(client, events: events)

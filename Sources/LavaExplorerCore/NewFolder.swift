@@ -2,6 +2,8 @@ import Foundation
 
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 /// Making a folder: the name it is offered under, what a name may be, and
@@ -79,7 +81,7 @@ public enum Rename {
                 path: destination, message: "\u{201C}\(name)\u{201D} is already here"
             )
         }
-        guard Glibc.rename(path, destination) == 0 else {
+        guard Foundation.rename(path, destination) == 0 else {
             throw FileAccessError(path: path, message: String(cString: strerror(errno)))
         }
         return destination

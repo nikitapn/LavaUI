@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 #if os(Linux)
 import Glibc
 #else
@@ -78,11 +79,10 @@ final class LocalProcess: WorkspaceProcess, @unchecked Sendable {
          exited: @escaping @Sendable (ServerExit) -> Void) throws {
         guard let executable = command.first, !executable.isEmpty else { throw LSPClientError.emptyCommand }
         if executable.contains("/") {
-            process.executableURL = URL(fileURLWithPath: executable, relativeTo: directory).absoluteURL
-            process.arguments = Array(command.dropFirst())
+            process.setCommand(URL(fileURLWithPath: executable, relativeTo: directory).absoluteURL,
+                               Array(command.dropFirst()))
         } else {
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = command
+            process.setCommand(URL(fileURLWithPath: "/usr/bin/env"), command)
         }
         process.currentDirectoryURL = directory
         if var environment {

@@ -213,9 +213,11 @@ private func outcomes(_ plan: BulkRename.Plan) -> [BulkRename.Outcome] { plan.ro
     }
 
     @Test func aStepNeverReplaces() throws {
+        #if canImport(Glibc)
         // glibc has had renameat2 since 2.28; without it every step falls
         // back to a check and a plain rename.
         #expect(BulkRename.renameat2 != nil)
+        #endif
         let folder = try Folder(["a": "A", "b": "B"])
         #expect(throws: FileAccessError(path: folder["a"], message: "\u{201C}b\u{201D} is already here")) {
             try BulkRename.step(folder["a"], folder["b"])

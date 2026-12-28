@@ -2,6 +2,8 @@ import Foundation
 
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 /// Renaming many things in one folder at once, from a text buffer that holds
@@ -249,13 +251,14 @@ public enum BulkRename {
     static func step(_ from: String, _ to: String) throws {
         if renameNoReplace(from, to) == 0 { return }
         let failure = errno
-        if failure == EEXIST, Rename.sameFile(from, to), Glibc.rename(from, to) == 0 { return }
+        if failure == EEXIST, Rename.sameFile(from, to), Foundation.rename(from, to) == 0 { return }
         let message = failure == EEXIST
             ? "\u{201C}\((to as NSString).lastPathComponent)\u{201D} is already here"
             : String(cString: strerror(failure))
         throw FileAccessError(path: from, message: message)
     }
 
+    #if canImport(Glibc)
     // `renameat2` is not in Swift's Glibc module (it is behind _GNU_SOURCE),
     // so it is found at run time. Where it is missing, or the filesystem
     // refuses the flag (EINVAL: some FUSE and network ones), a check before a
@@ -271,16 +274,22 @@ public enum BulkRename {
     }()
 
     private static let renameNoReplaceFlag: UInt32 = 1  // RENAME_NOREPLACE
+    #endif
 
     static func renameNoReplace(_ from: String, _ to: String) -> Int32 {
+        #if canImport(Darwin)
+        let result = renamex_np(from, to, UInt32(RENAME_EXCL))
+        if result == 0 || (errno != EINVAL && errno != ENOTSUP) { return result }
+        #else
         if let renameat2 {
             let result = renameat2(AT_FDCWD, from, AT_FDCWD, to, renameNoReplaceFlag)
             if result == 0 || (errno != EINVAL && errno != ENOSYS) { return result }
         }
+        #endif
         if TrashCan.lexists(to) {
             errno = EEXIST
             return -1
         }
-        return Glibc.rename(from, to)
+        return Foundation.rename(from, to)
     }
 }

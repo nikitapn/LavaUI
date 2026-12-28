@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 
 /// What a file manager asks of a store of files.
 ///
@@ -105,8 +106,8 @@ extension FileEntry {
             isDirectory: isDirectory,
             size: isDirectory || (isLink && !followed) ? nil : Int64(shown.st_size),
             modified: Date(
-                timeIntervalSince1970: TimeInterval(shown.st_mtim.tv_sec)
-                    + TimeInterval(shown.st_mtim.tv_nsec) / 1_000_000_000
+                timeIntervalSince1970: TimeInterval(shown.modification.tv_sec)
+                    + TimeInterval(shown.modification.tv_nsec) / 1_000_000_000
             ),
             isHidden: name.hasPrefix("."),
             isSymlink: isLink

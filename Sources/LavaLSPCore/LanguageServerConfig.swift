@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 
 public struct LanguageServerConfig: Codable, Sendable, Equatable {
     public var name: String
@@ -69,7 +70,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
         let language = (language ?? file.pathExtension).lowercased()
         let candidates = configs.filter { $0.languages.contains { $0.lowercased() == language } }
         guard let first = candidates.first else { return nil }
-        let file = file.standardizedFileURL
+        let file = file.normalizedFileURL
         let ancestors = Self.ancestors(of: file)
 
         // 1. A compile database that lists it: one the server is pointed at
@@ -80,7 +81,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
             if let directory = config.compileCommandsDirectory(relativeTo: workspaceRoot),
                CompileDatabases.covers(file, database: directory.appendingPathComponent("compile_commands.json"),
                                        files: files) {
-                return (config, workspaceRoot.standardizedFileURL, .compileDatabase)
+                return (config, workspaceRoot.normalizedFileURL, .compileDatabase)
             }
             for directory in ancestors {
                 for marker in config.rootMarkers where marker.hasSuffix("compile_commands.json") {
@@ -125,7 +126,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
             }
             guard let value, !value.isEmpty else { continue }
             return (value.hasPrefix("/") ? URL(fileURLWithPath: value) : root.appendingPathComponent(value))
-                .standardizedFileURL
+                .normalizedFileURL
         }
         return nil
     }
@@ -140,9 +141,9 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
         var directory = file.deletingLastPathComponent()
         while true {
             out.append(directory)
-            let parent = directory.deletingLastPathComponent()
-            if parent.path == directory.path { break }
-            directory = parent
+            // Not "until the parent is itself": on macOS that of `/` is `/..`.
+            if directory.path == "/" || directory.path.isEmpty { break }
+            directory = directory.deletingLastPathComponent()
         }
         return out
     }
@@ -189,7 +190,7 @@ enum CompileDatabases {
             let base = (item["directory"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) }
                 ?? database.deletingLastPathComponent()
             let url = (name.hasPrefix("/") ? URL(fileURLWithPath: name) : base.appendingPathComponent(name))
-                .standardizedFileURL
+                .normalizedFileURL
             files.insert(url.path)
             // Every folder from the file's up: a header asks about its own
             // folder and the one above, wherever the sources sit below them.

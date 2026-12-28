@@ -1,4 +1,5 @@
 import Foundation
+import LavaSystem
 
 public enum EditorTabState: String, Codable, Sendable {
     case open, preview, pinned
@@ -26,7 +27,7 @@ public enum EditorTabPolicy {
     public static func opening<T: EditorTab>(
         _ url: URL, mode: OpenMode, in tabs: [T]
     ) -> Opening {
-        if let existing = tabs.firstIndex(where: { $0.url?.standardizedFileURL == url.standardizedFileURL }) {
+        if let existing = tabs.firstIndex(where: { $0.url?.normalizedFileURL == url.normalizedFileURL }) {
             let fromTree = mode == .treeClick || mode == .treeDoubleClick
             return .activate(existing, keepOpen: fromTree && tabs[existing].tabState == .preview)
         }

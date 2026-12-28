@@ -1,5 +1,6 @@
 import CGit2
 import Foundation
+import LavaSystem
 
 /// A git working tree, through libgit2.
 ///
@@ -25,7 +26,7 @@ public struct GitRepository: Sendable, Equatable {
 
     /// Creates a handle on a known working tree, without checking it is one.
     public init(root: URL, executable: URL = GitRepository.defaultExecutable) {
-        self.root = root.standardizedFileURL
+        self.root = root.normalizedFileURL
         self.executable = executable
     }
 
@@ -35,7 +36,7 @@ public struct GitRepository: Sendable, Equatable {
         _ url: URL, executable: URL = GitRepository.defaultExecutable
     ) -> GitRepository? {
         LibGit.initialize()
-        var directory = url.standardizedFileURL
+        var directory = url.normalizedFileURL
         var isDirectory: ObjCBool = false
         if !FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory)
             || !isDirectory.boolValue
@@ -66,7 +67,7 @@ public struct GitRepository: Sendable, Equatable {
     public func relativePath(of url: URL) -> String? {
         // Resolved, because a file opened through a symlinked directory is
         // still the file git knows by its real path.
-        let file = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let file = url.normalizedFileURL.resolvingSymlinksInPath().path
         let top = root.resolvingSymlinksInPath().path
         let prefix = top.hasSuffix("/") ? top : top + "/"
         guard file.hasPrefix(prefix) else { return nil }
@@ -492,8 +493,7 @@ enum LibGit {
 enum GitCommand {
     static func check(_ name: String, _ executable: URL, _ arguments: [String], in directory: URL) throws {
         let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
+        process.setCommand(executable, arguments)
         process.currentDirectoryURL = directory
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"

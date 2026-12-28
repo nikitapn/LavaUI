@@ -3,6 +3,8 @@ import LavaArchive
 
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 /// "Extract here": an archive's contents next to it, under a name nobody

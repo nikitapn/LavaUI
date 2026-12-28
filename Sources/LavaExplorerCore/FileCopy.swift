@@ -2,6 +2,8 @@ import Foundation
 
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 /// Files dropped on a folder, sorted into what happens to each — before
@@ -321,7 +323,7 @@ public enum FileCopier {
 
     /// `rename(2)`, false on EXDEV so the caller can fall back to a copy.
     static func moveByRename(_ from: String, _ to: String) throws -> Bool {
-        if Glibc.rename(from, to) == 0 { return true }
+        if Foundation.rename(from, to) == 0 { return true }
         if errno == EXDEV { return false }
         throw FileAccessError(path: from, message: String(cString: strerror(errno)))
     }

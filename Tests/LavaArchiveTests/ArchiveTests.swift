@@ -9,7 +9,11 @@ private final class Scratch {
     let root: String
 
     init() throws {
-        root = NSTemporaryDirectory() + "lava-archive-" + UUID().uuidString.prefix(8)
+        // Links resolved, as extraction reports paths: macOS keeps temporary
+        // files under /var, a link to /private/var.
+        let temporary = realpath(NSTemporaryDirectory(), nil)!
+        defer { free(temporary) }
+        root = String(cString: temporary) + "/lava-archive-" + UUID().uuidString.prefix(8)
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
     }
 

@@ -1,5 +1,10 @@
 import Foundation
+import LavaSystem
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 
 public enum ProjectSearchError: LocalizedError {
     case missingRipgrep
@@ -48,7 +53,7 @@ public final class ProjectSearchCancellation: @unchecked Sendable {
     fileprivate static func stop(_ process: Process) {
         // A dispatch worker can launch rg with SIGTERM blocked. There is no
         // output to flush on cancellation, and SIGKILL always wakes the pipe.
-        if process.isRunning { _ = Glibc.kill(process.processIdentifier, SIGKILL) }
+        if process.isRunning { _ = Foundation.kill(process.processIdentifier, SIGKILL) }
     }
 
     func detach() {
@@ -93,9 +98,8 @@ public enum ProjectSearchEngine {
         let process = Process()
         let output = Pipe()
         let diagnostics = Pipe()
-        process.executableURL = executable
         process.currentDirectoryURL = root
-        process.arguments = options.arguments(paths: paths ?? ["."])
+        process.setCommand(executable, options.arguments(paths: paths ?? ["."]))
         process.standardOutput = output
         process.standardError = diagnostics
 

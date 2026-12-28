@@ -492,17 +492,19 @@ var targets: [Target] = [
     .systemLibrary(
         name: "CGit2",
         pkgConfig: "libgit2",
-        providers: [.apt(["libgit2-dev"])]
+        providers: [.apt(["libgit2-dev"]), .brew(["libgit2"])]
     ),
     // A git working tree through libgit2: a file at HEAD, status, staging,
     // commits. No engine.
-    .target(name: "LavaGitCore", dependencies: ["CGit2"]),
+    .target(name: "LavaGitCore", dependencies: ["CGit2", "LavaSystem"]),
     // An editor's project folder: the lazily listed tree and what git says
     // about each row of it. No engine.
-    .target(name: "LavaProjectCore", dependencies: ["LavaExplorerCore", "LavaGitCore", "LavaExtensionProtocol"]),
+    .target(name: "LavaProjectCore", dependencies: [
+        "LavaExplorerCore", "LavaGitCore", "LavaExtensionProtocol", "LavaSystem",
+    ]),
     // A language server client: JSON-RPC over a child's stdio, document sync,
     // positions. No engine, no UI — tested against a fake server.
-    .target(name: "LavaLSPCore"),
+    .target(name: "LavaLSPCore", dependencies: ["LavaSystem"]),
     // LavaEditor's hand-edited settings: defaults, then the user's
     // `editor.json`, then a folder's `.lava/settings.json`.
     .target(name: "LavaEditorSettings"),
@@ -532,7 +534,14 @@ var targets: [Target] = [
         resources: [.copy("Resources")]
     ),
     .target(name: "LavaPaneCore"),
-    .target(name: "LavaExplorerCore", dependencies: ["LavaArchive", "LavaPaneCore"]),
+    // Small differences between Linux and macOS, under the headless code.
+    .target(name: "LavaSystem"),
+    // FSEvents, for what watches folders with inotify on Linux.
+    .target(name: "LavaFolderEvents"),
+    .target(name: "LavaExplorerCore", dependencies: [
+        "LavaArchive", "LavaPaneCore", "LavaSystem",
+        .target(name: "LavaFolderEvents", condition: .when(platforms: [.macOS])),
+    ]),
     .target(
         name: "CUDisks",
         publicHeadersPath: "include",
@@ -544,7 +553,7 @@ var targets: [Target] = [
         name: "CArchive",
         path: "Sources/CArchive",
         pkgConfig: "libarchive",
-        providers: [.apt(["libarchive-dev"])]
+        providers: [.apt(["libarchive-dev"]), .brew(["libarchive"])]
     ),
     // List, extract, create — blocking, for a worker thread. No engine, so
     // hostile archives are a unit test. See Sources/LavaArchive/Archive.swift.
@@ -954,7 +963,9 @@ var targets: [Target] = [
     // view<->model channel. Usable in both LavaEditor and headless LavaEditorHost.
     .target(
         name: "LavaModelRuntime",
-        dependencies: ["LavaExtensionProtocol"] + wasmKit("WasmKit", "WasmKitWASI"),
+        dependencies: ["LavaExtensionProtocol", "LavaSystem",
+                       .target(name: "LavaFolderEvents", condition: .when(platforms: [.macOS]))]
+            + wasmKit("WasmKit", "WasmKitWASI"),
         linkerSettings: wasmKitLink
     ),
     // Runtime host selection stays above LavaUI so NPRPC remains optional.

@@ -1,5 +1,10 @@
 import Foundation
+import LavaSystem
+#if canImport(Glibc)
 import Glibc
+#else
+import Darwin
+#endif
 import LavaExplorerCore
 
 /// Everything the editor does to the files of the folder it has open: read
@@ -135,11 +140,11 @@ public struct LocalWorkspaceFiles: WorkspaceFiles {
     public func createFile(_ url: URL) throws {
         // Exclusive, so a file that appeared since anyone checked is not
         // emptied out.
-        let fd = Glibc.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        let fd = Foundation.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
         guard fd >= 0 else {
             throw FileAccessError(path: url.path, message: String(cString: strerror(errno)))
         }
-        Glibc.close(fd)
+        Foundation.close(fd)
     }
 
     public func makeFolder(named name: String, in directory: URL) throws -> URL {
@@ -175,7 +180,7 @@ public struct LocalWorkspaceFiles: WorkspaceFiles {
     }
 
     public func info(_ url: URL, followingLinks: Bool) -> WorkspaceFileInfo? {
-        var raw = Glibc.stat()
+        var raw = Foundation.stat()
         let path: String = url.path
         guard fstatat(AT_FDCWD, path, &raw, followingLinks ? 0 : AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
         let kind: WorkspaceFileInfo.Kind
@@ -186,7 +191,7 @@ public struct LocalWorkspaceFiles: WorkspaceFiles {
         default: kind = .other
         }
         let modified = Date(timeIntervalSince1970:
-            Double(raw.st_mtim.tv_sec) + Double(raw.st_mtim.tv_nsec) / 1_000_000_000)
+            Double(raw.modification.tv_sec) + Double(raw.modification.tv_nsec) / 1_000_000_000)
         return WorkspaceFileInfo(kind: kind, mode: UInt32(raw.st_mode), size: Int64(raw.st_size),
                                  modified: modified)
     }
